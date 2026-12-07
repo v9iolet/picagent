@@ -10,7 +10,7 @@ import { dispatchJsonRequest } from "../server/http/json-request.js";
 import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
 import { MemoryStorage } from "../server/storage/memory-storage.js";
 import { ModelSettings, type ModelSettingsState } from "../server/model-settings.js";
-import { resolveImageSize, type ModelChannelInput } from "../shared/model-settings.js";
+import { defaultVideoOptions, resolveImageSize, type ModelChannelInput } from "../shared/model-settings.js";
 
 const path = "/api/model-settings";
 const channel = {
@@ -219,6 +219,8 @@ test("reads stored preferences from before video was introduced", async () => {
   assert.deepEqual((await api.request("GET", path)).body.data.preferences, { image, vision: null, video: null });
   assert.equal((await settings.resolve("image"))?.model, image.modelId);
   assert.equal(await settings.resolve("video"), null);
+  const patch = await api.request("PATCH", path + "/preferences", { body: { vision: null } });
+  assert.equal(patch.body.data.preferences.video, null);
 });
 
 test("image options round-trip through channels and resolve with legacy model defaults", async () => {
@@ -276,4 +278,58 @@ test("pixel conversion maps seven aspect ratios at 1K, 2K and 4K", () => {
   assert.equal(resolveImageSize("2K", "3:4", "tier"), "2K");
   assert.throws(() => resolveImageSize("8K", "1:1", "pixels"), /IMAGE_SIZE_UNSUPPORTED/);
   assert.throws(() => resolveImageSize("1K", "0:1", "pixels"), /IMAGE_SIZE_UNSUPPORTED/);
+});
+
+test("video defaults match official models and the unknown model fallback", () => {
+  const common = {
+    durations: [5, 8, 10, 15], resolutions: ["720p"], aspectRatios: ["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"],
+    maxReferenceImages: 9, maxReferenceVideos: 3, supportsAudioToggle: true, requiresPublicMediaUrl: "all_media",
+  };
+  const fullHD = ["720p", "1080p"];
+  for (const [id, overrides] of [
+    ["MiniMax-H3", { resolutions: ["768P"], supportsAudioToggle: false, requiresPublicMediaUrl: "videos_only" }],
+    ["doubao-seedance-2-5-260628", { resolutions: fullHD, maxReferenceImages: 30, maxReferenceVideos: 10 }],
+    ["doubao-seedance-2-0-260128", { resolutions: fullHD }],
+    ["doubao-seedance-2-0-fast-260128", {}], ["doubao-seedance-2-0-mini-260615", {}],
+    ["unknown", { aspectRatios: ["9:16", "16:9", "1:1"] }],
+  ] as const) assert.deepEqual(defaultVideoOptions(id), { ...common, ...overrides }, id);
+});
+
+test("custom video options round-trip and invalid updates preserve the selected model", async () => {
+  const { api, settings } = setup();
+  const model = { id: "MiniMax-H3", capabilities: ["video"] };
+  const defaults = defaultVideoOptions(model.id);
+  const body = (videoOptions?: unknown) => ({ ...channel, models: [{ ...model, videoOptions }] });
+  const custom = { ...defaults, durations: [1, 30], resolutions: ["480P", "2K"], maxReferenceVideos: 0 };
+  const created = await api.request("POST", path + "/channels", { body: body({ ...custom, durations: [30, 1, 30] }) });
+  assert.equal(created.status, 201);
+  const saved = created.body.data.channels[0];
+  assert.deepEqual(saved.models[0].videoOptions, custom);
+  const video = { channelId: saved.id, modelId: model.id };
+  await api.request("PATCH", path + "/preferences", { body: { video } });
+  const patch = await api.request("PATCH", path + "/preferences", { body: { vision: null } });
+  assert.deepEqual(patch.body.data.preferences.video, video);
+  const update = (options?: unknown) => api.request("PUT", path + "/channels/" + saved.id, { body: body(options) });
+  for (const options of [null, {}, ...[
+    { durations: [] }, { durations: [0] }, { durations: [31] }, { durations: [1.5] }, { durations: ["5"] },
+    { resolutions: [] }, { resolutions: [" "] }, { aspectRatios: [] }, { aspectRatios: ["0:1"] }, { aspectRatios: ["1:99999"] },
+    { maxReferenceImages: 31 }, { maxReferenceImages: -1 }, { maxReferenceVideos: 11 }, { maxReferenceVideos: 0.5 },
+    { supportsAudioToggle: "false" }, { requiresPublicMediaUrl: "all" },
+  ].map((invalid) => ({ ...custom, ...invalid }))]) {
+    const res = await update(options);
+    assert.equal(res.status, 400);
+    assert.equal(res.body.error.code, "INVALID_VIDEO_OPTIONS");
+  }
+  assert.deepEqual((await settings.resolve("video"))?.videoOptions, custom);
+  const updated = { ...custom, maxReferenceImages: 0 };
+  assert.equal((await update(updated)).status, 200);
+  assert.deepEqual((await settings.resolve("video"))?.videoOptions, updated);
+  assert.equal((await update()).status, 200);
+  assert.deepEqual((await settings.resolve("video"))?.videoOptions, defaults);
+  await api.request("PATCH", path + "/preferences", { body: { video: null } });
+  const disabled = await api.request("PUT", path + "/channels/" + saved.id, { body: {
+    ...channel, models: [{ ...model, capabilities: ["vision"], videoOptions: {} }],
+  } });
+  assert.equal(disabled.status, 200);
+  assert.equal(disabled.body.data.channels[0].models[0].videoOptions, undefined);
 });

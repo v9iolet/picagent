@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent } from "react";
-import { MODEL_CAPABILITIES, capabilityLabels, defaultImageOptions, type ImageOptions, type ModelCapability, type ModelChannel, type ModelChannelInput, type ModelPreferences, type ModelReference, type ModelSettingsView } from "../../shared/model-settings";
+import { MODEL_CAPABILITIES, capabilityLabels, defaultImageOptions, defaultVideoOptions, type VideoOptions, type ImageOptions, type ModelCapability, type ModelChannel, type ModelChannelInput, type ModelPreferences, type ModelReference, type ModelSettingsView } from "../../shared/model-settings";
 import { modelSettingsApi } from "../api/client";
 import { useModelSettings } from "../context/AppConfigContext";
 import { Icon } from "./shared";
@@ -10,7 +10,7 @@ import "./ModelSettingsPage.css";
 const capabilityDescriptions = {
   image: "用于白底精修、套图与 A+ 详情出图、创作板生图和图片编辑。",
   vision: "用于商品建档、套图与 A+ 详情规划、AI 帮写、爆品图复刻和 OCR。",
-  video: "预留用于后续商品视频与动态素材生成。",
+  video: "用于爆款视频生成等动态素材异步渲染。",
 };
 const emptyChannel = (): ModelChannelInput => ({ name: "", protocol: "openai-compatible", baseUrl: "", apiKey: "", models: [] });
 const choiceValue = (ref: ModelReference | null) => ref ? JSON.stringify([ref.channelId, ref.modelId]) : "";
@@ -47,6 +47,31 @@ function ImageOptionsFields({ options, onChange }: { options: ImageOptions; onCh
       </select>
     </label>
   </div>;
+}
+
+function VideoOptionsFields({ options, onChange }: { options: VideoOptions; onChange: (options: VideoOptions) => void }) {
+  const splitList = (text: string) => text.trim().split(/[,，\s]+/).filter(Boolean);
+  return <fieldset className="settings-fields">
+    <legend>视频规格能力</legend>
+    <label>支持的时长（秒，逗号分隔）
+      <input required defaultValue={options.durations.join(", ")} onChange={(e) => onChange({ ...options, durations: splitList(e.target.value).map(Number) })} />
+    </label>
+    <label>支持的视频分辨率（逗号分隔）
+      <input required defaultValue={options.resolutions.join(", ")} onChange={(e) => onChange({ ...options, resolutions: splitList(e.target.value) })} />
+    </label>
+    <label>支持的画面比例（逗号分隔）
+      <input required defaultValue={options.aspectRatios.join(", ")} onChange={(e) => onChange({ ...options, aspectRatios: splitList(e.target.value) })} />
+    </label>
+    <label>参考图上限<input type="number" min={0} max={30} required defaultValue={options.maxReferenceImages} onChange={(e) => onChange({ ...options, maxReferenceImages: e.target.valueAsNumber })} /></label>
+    <label>参考视频上限<input type="number" min={0} max={10} required defaultValue={options.maxReferenceVideos} onChange={(e) => onChange({ ...options, maxReferenceVideos: e.target.valueAsNumber })} /></label>
+    <div className="settings-capabilities"><label><input type="checkbox" checked={options.supportsAudioToggle} onChange={(e) => onChange({ ...options, supportsAudioToggle: e.target.checked })} />支持音轨开关</label></div>
+    <div className="settings-field-head">公网直链要求
+      <InfoTip label="视频模型直链说明" title="视频模型的素材与音轨" align="start" content="MiniMax-H3 固定带声，参考图片可用 Base64，仅参考视频需要公网 HTTPS 直链。Seedance 支持音轨开关，参考图片和视频都需要公网 HTTPS 直链。" />
+    </div>
+    <select aria-label="公网直链要求" value={options.requiresPublicMediaUrl} onChange={(e) => onChange({ ...options, requiresPublicMediaUrl: e.target.value as VideoOptions["requiresPublicMediaUrl"] })}>
+      <option value="videos_only">仅参考视频需公网 HTTPS</option><option value="all_media">全部图片与视频均需公网 HTTPS</option>
+    </select>
+  </fieldset>;
 }
 
 function ChannelModelPicker({ models, onPull, onClose, onConfirm }: {
@@ -193,6 +218,7 @@ function ChannelDrawer({ channel, onClose, onSave }: {
   const setCapability = (id: string, capability: ModelCapability, checked: boolean) => {
     setDraft((value) => ({ ...value, models: value.models.map((model) => model.id === id ? {
       ...model, capabilities: checked ? [...model.capabilities, capability] : model.capabilities.filter((item) => item !== capability),
+      ...(capability === "video" ? { videoOptions: checked ? model.videoOptions ?? defaultVideoOptions(model.id) : undefined } : {}),
       ...(capability === "image" ? { imageOptions: checked ? model.imageOptions ?? defaultImageOptions(model.id) : undefined } : {}),
     } : model) }));
   };
@@ -225,6 +251,7 @@ function ChannelDrawer({ channel, onClose, onSave }: {
                 {capabilityLabels[capability]}
               </label>)}</div>
               {model.capabilities.includes("image") && <ImageOptionsFields options={model.imageOptions ?? defaultImageOptions(model.id)} onChange={(imageOptions) => setDraft((value) => ({ ...value, models: value.models.map((item) => item.id === model.id ? { ...item, imageOptions } : item) }))} />}
+              {model.capabilities.includes("video") && <VideoOptionsFields options={model.videoOptions ?? defaultVideoOptions(model.id)} onChange={(videoOptions) => setDraft((value) => ({ ...value, models: value.models.map((item) => item.id === model.id ? { ...item, videoOptions } : item) }))} />}
             </div>)}
           </section>
         </fieldset>

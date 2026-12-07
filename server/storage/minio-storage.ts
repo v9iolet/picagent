@@ -1,8 +1,33 @@
+import { isIPv6 } from "node:net";
 import { Client } from "minio";
 import type { StorageAdapter, StorageObject } from "../types.js";
 
+// MinIO omits IPv6 brackets on the default port. Include them in the Host header before signing.
+export class MinioEndpointClient extends Client {
+  protected override getRequestOptions(options: Parameters<Client["getRequestOptions"]>[0]) {
+    const request = super.getRequestOptions(options);
+    if (isIPv6(request.headers.host)) request.headers.host = `[${request.headers.host}]`;
+    return request;
+  }
+}
+
+export function createPublicMediaClient(config: { publicEndpoint?: URL; accessKey: string; secretKey: string; region: string }) {
+  const endpoint = config.publicEndpoint;
+  if (!endpoint) return undefined;
+  return new MinioEndpointClient({
+    endPoint: endpoint.hostname.replace(/^\[|\]$/g, ""), port: Number(endpoint.port || 443), useSSL: true,
+    accessKey: config.accessKey, secretKey: config.secretKey, region: config.region,
+  });
+}
+
 export class MinioStorage implements StorageAdapter {
-  constructor(private readonly client: Client, private readonly bucket: string, private readonly expirySeconds = 300, private readonly fallbackBucket?: string) {}
+  constructor(private readonly client: Client, private readonly bucket: string, private readonly expirySeconds = 300, private readonly fallbackBucket?: string, private readonly publicClient?: Client) {}
+  hasPublicMediaUrl() { return Boolean(this.publicClient); }
+  async publicMediaUrl(key: string, expirySeconds = 3600) {
+    if (!this.publicClient) return null;
+    const bucket = this.fallbackBucket ? await this.resolveBucket(key) : this.bucket;
+    return this.publicClient.presignedGetObject(bucket, key, expirySeconds);
+  }
   async put(object: StorageObject) { await this.client.putObject(this.bucket, object.key, object.bytes, object.bytes.length, { "Content-Type": object.contentType }); }
   private async resolveBucket(key: string): Promise<string> {
     try { await this.client.statObject(this.bucket, key); return this.bucket; }
