@@ -5,6 +5,7 @@ export const PROMPT_STAGES = [
   "base_refine", "plan", "structure_plan", "category_prompt", "task_image",
   "reverse_prompt", "listing_copy", "replica_prompt", "product_onboarding",
   "aplus_plan", "aplus_module_rule", "aplus_image", "aplus_ai_write",
+  "viral_video_script", "viral_video_type_rule", "viral_video_ai_write", "viral_video_creator_prompt",
 ] as const;
 export type PromptStage = (typeof PROMPT_STAGES)[number];
 export type PromptVersionStatus = "draft" | "published" | "retired";
@@ -31,6 +32,10 @@ export const IN_USE_PROMPT_STAGES: readonly PromptStage[] = [
   "aplus_module_rule",
   "aplus_image",
   "aplus_ai_write",
+  "viral_video_script",
+  "viral_video_type_rule",
+  "viral_video_ai_write",
+  "viral_video_creator_prompt",
 ];
 
 export const UNUSED_PROMPT_STAGES: readonly PromptStage[] = [
@@ -73,6 +78,10 @@ export function resolvePromptTemplateUsedBy(template: {
       return ["A+详情·出图"];
     case "aplus_ai_write":
       return ["A+详情·AI 帮写"];
+    case "viral_video_script": return ["爆款视频编剧"];
+    case "viral_video_type_rule": return ["爆款视频类型规则"];
+    case "viral_video_ai_write": return ["爆款视频 AI 帮写"];
+    case "viral_video_creator_prompt": return ["出镜达人生成提示词"];
     default:
       return [];
   }

@@ -105,7 +105,7 @@ export function createStudioServices(deps: StudioDependencies, request: (
 
   return {
     deps, viralVideoRepository, pipeline, replicaPipeline, aplusPlanning, aplusGeneration, aplusResults,
-    listing, productCards, productOnboarding, resolveImage, resolveVision,
+    listing, productCards, productCardRepository, productOnboarding, resolveImage, resolveVision,
     categoryPromptRepository, reverseRepository, pipelineRepository, listingRepository,
     loadSuiteImageEditChildren, createTaskBatch, ...planning,
   };
