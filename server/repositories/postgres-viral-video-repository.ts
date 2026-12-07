@@ -1,5 +1,5 @@
 import type { CreatorRecord, CreatorQuery } from "../viral-video/creator-record.js";
-import type { Pool } from "pg";
+import { PostgresHookRepository } from "./viral-hook-repository.js";
 import { validateBatchImages, type ViralVideoRepository, type ViralBatch, type ViralProductImage, type ViralTask, type ViralVersion, type ViralFeedSummary } from "./viral-video-repository.js";
 
 const creatorColumns = `id, source_kind AS "sourceKind", name, region_keys AS "regionKeys",
@@ -8,8 +8,7 @@ const creatorColumns = `id, source_kind AS "sourceKind", name, region_keys AS "r
   is_builtin AS "isBuiltin", sort_order AS "sortOrder",
   to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt"`;
 
-export class PostgresViralVideoRepository implements ViralVideoRepository {
-  constructor(private readonly pool: Pool) {}
+export class PostgresViralVideoRepository extends PostgresHookRepository implements ViralVideoRepository {
 
   async listCreators({ scope, market, afterId, afterTime, limit }: CreatorQuery) {
     const system = scope === "system";

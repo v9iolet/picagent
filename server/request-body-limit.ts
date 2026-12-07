@@ -17,6 +17,8 @@ export const VIRAL_ORIGINAL_MAX_BYTES = 20 * 1024 * 1024;
 export const VIRAL_CREATOR_UPLOAD_BODY_MAX_BYTES = 4 * Math.ceil(VIRAL_ORIGINAL_MAX_BYTES / 3) + DEFAULT_REQUEST_BODY_MAX_BYTES;
 // Five inline originals plus base64 padding and the JSON envelope.
 export const VIRAL_AI_WRITE_BODY_MAX_BYTES = 5 * 4 * Math.ceil(VIRAL_ORIGINAL_MAX_BYTES / 3) + DEFAULT_REQUEST_BODY_MAX_BYTES;
+// 视频 50 MiB、封面 10 MiB，另预留 multipart 封装空间。
+export const VIRAL_HOOK_UPLOAD_BODY_MAX_BYTES = 61 * 1024 ** 2;
 
 const SUITE_INPUT_IMAGE_UPLOAD_RE = /^\/api\/suites\/[^/]+\/input-images$/;
 const LISTING_INPUT_IMAGE_UPLOAD_RE = /^\/api\/listing-copies\/[^/]+\/input-images$/;
@@ -31,6 +33,7 @@ export function resolveRequestBodyLimit(method: string | undefined, pathname: st
   if (upperMethod === "POST") {
     if (pathname === "/api/viral-video/creators/upload" || pathname === "/api/viral-video/creators/system") return VIRAL_CREATOR_UPLOAD_BODY_MAX_BYTES;
     if (pathname === "/api/viral-video/ai-write") return VIRAL_AI_WRITE_BODY_MAX_BYTES;
+    if (pathname === "/api/viral-video/hooks/upload") return VIRAL_HOOK_UPLOAD_BODY_MAX_BYTES;
     if (pathname === "/api/replicas") return REPLICA_REQUEST_BODY_MAX_BYTES;
     if (
       pathname === "/api/product-cards" ||

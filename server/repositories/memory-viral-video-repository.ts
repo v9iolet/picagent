@@ -1,8 +1,9 @@
+import { MemoryHookRepository } from "./viral-hook-repository.js";
 import { creatorSeeds } from "../viral-video/creator-seeds.js";
 import type { CreatorRecord, CreatorQuery } from "../viral-video/creator-record.js";
 import { validateBatchImages, type ViralVideoRepository, type ViralBatch, type ViralProductImage, type ViralTask, type ViralVersion } from "./viral-video-repository.js";
 
-export class MemoryViralVideoRepository implements ViralVideoRepository {
+export class MemoryViralVideoRepository extends MemoryHookRepository implements ViralVideoRepository {
   private creators = new Map(creatorSeeds.map(row => [row.id, structuredClone(row)]));
   private deletedCreators = new Map<string, string>();
 
