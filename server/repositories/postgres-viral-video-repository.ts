@@ -1,8 +1,7 @@
-import type { Pool } from "pg";
+import { PostgresHookRepository } from "./viral-hook-repository.js";
 import { validateBatchImages, type ViralVideoRepository, type ViralBatch, type ViralProductImage, type ViralTask, type ViralVersion, type ViralFeedSummary } from "./viral-video-repository.js";
 
-export class PostgresViralVideoRepository implements ViralVideoRepository {
-  constructor(private readonly pool: Pool) {}
+export class PostgresViralVideoRepository extends PostgresHookRepository implements ViralVideoRepository {
 
   async createBatch(batch: ViralBatch, images: ViralProductImage[]) {
     validateBatchImages(batch, images);

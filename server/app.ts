@@ -1,3 +1,4 @@
+import { registerHookRoutes } from "./routes/viral-video-hook-routes.js";
 import { hasValidUuids } from "./http/validators.js";
 import { fail } from "./api-errors.js";
 import type { AppResponse } from "./api-response.js";
@@ -55,6 +56,7 @@ export function createSuiteStudioApp(deps: StudioDependencies): SuiteStudioApp {
   registerImageEditorRoutes(router, services);
   registerAplusRoutes(router, services);
   registerViralVideoScriptingRoutes(router, services);
+  registerHookRoutes(router, services.viralVideoRepository, deps.storage);
 
   async function authorize(headers: RequestHeaders = {}): Promise<AppResponse | null> {
     if (!deps.authService || (await deps.authService.authenticateHeaders(headers)).authenticated) return null;

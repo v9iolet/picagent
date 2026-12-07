@@ -1,0 +1,162 @@
+.hook-library,
+.hook-reference,
+.hook-modal {
+  color: var(--pa-ink, #18181b);
+}
+.hook-library header,
+.hook-modal header,
+.hook-modal footer,
+.hook-reference {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.7rem;
+}
+.hook-library h2,
+.hook-modal h2 {
+  margin: 0 auto 0 0;
+  font-size: 1.2rem;
+}
+.hook-library button,
+.hook-modal button,
+.hook-reference button {
+  cursor: pointer;
+  font: inherit;
+  border: 1px solid var(--pa-border, #e4e4e7);
+  border-radius: 0.5rem;
+  padding: 0.4rem 0.75rem;
+  background: white;
+  color: inherit;
+}
+.hook-library button:hover,
+.hook-reference button:hover,
+.hook-modal button:hover {
+  border-color: #728574;
+}
+.hook-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 1rem 0;
+}
+.hook-filters button {
+  border-radius: 999px;
+  font-size: 0.84rem;
+}
+.hook-filters [aria-pressed="true"],
+.hook-modal .btn-primary {
+  background: var(--pa-accent, #18181b);
+  color: white;
+}
+.hook-grid {
+  columns: 12rem;
+  column-gap: 0.8rem;
+}
+.hook-card {
+  break-inside: avoid;
+  margin-bottom: 0.8rem;
+  border: 1px solid var(--pa-border, #e4e4e7);
+  border-radius: 0.75rem;
+  overflow: hidden;
+}
+.hook-card .hook-cover {
+  display: block;
+  position: relative;
+  width: 100%;
+  min-height: 5rem;
+  background: #f0f1ee;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+}
+.hook-cover :is(img, video) {
+  display: block;
+  width: 100%;
+  max-height: 23rem;
+  object-fit: cover;
+}
+.hook-cover :is(span, b) {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  color: white;
+  background: #223029df;
+  padding: 0.15rem 0.4rem;
+  border-radius: 0.3rem;
+  font-size: 0.75rem;
+}
+.hook-cover b {
+  right: auto;
+  left: 0.5rem;
+  background: #226047;
+}
+.hook-card-info {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.75rem;
+}
+.hook-card-info p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 0;
+  font-size: 0.88rem;
+  color: #505953;
+}
+.hook-card-info small,
+.hook-reference small {
+  color: var(--pa-muted, #71717a);
+}
+.hook-modal {
+  display: grid;
+  gap: 1rem;
+  background: var(--pa-surface, white);
+  padding: 1.25rem;
+  border-radius: 1rem;
+}
+.hook-modal :is(video, img) {
+  margin: auto;
+  max-width: 100%;
+  max-height: 54vh;
+}
+.hook-modal label,
+.hook-modal fieldset {
+  display: grid;
+  gap: 0.35rem;
+}
+.hook-modal fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  gap: 0.7rem;
+}
+.hook-modal :is(input, select, textarea) {
+  border: 1px solid #ced5cf;
+  border-radius: 0.4rem;
+  padding: 0.5rem;
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+}
+.hook-modal footer {
+  justify-content: flex-end;
+}
+.hook-reference h3 {
+  width: 100%;
+  margin: 0;
+}
+.hook-reference p {
+  margin: 0;
+}
+.hook-reference .hook-thumb {
+  padding: 0;
+  overflow: hidden;
+  width: 3rem;
+  height: 3rem;
+}
+.hook-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}

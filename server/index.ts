@@ -143,7 +143,9 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
   if (body === null) return;
   let response: AppResponse;
   const upload = req.method === "POST" ? await dispatchInputImageUpload(app, requestUrl.pathname, body, headers) : null;
-  if (upload) {
+  if (method === "POST" && requestUrl.pathname === "/api/viral-video/hooks/upload") {
+    response = await app.request(method, requestUrl.pathname, { headers, body });
+  } else if (upload) {
     response = upload;
   } else if (method === "GET" && !apiRequest) {
     const asset = await serveStatic(req.url ?? "/");

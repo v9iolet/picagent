@@ -3620,3 +3620,21 @@ test("056 publishes the 16 normalized viral video templates byte-for-byte and pr
     }
   });
 });
+
+test("057 seeds match memory and replay preserves edits and soft deletion", { skip }, async () => {
+  await withMigratedSchemas(async ({pool}) => {
+    const { builtinHooks } = await import("../server/viral-video/hook-seeds.js");
+    const repo = new PostgresViralVideoRepository(pool);
+    const seeds = await repo.listHooks("all", null, 50);
+    assert.deepEqual(seeds.map(({ createdAt, ...row }) => row), builtinHooks.map(({ createdAt, ...row }) => row));
+    const [edited, removed] = seeds;
+    await repo.updateHook(edited.id, {name:"管理员修改"});
+    assert.ok(await repo.deleteHook(removed.id));
+    const sql = await readFile("db/migrations/057_viral_video_hook_seeds.sql","utf8");
+    await pool.query(sql);
+    await pool.query(sql);
+    assert.equal((await repo.getHook(edited.id))?.name, "管理员修改");
+    assert.equal(await repo.getHook(removed.id), null);
+    assert.equal((await repo.listHooks("all", null, 50)).length, seeds.length-1);
+  });
+});
