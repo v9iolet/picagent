@@ -132,28 +132,23 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   const player = card.locator("video");
   await card.getByText("3.3s", { exact: true }).waitFor();
   assert.equal(await btn("全部").getAttribute("aria-pressed"), "true");
+  const element = await player.elementHandle();
   await card.hover();
-  await page.waitForFunction(() => {
-    const v = document.querySelector(".hook-card video");
-    return v && !v.paused && v.currentTime > 0;
-  });
+  await page.waitForFunction(v => !v.paused && v.currentTime > 0, element);
   assert.ok(await player.evaluate((v) => v.muted && v.loop));
   await panel.getByRole("heading").hover();
-  await page.waitForFunction(() => document.querySelector(".hook-card video")?.paused);
+  await page.waitForFunction(v => v.paused, element);
   await page.getByRole("switch").check();
-  await page.waitForFunction(() => {
-    const v = document.querySelector(".hook-card video");
-    return v && !v.paused && v.currentTime > 0;
-  });
+  await page.waitForFunction(v => !v.paused && v.currentTime > 0, element);
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-  await page.waitForFunction(() => document.querySelector(".hook-card video")?.paused);
+  await page.waitForFunction(v => v.paused, element);
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await page.waitForFunction(() => document.querySelector(".hook-card video")?.paused === false);
+  await page.waitForFunction(v => !v.paused, element);
   await card.getByText("使用此开头").click();
   await field.getByText("浏览器测试钩子", { exact: true }).waitFor();
   await field.getByText("3.3s", { exact: true }).waitFor();
   await field.getByRole("button", { name: "预览浏览器测试钩子" }).click();
-  await page.waitForFunction(() => document.querySelector(".hook-card video")?.paused);
+  await page.waitForFunction(v => v.paused, element);
   assert.equal(await dialog.locator("video").evaluate((v) => v.muted), false);
   await btn("关闭").click();
   await btn("＋ 管理/新增钩子").click();

@@ -56,8 +56,9 @@
   display: block;
   margin-top: 12px;
 }
-.vv-results {
+.ss-results.vv-results {
   min-width: 0;
+  padding: 20px clamp(14px, 2vw, 24px) 36px;
 }
 .vv-results > header {
   justify-content: space-between;
@@ -75,7 +76,7 @@
 }
 .vv-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
   gap: 16px;
   margin: 12px 0;
   align-items: start;
@@ -185,25 +186,66 @@
     max-height: 35dvh;
   }
 }
-.vv-results > nav,
-.vv-preview nav {
-  width: fit-content;
-  padding: 3px;
-  border: 1px solid var(--pa-border);
+.vv-view-tabs {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--pa-border-strong);
   border-radius: 10px;
   background: var(--pa-surface-soft);
 }
-.vv-results > nav button,
-.vv-preview nav button {
+.vv-layout .vv-view-tabs button {
+  font-size: 13.5px;
+  font-weight: 600;
+  padding: 8px 16px;
   border: 0;
   border-radius: 7px;
-  padding: 7px 12px;
+  color: var(--pa-ink-secondary);
   background: transparent;
 }
-.vv-results > nav button[aria-pressed="true"],
-.vv-preview nav button[aria-pressed="true"] {
-  color: var(--pa-surface);
+.vv-layout .vv-view-tabs button:hover:not(:disabled) {
+  color: var(--pa-ink);
+  background: var(--pa-surface);
+}
+.vv-layout .vv-view-tabs button[aria-pressed="true"] {
+  color: #fff;
   background: var(--pa-primary);
+  box-shadow: var(--pa-shadow-xs);
+}
+.vv-layout .vv-view-tabs button[aria-pressed="true"]:hover:not(:disabled) {
+  color: #fff;
+  background: var(--pa-primary-hover);
+}
+.vv-results > header > .vv-row {
+  margin-left: auto;
+}
+.vv-empty {
+  padding: 24px;
+  border: 1px solid var(--pa-border);
+  border-radius: 12px;
+  background: var(--pa-surface);
+}
+.vv-empty h2 {
+  font-size: 16px;
+}
+.vv-empty ol {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+  gap: 10px;
+  padding: 0;
+  margin: 18px 0 0;
+  list-style-position: inside;
+}
+.vv-empty li {
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--pa-surface-soft);
+  color: var(--pa-ink-secondary);
+}
+.vv-grid > :only-child {
+  width: min(100%, 440px);
 }
 .vv-versions button,
 .vv-template {

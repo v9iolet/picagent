@@ -156,9 +156,7 @@ export function ViralVideoResultPanel({
               <time dateTime={batch.suite.createdAt}>{new Date(batch.suite.createdAt).toLocaleString()}</time>
             </p>
           </div>
-        ) : (
-          !suiteId && <small>上传商品原图 → 选择创作类型 → 生成视频</small>
-        )}
+        ) : null}
         <div className="vv-row">
           <button type="button" onClick={() => setHistory(true)}>
             生成记录
@@ -193,7 +191,7 @@ export function ViralVideoResultPanel({
           </button>
         </div>
       </header>
-      <nav className="vv-row" aria-label="工作区视图">
+      <nav className="vv-view-tabs" aria-label="工作区视图">
         <button type="button" aria-pressed={tab === "result"} onClick={() => setTab("result")}>
           当前结果
         </button>
@@ -220,7 +218,16 @@ export function ViralVideoResultPanel({
               </button>
             </p>
           )}
-          {!batch && !readError && <p>{suiteId ? "正在读取批次…" : "提交后可在这里查看批次进度。"}</p>}
+          {!batch && !readError && (suiteId ? <p>正在读取批次…</p> : (
+            <section className="vv-empty" aria-label="视频生成指引">
+              <h2>提交后可在这里查看批次进度。</h2>
+              <ol>
+                <li>上传商品原图</li>
+                <li>选择创作类型或填写脚本</li>
+                <li>确认参数，点击生成视频</li>
+              </ol>
+            </section>
+          ))}
           {batch && (
             <>
               <StudioProgressBar

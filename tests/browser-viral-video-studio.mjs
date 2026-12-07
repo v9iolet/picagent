@@ -36,7 +36,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   const viralVideoRepository = new MemoryViralVideoRepository();
   const [builtin] = await viralVideoRepository.listHooks("all", null, 1);
   await viralVideoRepository.createHook({ ...builtin, id: randomUUID(), name: "本地上传开头", videoSourceKind: "upload",
-    videoObjectKey: "offline/clip.mp4", isBuiltin: false, sortOrder: 999 });
+    externalVideoUrl: null, externalCoverUrl: null, videoObjectKey: "offline/clip.mp4", isBuiltin: false, sortOrder: 999 });
   const deps = { viralVideoRepository, productCardRepository, promptRepository: prompts, repository: new MemorySuiteRepository(), storage: new MemoryStorage(),
     llmClient: { isFake: true, model: "mock", provider: "offline", async generateViralAiWrite() { return "展示杯盖开合"; },
       async generatePlan() { return { schemaVersion: "viral-video-plan-v1", batchTitle: "随行杯演示", items: [{
@@ -55,7 +55,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await vite.listen(); t.after(() => vite.close());
   const origin = new URL(vite.resolvedUrls.local[0]).origin;
   const browser = await chromium.launch(); t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(9000);
   const errors = [];
   page.on("pageerror", err => errors.push(err.message));
@@ -119,8 +119,46 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   assert.ok(await page.getByLabel("产品演示", { exact: true }).isDisabled());
   assert.ok(await btn("增加霸总反转").isDisabled());
   await page.getByText("单次最多生成 5 条视频").waitFor();
+  async function checkViewTabs(selected, other) {
+    const active = btn(selected);
+    assert.equal(await active.getAttribute("aria-pressed"), "true");
+    assert.equal(await btn(other).getAttribute("aria-pressed"), "false");
+    const element = await active.elementHandle();
+    for (const [hover, background] of [[false, "rgb(24, 24, 27)"], [true, "rgb(39, 39, 42)"]]) {
+      if (hover) await active.hover();
+      else await page.mouse.move(0, 0);
+      await page.waitForFunction(([button, expected]) => {
+        const style = getComputedStyle(button);
+        return style.color === "rgb(255, 255, 255)" && style.backgroundColor === expected;
+      }, [element, background]);
+    }
+    assert.deepEqual(await btn(other).evaluate(button => {
+      const style = getComputedStyle(button);
+      return [style.color, style.backgroundColor];
+    }), ["rgb(82, 82, 91)", "rgba(0, 0, 0, 0)"]);
+  }
   await btn("当前结果").click();
+  await checkViewTabs("当前结果", "开头钩子库");
+  await page.getByText("提交后可在这里查看批次进度。", { exact: true }).waitFor();
+  assert.equal(await page.locator(".vv-empty li").count(), 3);
   await btn("选择开头钩子").click();
+  await checkViewTabs("开头钩子库", "当前结果");
+  await page.locator(".hook-card").last().waitFor();
+  const grid = page.locator(".hook-grid");
+  const sources = await grid.locator("video").evaluateAll(videos => videos.map(video => video.src));
+  assert.equal(sources.filter(src => /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-720\.mp4$/.test(src)).length, 9);
+  const gaps = await grid.evaluate(grid => {
+    const cards = Array.from(grid.children, card => card.getBoundingClientRect());
+    const library = grid.closest(".hook-library");
+    const right = grid.getBoundingClientRect().right;
+    const firstRow = cards.filter(card => Math.abs(card.top - cards[0].top) < 2);
+    return [
+      right - firstRow.at(-1).right,
+      library.getBoundingClientRect().right - right,
+      right - library.querySelector("header button").getBoundingClientRect().right,
+    ];
+  });
+  assert.ok(gaps.every(gap => Math.abs(gap) <= 2), JSON.stringify(gaps));
   await page.locator(".hook-card").filter({ hasText: "本地上传开头" }).getByRole("button", { name: "使用此开头" }).click();
   await page.getByText(/所选钩子需要公网 HTTPS 直链/).waitFor();
   assert.ok(await btn("生成 5 条爆款视频（10s）").isDisabled());

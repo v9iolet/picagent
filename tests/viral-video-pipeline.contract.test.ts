@@ -96,7 +96,10 @@ test("并发幂等提交、单卡重试、改词重出、切换、Range 与 ZIP 
   assert.equal(f.controls.peak,2);
   assert.equal(f.scripts.length,1);
   assert.equal(f.submits.length,3);
-  assert.ok(f.submits.every(req => req.images[0].startsWith("data:image/png;base64,") && req.videos.length === 0));
+  for (const request of f.submits) {
+    assert.ok(request.images[0].startsWith("data:image/png;base64,"));
+    assert.deepEqual(request.videos, [builtinHooks[0].externalVideoUrl]);
+  }
   assert.equal((await f.app.request("GET",created.productImages[0].originalPreviewUrl)).status,200);
   assert.deepEqual([...new Set(f.deps.storage.keys().map(k => k.split("/")[1]))],[id]);
   const tasks = await f.repo.listTasks(id);
@@ -137,7 +140,7 @@ test("并发幂等提交、单卡重试、改词重出、切换、Range 与 ZIP 
 
 test("未配置模型、不支持的选项与公网直链门禁在编剧前返回", async () => {
   const f = await fixture();
-  const hook = {...builtinHooks[0],id:randomUUID(),videoSourceKind:"upload" as const,videoObjectKey:"local.mp4"};
+  const hook = {...builtinHooks[0],id:randomUUID(),videoSourceKind:"upload" as const,videoObjectKey:"local.mp4",externalVideoUrl:null,externalCoverUrl:null};
   await f.repo.createHook(hook);
   async function check(body: object,status:number,code:string) {
     const res = await f.post(body);

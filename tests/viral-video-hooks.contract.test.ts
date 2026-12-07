@@ -173,7 +173,13 @@ test("种子分页、上传和 Range 与图片库隔离，软删除撤销预览"
     const first = (await app.request("GET", path + "?limit=2")).body.data;
     assert.equal(first.categories.length, 6);
     assert.ok(first.categories.every((c) => c.count > 0));
-    assert.ok(first.items.every((h) => !h.canPassVideoReference && h.coverPreviewUrl && !h.videoPreviewUrl));
+    const seeds = (await app.request("GET", path + "?limit=9")).body.data.items;
+    assert.equal(seeds.length, 9);
+    for (const seed of seeds) {
+      assert.equal(seed.canPassVideoReference, true);
+      assert.match(seed.videoPreviewUrl, /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-720\.mp4$/);
+      assert.match(seed.coverPreviewUrl, /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-thumb-720-0\.jpg$/);
+    }
     const next = (await app.request("GET", path + "?limit=2&cursor=" + encodeURIComponent(first.nextCursor)))
       .body.data;
     assert.equal(new Set([...first.items, ...next.items].map((h) => h.id)).size, 4);

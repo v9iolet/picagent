@@ -6,7 +6,8 @@ const seeds = [
     name: "手掌遮镜揭晓",
     categoryCode: "sensory_impact",
     intro: "手掌快速盖住镜头，移开时切到商品已经展开的近景，让第一帧和揭晓帧形成反差。",
-    durationSeconds: 3,
+    mixkitId: 50417,
+    durationSeconds: 9.1,
     sortOrder: 10,
   },
   {
@@ -14,7 +15,8 @@ const seeds = [
     name: "痛点翻车瞬间对比",
     categoryCode: "painpoint_strike",
     intro: "固定机位记录一次典型使用失败，动作停在最尴尬的一帧，再从同角度接入商品演示。",
-    durationSeconds: 5,
+    mixkitId: 5601,
+    durationSeconds: 12,
     sortOrder: 20,
   },
   {
@@ -22,7 +24,8 @@ const seeds = [
     name: "排雷淘汰反转种草",
     categoryCode: "suspense_reveal",
     intro: "俯拍桌上三个候选物，手指连续划走两件，最后停顿半拍再揭开留下的商品。",
-    durationSeconds: 5,
+    mixkitId: 23327,
+    durationSeconds: 9.9,
     sortOrder: 30,
   },
   {
@@ -30,7 +33,8 @@ const seeds = [
     name: "急停怼脸提问",
     categoryCode: "talking_hook",
     intro: "人物从画外快步靠近，停在近景直视镜头问出一个具体使用难题，随即举起商品。",
-    durationSeconds: 4,
+    mixkitId: 4870,
+    durationSeconds: 9.4,
     sortOrder: 40,
   },
   {
@@ -38,7 +42,8 @@ const seeds = [
     name: "指尖响拍换场",
     categoryCode: "scene_transition",
     intro: "让手指在画面中央打响，跟着节拍从杂乱台面切到收拾好的同一机位。",
-    durationSeconds: 3,
+    mixkitId: 39910,
+    durationSeconds: 7,
     sortOrder: 50,
   },
   {
@@ -46,7 +51,8 @@ const seeds = [
     name: "微距光影开箱",
     categoryCode: "product_closeup",
     intro: "用侧光扫过包装纹理，镜头随盒盖上移，让商品的第一个细节填满画面。",
-    durationSeconds: 4,
+    mixkitId: 42122,
+    durationSeconds: 13.4,
     sortOrder: 60,
   },
   {
@@ -54,7 +60,8 @@ const seeds = [
     name: "落物定格亮相",
     categoryCode: "sensory_impact",
     intro: "让商品从画面上沿落入掌心，在接住的一刻快速推近并定格品牌细节。",
-    durationSeconds: 3,
+    mixkitId: 41865,
+    durationSeconds: 13.2,
     sortOrder: 70,
   },
   {
@@ -62,7 +69,8 @@ const seeds = [
     name: "双手忙乱实录",
     categoryCode: "painpoint_strike",
     intro: "第一视角拍下双手同时处理多件物品的狼狈过程，切到商品介入后的单手操作。",
-    durationSeconds: 5,
+    mixkitId: 45922,
+    durationSeconds: 10.8,
     sortOrder: 80,
   },
   {
@@ -70,20 +78,21 @@ const seeds = [
     name: "同动作跨场接力",
     categoryCode: "scene_transition",
     intro: "在家中拿起商品，把切点卡在手臂摆动中段，再接户外相同方向的动作。",
-    durationSeconds: 4,
+    mixkitId: 40766,
+    durationSeconds: 11.9,
     sortOrder: 90,
   },
 ] as const;
 
-export const builtinHooks: HookRecord[] = seeds.map((seed) => ({
+export const builtinHooks: HookRecord[] = seeds.map(({ mixkitId, ...seed }) => ({
   ...seed,
   createdAt: "2026-01-01T00:00:00.000Z",
   isBuiltin: true,
-  videoSourceKind: "upload",
+  videoSourceKind: "external_url",
   videoObjectKey: null,
   coverObjectKey: null,
-  externalVideoUrl: null,
-  externalCoverUrl: null,
+  externalVideoUrl: `https://assets.mixkit.co/videos/${mixkitId}/${mixkitId}-720.mp4`,
+  externalCoverUrl: `https://assets.mixkit.co/videos/${mixkitId}/${mixkitId}-thumb-720-0.jpg`,
   width: null,
   height: null,
 }));

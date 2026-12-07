@@ -21,9 +21,9 @@ test("系统达人按市场筛选和 UUID 分页，各预设的静态肖像可�
   assert.equal(all.items.length, 8);
   for (const row of all.items) {
     const meta = await sharp(await readFile("public" + row.imageUrl)).metadata();
-    assert.ok(["png", "jpeg", "webp"].includes(meta.format), row.imageUrl);
+    assert.equal(meta.format, "webp", row.imageUrl);
     assert.equal(meta.pages ?? 1, 1, row.imageUrl);
-    assert.ok(meta.width >= 256 && meta.height >= 256, row.imageUrl);
+    assert.deepEqual([meta.width, meta.height], [480, 640], row.imageUrl);
   }
   const japan = await list("market=japan&limit=1");
   const next = await list("market=japan&limit=1&cursor=" + japan.nextCursor);

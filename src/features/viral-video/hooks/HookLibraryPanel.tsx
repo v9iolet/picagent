@@ -147,18 +147,20 @@ export function HookLibraryPanel({
     <section className="hook-library" ref={panel} hidden={!visible} aria-label="开头钩子库">
       <header>
         <h2>开头钩子库</h2>
-        <label>
-          <input
-            type="checkbox"
-            role="switch"
-            checked={autoplay}
-            onChange={(e) => setAutoplay(e.target.checked)}
-          />{" "}
-          自动播放
-        </label>
-        <button type="button" onClick={() => setManage(true)}>
-          ＋ 管理/新增钩子
-        </button>
+        <div className="hook-library-actions">
+          <label>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={autoplay}
+              onChange={(e) => setAutoplay(e.target.checked)}
+            />{" "}
+            自动播放
+          </label>
+          <button type="button" onClick={() => setManage(true)}>
+            ＋ 管理/新增钩子
+          </button>
+        </div>
       </header>
       <div className="hook-filters" role="group" aria-label="钩子分类">
         {Object.entries({ all: "全部", ...VIRAL_HOOK_CATEGORIES }).map(([code, name]) => (

@@ -25,6 +25,13 @@ test("Chromium 出镜达人选择、跨市场置顶、生成、上传和管理�
     await route.fulfill({ status: response.status, headers: response.headers, ...(response.raw ? { body: response.raw } : { json: response.body }) });
   });
   await page.goto(vite.resolvedUrls.local[0] + "creator-harness");
+  const sizes = await page.evaluate(() => Promise.all(Array.from({ length: 8 }, async (_, i) => {
+    const img = new Image();
+    img.src = "/viral-video/creators/portrait-" + (i + 1) + ".webp";
+    await img.decode();
+    return [img.naturalWidth, img.naturalHeight];
+  })));
+  for (const size of sizes) assert.deepEqual(size, [480, 640]);
   const button = name => page.getByRole("button", { name, exact: true });
   const clear = button("清除选中");
   const jordan = button("Jordan");

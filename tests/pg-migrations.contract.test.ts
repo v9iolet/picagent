@@ -3699,3 +3699,37 @@ test("爆款视频批次提交、版本写入和重出在 PG 中保持原子性"
     assert.equal((await pipelines.getLatestRun(suiteId))?.currentPhase, "video_generating");
   });
 });
+
+test("059 upgrades legacy media and summaries, preserving uploaded and non-builtin records on replay", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool, schemas }) => {
+    const { builtinHooks } = await import("../server/viral-video/hook-seeds.js");
+    const { creatorSeeds } = await import("../server/viral-video/creator-seeds.js");
+    const repo = new PostgresViralVideoRepository(pool);
+    const [upload, customHook, ...hooks] = builtinHooks;
+    const [personal, customCreator, ...creators] = creatorSeeds;
+    await pool.query(`UPDATE suite_workbench.viral_video_hooks
+      SET video_source_kind='upload', external_video_url=NULL, external_cover_url=NULL, duration_seconds=3,
+          is_builtin=(id <> $1), video_object_key=CASE WHEN id=$2 THEN 'local.mp4' END`, [customHook.id, upload.id]);
+    await pool.query(`UPDATE suite_workbench.viral_video_creators
+      SET profile_summary='旧简介', is_builtin=(id <> $1),
+          source_kind=CASE WHEN id=$2 THEN 'personal_upload' ELSE source_kind END`, [customCreator.id, personal.id]);
+    const migration = await readFile("db/migrations/059_viral_video_real_seeds.sql", "utf8");
+    await pool.query(migration);
+    for (const seed of hooks) {
+      const row = await repo.getHook(seed.id);
+      assert.ok(row);
+      assert.deepEqual([row.videoSourceKind, row.externalVideoUrl, row.externalCoverUrl, row.durationSeconds],
+        [seed.videoSourceKind, seed.externalVideoUrl, seed.externalCoverUrl, seed.durationSeconds]);
+    }
+    for (const seed of [upload, customHook]) {
+      const row = await repo.getHook(seed.id);
+      assert.equal(row?.externalVideoUrl, null);
+      assert.equal(row?.videoSourceKind, "upload");
+    }
+    for (const seed of creators) assert.equal((await repo.getCreator(seed.id))?.profileSummary, seed.profileSummary);
+    for (const seed of [personal, customCreator]) assert.equal((await repo.getCreator(seed.id))?.profileSummary, "旧简介");
+    const upgraded = await migrationData(pool, schemas);
+    await pool.query(migration);
+    assert.deepEqual(await migrationData(pool, schemas), upgraded);
+  });
+});

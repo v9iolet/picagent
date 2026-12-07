@@ -114,7 +114,7 @@ export function ViralVideoPreviewModal({
           </div>
         </section>
         <section>
-          <nav className="vv-row">
+          <nav className="vv-view-tabs" aria-label="视频预览详情">
             {(
               [
                 ["script", "分镜与提示词"],
