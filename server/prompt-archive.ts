@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 
-export type ModelArchiveType = "multimodal-listing-copy" | "multimodal-plan" | "multimodal-category-prompt" | "multimodal-replica-prompt" | "multimodal-product-onboarding" | "multimodal-aplus-ai-write" | "image-generation";
+export type ModelArchiveType = "multimodal-listing-copy" | "multimodal-plan" | "multimodal-category-prompt" | "multimodal-replica-prompt" | "multimodal-product-onboarding" | "multimodal-aplus-ai-write" | "image-generation" | "video-generation";
 export type ModelArchiveMode = "off" | "metadata" | "full";
 
 let warnedInvalidMode = false;
