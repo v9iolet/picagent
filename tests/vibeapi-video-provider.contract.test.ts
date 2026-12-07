@@ -312,3 +312,12 @@ test("video download socket accepts a detected TUN mapping but rejects the DNS e
     }
   }
 });
+
+test("网关或成片下载 HTTP 错误保留状态码供轮询器判断重试", async t => {
+  let status = 502;
+  const { provider, task } = await fixture(t, (_req, res) => res.writeHead(status).end("upstream error"));
+  for (status of [502, 429, 403]) {
+    await assert.rejects(provider.queryTask(task), { code: "VIDEO_PROVIDER_FAILED", status });
+    await assert.rejects(provider.downloadVideo(task), { code: "VIDEO_DOWNLOAD_FAILED", status });
+  }
+});

@@ -27,7 +27,7 @@ export async function videoChannel(s: StudioServices, batch: ViralBatch) {
   const videoCount = Number(!!(hook?.videoObjectKey || hook?.externalVideoUrl));
   if (!ratio || !options.aspectRatios.includes(ratio.aspectRatio) || !options.durations.includes(Number(input.durationSeconds)) ||
       !options.resolutions.includes(String(input.resolution)) || imageCount > options.maxReferenceImages ||
-      videoCount > options.maxReferenceVideos || (/^minimax-h3/i.test(channel.model) && imageCount + videoCount > 12)) {
+      videoCount > options.maxReferenceVideos || (/^minimax-h3/i.test(channel.model) && (imageCount + videoCount > 12 || Number(input.durationSeconds) > 15))) {
     throw new BatchError("VIDEO_OPTIONS_UNSUPPORTED", "素材数量、画面比例、时长或分辨率超出当前视频模型支持范围");
   }
   if (!s.deps.storage.hasPublicMediaUrl() && ((hook?.videoSourceKind === "upload" && hook.videoObjectKey) ||

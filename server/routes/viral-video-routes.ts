@@ -75,7 +75,7 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
         pipeline.startScript(batch, run, channel);
       }
     } finally {
-      await Promise.all(discard.map(key => deps.storage.delete(key)));
+      await Promise.allSettled(discard.map(key => deps.storage.delete(key)));
     }
   }));
   router.get(item, guarded(async ({ params }) => ok(await state(params.suiteId))));

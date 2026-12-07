@@ -7,6 +7,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import sharp from "sharp";
 import { createSuiteStudioApp } from "../server/app.js";
 import { dataOf, type AppResponse } from "../server/api-response.js";
+import { VideoProviderError } from "../server/providers/video-protocol.js";
+import { defaultVideoOptions } from "../shared/model-settings.js";
 import { ModelSettings, type ModelSettingsState } from "../server/model-settings.js";
 import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
 import { emptyProductCardFields } from "../shared/product-card.js";
@@ -141,6 +143,8 @@ test("未配置模型、不支持的选项与公网直链门禁在编剧前返�
     const res = await f.post(body);
     assert.equal(res.status,status); assert.ok("error" in res.body); assert.equal(res.body.error.code,code);
   }
+  const h3 = f.settings.channels[0].models.find(m => m.id === "minimax-h3")!;
+  h3.videoOptions = { ...defaultVideoOptions(h3.id), durations: [5, 30] };
   await check({durationSeconds:30},400,"VIDEO_OPTIONS_UNSUPPORTED");
   await check({hookId:hook.id},400,"PUBLIC_MEDIA_URL_REQUIRED");
   f.settings.preferences.video!.modelId = "seedance";
@@ -242,7 +246,6 @@ test("冻结商品卡与外部钩子，导出保留血缘并移除媒体签名",
 test("错误商品图清理已写对象，选项上限拒绝超量参考素材", async () => {
   const f = await fixture();
   const [video] = f.settings.channels[0].models.filter(m=>m.capabilities.includes("video"));
-  const { defaultVideoOptions } = await import("../shared/model-settings.js");
   video.videoOptions = { ...defaultVideoOptions(video.id), maxReferenceImages: 1, maxReferenceVideos: 0 };
   for (const body of [{ productImages:[form.productImages[0],"invalid"] }, {creatorId:creatorSeeds[0].id}]) {
     const res = await f.post(body);
@@ -255,4 +258,135 @@ test("错误商品图清理已写对象，选项上限拒绝超量参考素材",
   assert.equal(invalid.body.error.code,"INVALID_PRODUCT_IMAGE");
   assert.deepEqual(f.deps.storage.keys(),[]);
   assert.equal(f.submits.length,0);
+});
+
+test("查询瞬态异常按连续次数重试，取片失败只重试下载", async t => {
+  const f = await fixture();
+  t.after(() => f.app.dispose());
+  const failures = [
+    new VideoProviderError("VIDEO_PROVIDER_TIMEOUT", "超时"),
+    new VideoProviderError("VIDEO_PROVIDER_FAILED", "网关错误", 502),
+    new TypeError("fetch failed", { cause: Object.assign(new Error(), { code: "ECONNRESET" }) }),
+    new VideoProviderError("fail_to_fetch_task", "任务查询繁忙"),
+    new VideoProviderError("VIDEO_PROVIDER_FAILED", "限流", 429),
+  ];
+  let queries = 0;
+  let downloads = 0;
+  t.mock.method(f.deps.videoProvider, "queryTask", async () => {
+    const index = queries++ % 6;
+    if (index < failures.length) throw failures[index];
+    return { status: queries === 6 ? "pending" : "completed" };
+  });
+  t.mock.method(f.deps.videoProvider, "downloadVideo", async () => {
+    if (++downloads === 1) throw new VideoProviderError("VIDEO_DOWNLOAD_FAILED", "下载失败", 503);
+    return { bytes: Buffer.from("recovered"), mimeType: "video/mp4" };
+  });
+  const { suiteId } = data<{suiteId:string}>(await f.post(), 201);
+  await f.until(suiteId, "completed");
+  const [task] = await f.repo.listTasks(suiteId);
+  const [v] = await f.repo.listVersions(task.id);
+  assert.equal(task.currentVersionId, v.id);
+  assert.equal((await f.deps.storage.get(v.videoObjectKey!))?.bytes.toString(), "recovered");
+  assert.deepEqual([queries, downloads, f.submits.length], [12, 2, 1]);
+});
+
+test("查询和下载有各自的重试上限，确定性拒绝立即终止", async t => {
+  for (const [method, code, status, expected] of [
+    ["queryTask", "VIDEO_PROVIDER_TIMEOUT", undefined, 6],
+    ["queryTask", "UNSAFE_VIDEO_URL", undefined, 1],
+    ["queryTask", "VIDEO_PROVIDER_FAILED", 403, 1],
+    ["downloadVideo", "VIDEO_DOWNLOAD_FAILED", 502, 3],
+    ["downloadVideo", "VIDEO_DOWNLOAD_TOO_LARGE", undefined, 1],
+    ["downloadVideo", "INVALID_VIDEO_RESPONSE", undefined, 1],
+  ] as const) {
+    await t.test(method + " " + code, async t => {
+      const f = await fixture();
+      t.after(() => f.app.dispose());
+      const read = t.mock.method(f.deps.videoProvider, method, async () => { throw new VideoProviderError(code, "失败", status); });
+      const { suiteId } = data<{suiteId:string}>(await f.post(), 201);
+      await f.until(suiteId, "failed");
+      const [task] = await f.repo.listTasks(suiteId);
+      assert.equal((await f.repo.listVersions(task.id))[0].errorCode, code);
+      assert.equal(read.mock.callCount(), expected);
+      assert.equal(f.submits.length, 1);
+    });
+  }
+  await t.test("上游明确报告任务失败，即使错误码与瞬态异常相同", async t => {
+    const f = await fixture();
+    t.after(() => f.app.dispose());
+    const query = t.mock.method(f.deps.videoProvider, "queryTask", async () => ({ status: "failed", errorCode: "fail_to_fetch_task" }));
+    const { suiteId } = data<{suiteId:string}>(await f.post(), 201);
+    await f.until(suiteId, "failed");
+    assert.equal(query.mock.callCount(), 1);
+  });
+});
+
+test("恢复时剩余时间小于轮询间隔也能立即查到成片", async t => {
+  const f = await fixture();
+  f.controls.pending = true;
+  const { suiteId } = data<{suiteId:string}>(await f.post(), 201);
+  await waitUntil(() => f.repo.listInFlightVersions(f.deps.repository), rows => rows.length === 1, 2000);
+  await f.app.dispose();
+  f.controls.pending = false;
+  const restored = createSuiteStudioApp({ ...f.deps, videoPollIntervalMs: 60_000 });
+  t.after(() => restored.dispose());
+  await restored.resumeInFlightViralVideoTasks();
+  await f.until(suiteId, "completed");
+  assert.equal(f.submits.length, 1);
+});
+
+test("删除临时对象失败仍返回原校验错误和幂等回放结果", async t => {
+  const f = await fixture();
+  t.after(() => f.app.dispose());
+  const cleanup = t.mock.method(f.deps.storage, "delete", async () => { throw new Error("临时对象清理失败"); });
+  const invalid = await f.post({ productImages: [form.productImages[0], "invalid"] });
+  assert.equal(invalid.status, 400);
+  assert.ok("error" in invalid.body);
+  assert.equal(invalid.body.error.code, "INVALID_PRODUCT_IMAGE");
+  assert.equal(cleanup.mock.callCount(), 2);
+  const send = () => f.post({}, {"Idempotency-Key":"same"});
+  const replies = await Promise.all([send(), send()]);
+  assert.deepEqual(replies.map(r => r.status).sort(), [200, 201]);
+  assert.equal(cleanup.mock.callCount(), 4);
+});
+
+test("编剧调用失败只对用户展示稳定中文提示", async t => {
+  const f = await fixture();
+  t.after(() => f.app.dispose());
+  t.mock.method(f.deps.llmClient, "generatePlan", async () => { throw new Error("LLM_HTTP_502"); });
+  const { suiteId } = data<{suiteId:string}>(await f.post(), 201);
+  const run = await f.until(suiteId, "failed");
+  assert.equal(run?.errorMessage, "编剧服务暂时不可用，请稍后重试");
+});
+
+test("最后一个轮询间隔内首次查询仍为 pending，会在超时前再次查询", async t => {
+  const f = await fixture();
+  const app = createSuiteStudioApp({ ...f.deps, videoPollIntervalMs: 10_000, videoTaskTimeoutMs: 600 });
+  t.after(() => app.dispose());
+  let attempts = 0;
+  t.mock.method(f.deps.videoProvider, "queryTask", async () => ({ status: ++attempts === 1 ? "pending" : "completed" }));
+  const { suiteId } = data<{ suiteId: string }>(await app.request("POST", path, { body: form }), 201);
+  await f.until(suiteId, "completed");
+  assert.equal(attempts, 2);
+});
+
+test("历史批次缺少 initialName 且模型未返回标题时使用默认批次名", async t => {
+  const f = await fixture();
+  t.after(() => f.app.dispose());
+  f.controls.invalidPlan = true;
+  const { suiteId } = data<{suiteId: string}>(await f.post(), 201);
+  const run = await f.until(suiteId, "failed");
+  assert.ok(run);
+  await f.deps.pipelineRepository.updateRun(run.id, { config: {} });
+  f.controls.invalidPlan = false;
+  const generate = f.deps.llmClient.generatePlan.bind(f.deps.llmClient);
+  t.mock.method(f.deps.llmClient, "generatePlan", async (input: PlanLlmInput) => {
+    const plan = await generate(input);
+    assert.ok(typeof plan === "object");
+    return { ...plan, batchTitle: undefined };
+  });
+  assert.equal((await f.app.request("POST", path + "/" + suiteId + "/retry-script")).status, 202);
+  await f.until(suiteId, "completed");
+  const batch = await f.repo.getBatch(suiteId);
+  assert.match(String(batch?.planSnapshot?.batchTitle), /^爆款视频 · /);
 });

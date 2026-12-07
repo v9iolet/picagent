@@ -10,6 +10,20 @@ import type { SuitePipelineRun, VideoChannel } from "../types.js";
 import { BatchError, requiredObject } from "./batch-input.js";
 import { assembleViralVideoScriptPrompt, parseViralVideoScriptPlan, type ViralScriptInput } from "./scripting.js";
 
+const MAX_QUERY_ATTEMPTS = 6;
+const MAX_DOWNLOAD_ATTEMPTS = 3;
+const transientCodes = new Set(["VIDEO_PROVIDER_TIMEOUT", "fail_to_fetch_task", "ECONNRESET", "ETIMEDOUT",
+  "EAI_AGAIN", "ENOTFOUND", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "EPIPE", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+
+function transientVideoError(error: unknown) {
+  const { code, status, cause } = asRecord(error);
+  if (typeof code === "string" && /^(UNSAFE_|INVALID_|input_|content_|VIDEO_DOWNLOAD_TOO_LARGE|VIDEO_REDIRECT_LIMIT_EXCEEDED)/.test(code)) return false;
+  if (transientCodes.has(String(code)) || transientCodes.has(String(asRecord(cause).code))) return true;
+  return status === 408 || status === 429 || (typeof status === "number" && status >= 500 && status < 600) ||
+    (error instanceof Error && (error.name === "TimeoutError" || (!cause && error.message === "fetch failed")));
+}
+
 export function createViralPipeline(s: StudioServices) {
   const { deps, viralVideoRepository: repo, pipelineRepository: runs } = s;
   const { storage } = deps;
@@ -47,6 +61,7 @@ export function createViralPipeline(s: StudioServices) {
   }
 
   async function poll(v: ViralVersion, channel?: VideoChannel) {
+    const recovering = !channel;
     const deadline = Date.parse(v.submittedAt ?? "") + timeout;
     const remaining = Math.max(0, deadline - Date.now()) || 0;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(remaining)]);
@@ -59,14 +74,39 @@ export function createViralPipeline(s: StudioServices) {
       }
       if (!channel || !deps.videoProvider) throw new BatchError("VIDEO_MODEL_NOT_CONFIGURED", "任务原视频渠道不可用");
       const request = { channel, providerTaskId: v.providerTaskId!, signal };
+      const provider = deps.videoProvider;
+      const wait = (ms: number) => delay(ms, undefined, { ref: false, signal });
+      async function readWithRetry<T>(read: () => Promise<T>, maxAttempts: number): Promise<T> {
+        for (let attempt = 1; ; attempt++) {
+          signal.throwIfAborted();
+          if (Date.now() >= deadline) throw expired();
+          try { return await read(); }
+          catch (err) {
+            if (attempt >= maxAttempts || !transientVideoError(err)) throw err;
+            await wait(Math.min(interval, (deadline - Date.now()) / 2));
+          }
+        }
+      }
+
+      if (!recovering && deadline - Date.now() > interval) await wait(interval);
+      let lastQuery = false;
       while (!signal.aborted && Date.now() < deadline) {
-        await delay(Math.min(interval, deadline - Date.now()), undefined, { ref: false, signal });
-        if (Date.now() >= deadline) break;
-        const result = await deps.videoProvider.queryTask(request);
+        const result = await readWithRetry(() => provider.queryTask(request), MAX_QUERY_ATTEMPTS);
         signal.throwIfAborted();
-        if (result.status === "pending") continue;
+        if (result.status === "pending") {
+          const left = deadline - Date.now();
+          // Reserve time for one last query if the next full interval would cross the deadline.
+          if (lastQuery) {
+            await wait(left);
+            break;
+          }
+          lastQuery = left <= interval;
+          await wait(lastQuery ? left / 2 : interval);
+          continue;
+        }
         if (result.status === "failed") throw new BatchError(result.errorCode ?? "VIDEO_GENERATION_FAILED", result.errorMessage ?? "上游视频生成失败");
-        const { bytes, mimeType } = await deps.videoProvider.downloadVideo({ ...request, downloadUrl: result.downloadUrl });
+        const { bytes, mimeType } = await readWithRetry(
+          () => provider.downloadVideo({ ...request, downloadUrl: result.downloadUrl }), MAX_DOWNLOAD_ATTEMPTS);
         signal.throwIfAborted();
         if (Date.now() >= deadline) break;
         const key = `viral-videos/${v.suiteId}/${v.taskId}/v${v.versionNo}.mp4`;
@@ -138,7 +178,7 @@ export function createViralPipeline(s: StudioServices) {
     try {
       const prompts = deps.promptRepository;
       const vision = deps.llmClient ?? await s.resolveVision();
-      if (!vision || !prompts) throw new Error("编剧模型或模板库不可用");
+      if (!vision || !prompts) throw new BatchError("VIRAL_SCRIPT_UNAVAILABLE", "编剧模型或模板库不可用");
       const input = batch.inputSnapshot as unknown as ViralScriptInput;
       const ruleCodes = Object.entries(input.viralTypes ?? {}).filter(([, count]) => count > 0).map(([code]) => "viral-video.rule." + code);
       async function templates(stage: "viral_video_script" | "viral_video_type_rule", codes: string[]) {
@@ -146,7 +186,7 @@ export function createViralPipeline(s: StudioServices) {
         return Promise.all(codes.map(async code => {
           const ref = published.find(row => row.code === code);
           const template = ref && await prompts!.getPublishedVersion(ref.templateVersionId, stage);
-          if (!template) throw new Error("缺少已发布模板 " + code);
+          if (!template) throw new BatchError("PROMPT_TEMPLATE_NOT_FOUND", "缺少已发布的编剧模板，请检查模板配置");
           return template;
         }));
       }
@@ -165,7 +205,8 @@ export function createViralPipeline(s: StudioServices) {
       const output = await vision.generatePlan({ flow: "viral-video-script", templateVersionId: template.templateVersionId, templateBody: prompt.systemPrompt, userPrompt: prompt.userPrompt,
         inputImageIds: refs.map(i => i.id), visionImages, chunks: [], baseVersionIds: [], humanInput: {}, dynamicInput: {} });
       const decoded: unknown = typeof output === "string" ? JSON.parse(output) : output;
-      const plan = parseViralVideoScriptPlan(decoded, { ...prompt, needPostCopy: input.needPostCopy, productCardName: String(run.config.initialName) });
+      const initialName = typeof run.config.initialName === "string" ? run.config.initialName : undefined;
+      const plan = parseViralVideoScriptPlan(decoded, { ...prompt, needPostCopy: input.needPostCopy, productCardName: initialName });
       const snapshot = ({ code, templateVersionId, versionNo, sourceSha256 }: PromptTemplateRuntime) => ({ code, templateVersionId, versionNo, sourceSha256 });
       const cards = plan.items.map(item => {
         const { slotIndex, videoPrompt, ...content } = item;
@@ -176,12 +217,14 @@ export function createViralPipeline(s: StudioServices) {
         return { task, version };
       });
       const proposedTitle = asRecord(decoded).batchTitle;
-      const title = typeof proposedTitle === "string" && proposedTitle.trim() ? plan.batchTitle : null;
+      const title = initialName !== undefined && typeof proposedTitle === "string" && proposedTitle.trim() ? plan.batchTitle : null;
       if (!await repo.savePlan(batch.suiteId, plan, cards, { run, title, suites: deps.repository, pipelines: runs })) return;
       for (const card of cards) enqueue(batch, card.version, channel);
     } catch (err) {
       await runs.updateRun(run.id, { status: "failed", errorCode: "VIRAL_SCRIPT_FAILED",
-        errorMessage: err instanceof Error && !(err instanceof SyntaxError) && err.message !== "INVALID_VIRAL_SCRIPT_PLAN" ? err.message : "编剧返回的分镜格式不正确，请重试", completedAt: now() }, run);
+        errorMessage: err instanceof BatchError ? err.message :
+          err instanceof SyntaxError || (err instanceof Error && err.message === "INVALID_VIRAL_SCRIPT_PLAN")
+            ? "编剧返回的分镜格式不正确，请重试" : "编剧服务暂时不可用，请稍后重试", completedAt: now() }, run);
     }
   }
 

@@ -12,7 +12,7 @@ const invalid = () => new VideoProviderError("INVALID_VIDEO_RESPONSE", "上游�
 async function readVideo(response: Response): Promise<VideoDownloadResult> {
   if (!response.ok || Number(response.headers.get("content-length")) > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
-    throw response.ok ? tooLarge() : new VideoProviderError("VIDEO_DOWNLOAD_FAILED", "成片下载失败");
+    throw response.ok ? tooLarge() : new VideoProviderError("VIDEO_DOWNLOAD_FAILED", "成片下载失败", response.status);
   }
   const reader = response.body?.getReader();
   if (!reader) throw invalid();
