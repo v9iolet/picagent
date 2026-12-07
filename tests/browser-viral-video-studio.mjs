@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { buffer } from "node:stream/consumers";
 import test from "node:test";
 import { chromium } from "playwright";
 import { createServer } from "vite";
@@ -42,13 +43,14 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
       async generatePlan() { return { schemaVersion: "viral-video-plan-v1", batchTitle: "随行杯演示", items: [{
         slotIndex: 0, scriptType: "demo", title: "开合", storyboardSummary: "近景", videoPrompt: "{{IMAGE_1}} 开合",
         postCopy: { title: "开合", description: "随行杯", hashtags: ["#杯子"] } }] }; } } };
+  const clip = await readFile(new URL("./fixtures/viral-video-vertical.mp4", import.meta.url));
   const writer = createSuiteStudioApp(deps);
   const app = createSuiteStudioApp({ ...deps, modelSettings: new ModelSettings({
     read: async () => settings, update: async change => settings = change(settings),
   }), videoPollIntervalMs: 5, videoProvider: {
     submitTask: async () => ({ providerTaskId: "mock", renderedPrompt: "开合", rawStatus: "submitted" }),
     queryTask: async () => ({ status: "completed" }),
-    downloadVideo: async () => ({ bytes: Buffer.from("mock-video"), mimeType: "video/mp4" }),
+    downloadVideo: async () => ({ bytes: clip, mimeType: "video/mp4" }),
   } });
   t.after(() => { app.dispose(); writer.dispose(); });
   const vite = await createServer({ cacheDir: "node_modules/.vite-test-viral-studio", server: { host: "127.0.0.1", port: 0 } });
@@ -75,6 +77,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
     if (!url.pathname.startsWith("/api/")) return route.continue();
     const service = url.pathname.endsWith("/ai-write") ? writer : app;
     const res = await service.request(req.method(), url.pathname + url.search, { body: req.postDataJSON(), headers: req.headers() });
+    if (res.stream) return route.fulfill({ status: res.status, headers: res.headers, body: await buffer(res.stream) });
     await route.fulfill({ status: res.status, headers: res.headers, ...(res.raw ? { body: res.raw } : { json: res.body }) });
   });
   const btn = name => page.getByRole("button", { name, exact: true });
@@ -247,6 +250,16 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   const copySummary = await singleCard.locator(".vv-copy").boundingBox();
   assert.ok(copySummary.y >= 0 && cardFooter.y + cardFooter.height <= page.viewportSize().height,
     JSON.stringify({ copySummary, cardFooter }));
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.waitForFunction(() => document.querySelector(".vv-media video")?.videoWidth > 0);
+  const video = media.locator("video");
+  assert.deepEqual(await video.evaluate(el => [el.videoWidth, el.videoHeight]), [90, 160]);
+  const stage = await media.boundingBox();
+  const frame = await video.boundingBox();
+  assert.ok(frame.height <= stage.height + 1 && frame.y >= stage.y - 1 &&
+    frame.y + frame.height <= stage.y + stage.height + 1, JSON.stringify({ frame, stage }));
+  assert.ok(stage.height >= 240, JSON.stringify(stage));
+  await page.setViewportSize({ width: 1440, height: 900 });
   const suiteId = new URL(page.url()).pathname.split("/").at(-1);
   await page.goto(origin + videoPath + "?suite=" + suiteId);
   await page.getByText("已完成 1 / 1 条").waitFor();

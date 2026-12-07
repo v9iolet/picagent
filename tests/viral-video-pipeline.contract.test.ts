@@ -160,10 +160,12 @@ test("未配置模型、不支持的选项与公网直链门禁在编剧前返�
   assert.deepEqual(f.deps.storage.keys(),[]);
 });
 
-test("内联大图压缩为 JPEG，无法转换的参考图保留原始字节", async t => {
+test("透明大图内联为白底 JPEG，无法转换的参考图保留原始字节", async t => {
   const f = await fixture();
   t.after(() => f.app.dispose());
-  const large = await sharp(randomBytes(1600 * 320 * 3), { raw: { width: 1600, height: 320, channels: 3 } }).png().toBuffer();
+  const pixels = randomBytes(1600 * 320 * 4);
+  pixels.fill(0, 0, 1600 * 32 * 4); // Fully transparent strip above the detailed product area.
+  const large = await sharp(pixels, { raw: { width: 1600, height: 320, channels: 4 } }).png().toBuffer();
   const { suiteId } = data<{ suiteId: string }>(await f.post({ productImages: [large.toString("base64")] }), 201);
   await f.until(suiteId, "completed");
   const [image] = await f.repo.listProductImages(suiteId);
@@ -174,6 +176,8 @@ test("内联大图压缩为 JPEG，无法转换的参考图保留原始字节", 
   assert.ok(jpeg.length < original.bytes.length);
   const { format, width, height } = await sharp(jpeg).metadata();
   assert.deepEqual([format, width, height], ["jpeg", 1280, 256]);
+  const background = await sharp(jpeg).extract({ left: 16, top: 8, width: 1, height: 1 }).raw().toBuffer();
+  assert.deepEqual([...background], [255, 255, 255]);
 
   const [task] = await f.repo.listTasks(suiteId);
   for (const bytes of [Buffer.from("img"), Buffer.alloc(200_001)]) {

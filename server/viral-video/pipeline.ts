@@ -22,6 +22,7 @@ async function encodeInlineImage(bytes: Buffer, contentType: string) {
     try {
       const compressed = await sharp(bytes).rotate()
         .resize(1280, 1280, { fit: "inside", withoutEnlargement: true })
+        .flatten({ background: "#ffffff" })
         .jpeg({ quality: 88, mozjpeg: true }).toBuffer();
       if (compressed.length < bytes.length) return `data:image/jpeg;base64,${compressed.toString("base64")}`;
     } catch {
