@@ -1,6 +1,7 @@
+import { MemoryHookRepository } from "./viral-hook-repository.js";
 import { validateBatchImages, type ViralVideoRepository, type ViralBatch, type ViralProductImage, type ViralTask, type ViralVersion } from "./viral-video-repository.js";
 
-export class MemoryViralVideoRepository implements ViralVideoRepository {
+export class MemoryViralVideoRepository extends MemoryHookRepository implements ViralVideoRepository {
   private batches = new Map<string, ViralBatch>();
   private images = new Map<string, ViralProductImage>();
   private tasks = new Map<string, ViralTask & { currentVersionId: string | null }>();

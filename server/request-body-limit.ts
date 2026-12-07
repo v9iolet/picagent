@@ -24,6 +24,7 @@ const PRODUCT_ONBOARDING_DRAFT_RE = /^\/api\/product-onboarding\/sessions\/[^/]+
 export function resolveRequestBodyLimit(method: string | undefined, pathname: string): number {
   const upperMethod = (method ?? "GET").toUpperCase();
   if (upperMethod === "POST") {
+    if (pathname === "/api/viral-video/hooks/upload") return 61 * 1024 ** 2;
     if (pathname === "/api/replicas") return REPLICA_REQUEST_BODY_MAX_BYTES;
     if (
       pathname === "/api/product-cards" ||

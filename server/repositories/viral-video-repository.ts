@@ -1,3 +1,4 @@
+import type { HookRepository } from "./viral-hook-repository.js";
 type Snapshot = Record<string, unknown>;
 
 export interface ViralBatch {
@@ -64,7 +65,7 @@ export interface ViralFeedSummary {
   coverKey: string | null;
 }
 
-export interface ViralVideoRepository {
+export interface ViralVideoRepository extends HookRepository {
   createBatch(batch: ViralBatch, images: ViralProductImage[]): Promise<void>;
   getBatch(suiteId: string): Promise<ViralBatch | null>;
   listProductImages(suiteId: string): Promise<ViralProductImage[]>;
