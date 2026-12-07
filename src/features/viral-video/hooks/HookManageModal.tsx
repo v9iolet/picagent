@@ -1,11 +1,10 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { VIRAL_HOOK_CATEGORIES } from "../../../../shared/viral-video";
 import type { HookCategory, HookFields, HookView } from "../../../../shared/viral-video-hooks";
 import { hookApi } from "../../../api/viral-video-hooks";
 import { Modal } from "../../../components/ui/Modal";
 
 interface Props {
-  hooks: HookView[];
   initialId?: string;
   onClose: () => void;
   onSaved: (hook: HookView) => void;
@@ -14,6 +13,25 @@ interface Props {
 export function HookManageModal(props: Props) {
   const [id, setId] = useState(props.initialId ?? "");
   const [busy, setBusy] = useState(false);
+  const [hooks, setHooks] = useState<HookView[] | null>(null);
+  const [listError, setListError] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadHooks() {
+      const rows: HookView[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = await hookApi.list("all", cursor, controller.signal);
+        rows.push(...page.items);
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor && !controller.signal.aborted);
+      if (!controller.signal.aborted) setHooks(rows);
+    }
+    loadHooks().catch((error) => {
+      if (!controller.signal.aborted) setListError(error.message);
+    });
+    return () => controller.abort();
+  }, []);
   return (
     <Modal aria-label="管理开头钩子" className="hook-modal" onClose={props.onClose} dismissDisabled={busy}>
       <header>
@@ -24,22 +42,21 @@ export function HookManageModal(props: Props) {
       </header>
       <label>
         选择钩子
-        <select disabled={busy} value={id} onChange={(e) => setId(e.target.value)}>
+        <select disabled={busy || !hooks} value={id} onChange={(e) => setId(e.target.value)}>
           <option value="">新增钩子</option>
-          {props.hooks.map((h) => (
+          {hooks?.map((h) => (
             <option key={h.id} value={h.id}>
               {h.name}
             </option>
           ))}
         </select>
       </label>
-      <HookForm
-        key={id}
-        {...props}
-        hook={props.hooks.find((h) => h.id === id)}
-        busy={busy}
-        setBusy={setBusy}
-      />
+      {listError && <p role="alert">{listError}</p>}
+      {hooks ? (
+        <HookForm key={id} {...props} hook={hooks.find((h) => h.id === id)} busy={busy} setBusy={setBusy} />
+      ) : (
+        !listError && <p role="status">正在加载钩子…</p>
+      )}
     </Modal>
   );
 }
@@ -68,11 +85,19 @@ function HookForm({
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     void run(async () => {
+      const name = String(data.get("name") ?? "").trim();
+      const intro = String(data.get("intro") ?? "").trim();
+      const sort = String(data.get("sort") ?? "").trim();
+      const sortOrder = Number(sort);
+      if (!name || [...name].length > 40) throw new Error("名称须为 1 至 40 字");
+      if (!intro || [...intro].length > 200) throw new Error("镜头手法须为 1 至 200 字");
+      if (!sort || !Number.isInteger(sortOrder) || sortOrder < -2147483648 || sortOrder > 2147483647)
+        throw new Error("排序须为 32 位整数");
       const fields: Partial<HookFields> = {
-        name: String(data.get("name")),
-        intro: String(data.get("intro")),
+        name,
+        intro,
+        sortOrder,
         categoryCode: data.get("category") as HookCategory,
-        sortOrder: Number(data.get("sort")),
       };
       if (source === "external_url")
         Object.assign(fields, {

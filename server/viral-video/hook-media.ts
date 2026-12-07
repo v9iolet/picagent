@@ -44,38 +44,53 @@ export function validDuration(value: unknown): number {
 export function validateVideoSize(size: number) {
   if (size > 50 * 1024 ** 2) throw new HookInputError("HOOK_VIDEO_TOO_LARGE", "视频不能超过 50 MiB");
 }
+function supportsVideoBrand(ftyp: Buffer) {
+  const major = ftyp.toString("latin1", 0, 4);
+  if (/^M4[ABP] $/.test(major)) return false;
+  const supported = /^(?:qt  |isom|iso[2-9]|mp4[12]|avc1|hvc1|hev1|dash|M4V |MSNV)$/;
+  if (supported.test(major)) return true;
+  // Bytes 4..7 hold the minor version. Compatible brands follow in four-byte groups.
+  for (let i = 8; i < ftyp.length; i += 4) {
+    if (supported.test(ftyp.toString("latin1", i, i + 4))) return true;
+  }
+  return false;
+}
+
 export function parseHookVideo(bytes: Buffer) {
   validateVideoSize(bytes.length);
   const first = boxes(bytes).next().value;
   if (!first || first.type !== "ftyp" || first.data.length < 8 || first.data.length % 4) invalidVideo();
-  const brand = first.data.toString("latin1", 0, 4);
-  if (!/^(?:qt  |isom|iso[2-9]|mp4[12]|avc1|M4V |MSNV)$/.test(brand)) invalidVideo();
+  if (!supportsVideoBrand(first.data)) invalidVideo();
   const moov = child(bytes, "moov");
   if (!moov) invalidVideo();
   const mvhd = child(moov, "mvhd");
   if (!mvhd || mvhd[0] > 1 || mvhd.length < (mvhd[0] ? 32 : 20)) invalidVideo();
   const scale = mvhd.readUInt32BE(mvhd[0] ? 20 : 12);
+  if (scale === 0) invalidVideo();
   const ticks = mvhd[0] ? Number(mvhd.readBigUInt64BE(24)) : mvhd.readUInt32BE(16);
   const durationSeconds = validDuration(ticks / scale);
-  let best: { width: number; height: number; video: boolean } | undefined;
+  let best: { width: number; height: number } | undefined;
   for (const track of boxes(moov)) {
     if (track.type !== "trak") continue;
     const tkhd = child(track.data, "tkhd");
     if (!tkhd || tkhd[0] > 1) continue;
     const offset = tkhd[0] ? 88 : 76;
     if (tkhd.length < offset + 8) continue;
-    const width = Math.round(tkhd.readUInt32BE(offset) / 65536);
-    const height = Math.round(tkhd.readUInt32BE(offset + 4) / 65536);
+    let width = Math.round(tkhd.readUInt32BE(offset) / 65536);
+    let height = Math.round(tkhd.readUInt32BE(offset + 4) / 65536);
     const mdia = child(track.data, "mdia");
     const handler = mdia && child(mdia, "hdlr");
     const video = handler?.toString("latin1", 8, 12) === "vide";
-    if (handler && !video) continue;
-    if (
-      width &&
-      height &&
-      (!best || (video && !best.video) || (video === best.video && width * height > best.width * best.height))
-    )
-      best = { width, height, video };
+    if (!video || !width || !height) continue;
+    // The 3×3 display matrix immediately precedes width and height. Quarter-turns
+    // have zero diagonal entries and opposite signs on the two off-diagonal axes.
+    const matrix = offset - 36;
+    const a = tkhd.readInt32BE(matrix);
+    const b = tkhd.readInt32BE(matrix + 4);
+    const c = tkhd.readInt32BE(matrix + 12);
+    const d = tkhd.readInt32BE(matrix + 16);
+    if (a === 0 && d === 0 && b * c < 0) [width, height] = [height, width];
+    if (!best || width * height > best.width * best.height) best = { width, height };
   }
   if (!best) invalidVideo();
   return { durationSeconds, width: best.width, height: best.height };

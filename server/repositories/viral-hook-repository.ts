@@ -28,7 +28,7 @@ export class MemoryHookRepository implements HookRepository {
           (row.sortOrder === after.sortOrder && row.id > after.id)),
     );
     return structuredClone(
-      rows.sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id)).slice(0, limit),
+      rows.sort((a, b) => a.sortOrder - b.sortOrder || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(0, limit),
     );
   }
   async hookCounts() {
@@ -38,18 +38,22 @@ export class MemoryHookRepository implements HookRepository {
     return counts;
   }
   async getHook(id: string) {
+    id = id.toLowerCase();
     return structuredClone(this.deleted.has(id) ? null : (this.hooks.get(id) ?? null));
   }
   async createHook(row: HookRecord) {
-    this.hooks.set(row.id, structuredClone(row));
+    const id = row.id.toLowerCase();
+    this.hooks.set(id, structuredClone({ ...row, id }));
   }
   async updateHook(id: string, patch: Partial<HookFields>) {
+    id = id.toLowerCase();
     const row = this.hooks.get(id);
     if (!row || this.deleted.has(id)) return null;
     Object.assign(row, patch);
     return structuredClone(row);
   }
   async deleteHook(id: string) {
+    id = id.toLowerCase();
     if (!this.hooks.has(id) || this.deleted.has(id)) return false;
     this.deleted.add(id);
     return true;

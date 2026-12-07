@@ -32,3 +32,7 @@ export interface HookPage {
   nextCursor: string | null;
   categories: Array<{ code: HookCategory; name: string; count: number }>;
 }
+
+export function formatHookDuration(seconds: number) {
+  return `${Number(seconds.toFixed(1))}s`;
+}

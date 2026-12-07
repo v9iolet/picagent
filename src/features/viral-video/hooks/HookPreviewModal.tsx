@@ -30,7 +30,7 @@ export function HookPreviewModal({
       </header>
       {hook.videoPreviewUrl ? (
         <video
-          key={hook.videoPreviewUrl}
+          key={hook.id}
           controls
           autoPlay
           playsInline

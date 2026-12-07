@@ -122,7 +122,7 @@ export function registerHookRoutes(router: Router, repo: HookRepository, storage
         const match = /^(-?\d+):([\da-f-]+)$/i.exec(query.get("cursor")!);
         if (!match || !isUuid(match[2]) || Number(match[1]) < -2147483648 || Number(match[1]) > 2147483647)
           invalid("分页游标无效");
-        after = { sortOrder: Number(match[1]), id: match[2] };
+        after = { sortOrder: Number(match[1]), id: match[2].toLowerCase() };
       }
       const [rows, counts] = await Promise.all([repo.listHooks(filter, after, limit + 1), repo.hookCounts()]);
       const items = rows.slice(0, limit).map(view);
@@ -152,7 +152,10 @@ export function registerHookRoutes(router: Router, repo: HookRepository, storage
         if (!Buffer.isBuffer(body) || !/^multipart\/form-data;/i.test(headers["content-type"] ?? ""))
           invalid("请使用表单上传视频");
         try {
-          form = await new Response(new Uint8Array(body), {
+          const bytes = body.buffer instanceof ArrayBuffer
+            ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+            : Uint8Array.from(body);
+          form = await new Response(bytes, {
             headers: { "content-type": headers["content-type"]! },
           }).formData();
         } catch {

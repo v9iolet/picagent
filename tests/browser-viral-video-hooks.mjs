@@ -4,10 +4,27 @@ import { createServer } from "vite";
 import { chromium } from "playwright";
 import { createSuiteStudioApp } from "../server/app.js";
 import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
+import { randomUUID } from "node:crypto";
+import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
 import { MemoryStorage } from "../server/storage/memory-storage.js";
 
 test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) => {
-  const app = createSuiteStudioApp({ repository: new MemorySuiteRepository(), storage: new MemoryStorage() });
+  const viralVideoRepository = new MemoryViralVideoRepository();
+  const [base] = await viralVideoRepository.listHooks("all", null, 1);
+  for (let i = 1; i <= 20; i++) {
+    await viralVideoRepository.createHook({
+      ...base,
+      id: randomUUID(),
+      name: "跨页钩子" + i,
+      categoryCode: "talking_hook",
+      sortOrder: 100 + i,
+    });
+  }
+  const app = createSuiteStudioApp({
+    viralVideoRepository,
+    repository: new MemorySuiteRepository(),
+    storage: new MemoryStorage(),
+  });
   const vite = await createServer({
     configFile: false,
     cacheDir: "node_modules/.vite-browser-hooks",
@@ -26,6 +43,7 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   page.on("pageerror", (e) => errors.push(e.message));
   const mediaUrl = "https://cdn.example.com/hook.mp4";
   let clip;
+  let uploads = 0;
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.href === mediaUrl) return route.fulfill({ contentType: "video/mp4", body: clip });
@@ -36,6 +54,10 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
         body: '<div id="root"></div><script type="module" src="/tests/fixtures/hook-library.tsx"></script>',
       });
     if (!url.pathname.startsWith("/api/")) return route.continue();
+    if (url.pathname.endsWith("/hooks/upload")) {
+      uploads++;
+      return route.fulfill({ status: 400, json: { error: { message: "意外的上传请求" } } });
+    }
     const req = route.request();
     const result = await app.request(req.method(), url.pathname + url.search, { body: req.postDataJSON() });
     return route.fulfill({ status: result.status, json: result.body });
@@ -78,14 +100,38 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   await dialog.getByText("使用此开头").click();
   await field.getByText("落物定格亮相", { exact: true }).waitFor();
   await btn("＋ 管理/新增钩子").click();
+  const chooser = dialog.getByLabel("选择钩子");
+  await chooser.selectOption({ label: "跨页钩子20" });
+  assert.equal(await dialog.getByLabel("名称", { exact: true }).inputValue(), "跨页钩子20");
+  await chooser.selectOption("");
+  await dialog
+    .getByLabel("视频文件")
+    .setInputFiles({ name: "hook.mp4", mimeType: "video/mp4", buffer: clip });
+  for (const [name, intro, sort, message] of [
+    ["  ", "推近", "0", "名称须为"],
+    ["名称", "  ", "0", "镜头手法须为"],
+    ["名称", "推近", "2147483648", "排序须为"],
+  ]) {
+    await dialog.getByLabel("名称", { exact: true }).fill(name);
+    await dialog.getByLabel("镜头手法").fill(intro);
+    await dialog.getByLabel("排序").fill(sort);
+    await btn("保存钩子").click();
+    await dialog.getByRole("alert").filter({ hasText: message }).waitFor();
+    assert.equal(uploads, 0);
+  }
+  await btn("关闭").click();
+  await btn("全部").click();
+  await btn("＋ 管理/新增钩子").click();
   await dialog.getByLabel("名称", { exact: true }).fill("浏览器测试钩子");
   await dialog.getByLabel("镜头手法").fill("跟拍商品亮相。");
   await dialog.getByLabel("视频来源").selectOption("external_url");
   await dialog.getByLabel("视频链接", { exact: true }).fill(mediaUrl);
-  await dialog.getByLabel("时长（秒）").fill("4");
+  await dialog.getByLabel("时长（秒）").fill("3.3333333333333335");
   await btn("保存钩子").click();
   const card = panel.locator("article").filter({ hasText: "浏览器测试钩子" });
   const player = card.locator("video");
+  await card.getByText("3.3s", { exact: true }).waitFor();
+  assert.equal(await btn("全部").getAttribute("aria-pressed"), "true");
   await card.hover();
   await page.waitForFunction(() => {
     const v = document.querySelector(".hook-card video");
@@ -105,6 +151,7 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   await page.waitForFunction(() => document.querySelector(".hook-card video")?.paused === false);
   await card.getByText("使用此开头").click();
   await field.getByText("浏览器测试钩子", { exact: true }).waitFor();
+  await field.getByText("3.3s", { exact: true }).waitFor();
   await field.getByRole("button", { name: "预览浏览器测试钩子" }).click();
   await page.waitForFunction(() => document.querySelector(".hook-card video")?.paused);
   assert.equal(await dialog.locator("video").evaluate((v) => v.muted), false);
@@ -115,5 +162,29 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   await btn("确认删除").click();
   await field.getByRole("button", { name: "选择开头钩子" }).waitFor();
   await card.waitFor({ state: "detached" });
+  // Two different hooks may point at the same media URL. Navigation starts a new player.
+  for (const [name, sortOrder] of [
+    ["同源预览甲", -2],
+    ["同源预览乙", -1],
+  ]) {
+    const created = await app.request("POST", "/api/viral-video/hooks", {
+      body: {
+        name,
+        sortOrder,
+        intro: "侧光推近",
+        categoryCode: "product_closeup",
+        videoSourceKind: "external_url",
+        externalVideoUrl: mediaUrl,
+        durationSeconds: 4,
+      },
+    });
+    assert.equal(created.status, 201);
+  }
+  await btn("质感特写").click();
+  await btn("预览同源预览甲").click();
+  const firstPlayer = await dialog.locator("video").elementHandle();
+  await btn("下一条").click();
+  await dialog.getByRole("heading", { name: "同源预览乙" }).waitFor();
+  assert.equal(await firstPlayer.evaluate((video) => video.isConnected), false);
   assert.deepEqual(errors, []);
 });

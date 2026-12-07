@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { VIRAL_HOOK_CATEGORIES } from "../../../../shared/viral-video";
+import { formatHookDuration } from "../../../../shared/viral-video-hooks";
 import type { HookFilter, HookPage, HookView } from "../../../../shared/viral-video-hooks";
 import { hookApi } from "../../../api/viral-video-hooks";
 import { HookManageModal } from "./HookManageModal";
@@ -49,7 +50,7 @@ function HookCard({
         ) : (
           hook.coverPreviewUrl && <img src={hook.coverPreviewUrl} alt="" loading="lazy" />
         )}
-        <span>{hook.durationSeconds}s</span>
+        <span>{formatHookDuration(hook.durationSeconds)}</span>
         {selected && <b>已引用</b>}
       </button>
       <div className="hook-card-info">
@@ -216,12 +217,11 @@ export function HookLibraryPanel({
       )}
       {manage && (
         <HookManageModal
-          hooks={items}
           onClose={() => setManage(false)}
           onSaved={(hook) => {
             if (value?.id === hook.id) onChange(hook);
             setManage(false);
-            reload(hook.categoryCode);
+            reload(category === "all" ? "all" : hook.categoryCode);
           }}
           onDeleted={(id) => {
             if (value?.id === id) onChange(null);

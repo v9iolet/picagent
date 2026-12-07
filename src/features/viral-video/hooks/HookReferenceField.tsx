@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { formatHookDuration } from "../../../../shared/viral-video-hooks";
 import type { HookView } from "../../../../shared/viral-video-hooks";
 import { HookPreviewModal } from "./HookPreviewModal";
 
@@ -28,7 +29,7 @@ export function HookReferenceField({
             {value.coverPreviewUrl ? <img src={value.coverPreviewUrl} alt="" /> : "▶"}
           </button>
           <strong>{value.name}</strong>
-          <small>{value.durationSeconds}s</small>
+          <small>{formatHookDuration(value.durationSeconds)}</small>
           <button type="button" onClick={onOpenLibrary}>
             替换
           </button>

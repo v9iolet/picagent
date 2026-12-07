@@ -16,29 +16,44 @@ function box(type: string, ...data: Buffer[]) {
   header.write(type, 4);
   return Buffer.concat([header, ...data]);
 }
-function track(width: number, height: number, handler: string, version: number) {
+function track(width: number, height: number, handler: string | null, version: number, rotation = 0) {
   const tkhd = Buffer.alloc(version ? 96 : 84);
   tkhd[0] = version;
   tkhd.writeUInt32BE(width * 65536, tkhd.length - 8);
   tkhd.writeUInt32BE(height * 65536, tkhd.length - 4);
+  const matrix = tkhd.length - 44;
+  const quarterTurn = rotation === 90 ? 1 : rotation === 270 ? -1 : 0;
+  tkhd.writeInt32BE(quarterTurn ? 0 : 65536, matrix);
+  tkhd.writeInt32BE(quarterTurn * 65536, matrix + 4);
+  tkhd.writeInt32BE(-quarterTurn * 65536, matrix + 12);
+  tkhd.writeInt32BE(quarterTurn ? 0 : 65536, matrix + 16);
+  tkhd.writeInt32BE(1 << 30, matrix + 32);
+  if (!handler) return box("trak", box("tkhd", tkhd), box("mdia"));
   const hdlr = Buffer.alloc(24);
   hdlr.write(handler, 8);
   return box("trak", box("tkhd", tkhd), box("mdia", box("hdlr", hdlr)));
 }
-function movie(seconds = 4.25, version = 0) {
+function movieHeader(seconds: number, version: number, scale: number) {
   const mvhd = Buffer.alloc(version ? 112 : 100);
   mvhd[0] = version;
-  const scale = version ? 2000000000 : 1000;
   mvhd.writeUInt32BE(scale, version ? 20 : 12);
   if (version) mvhd.writeBigUInt64BE(BigInt(seconds * scale), 24);
   else mvhd.writeUInt32BE(seconds * scale, 16);
+  return box("mvhd", mvhd);
+}
+function movie(seconds = 4.25, version = 0) {
   return boxMovie(
     version ? "qt  " : "isom",
-    box("moov", box("mvhd", mvhd), track(3000, 3000, "soun", version), track(720, 1280, "vide", version)),
+    box(
+      "moov",
+      movieHeader(seconds, version, version ? 2000000000 : 1000),
+      track(3000, 3000, "soun", version),
+      track(720, 1280, "vide", version),
+    ),
   );
 }
-function boxMovie(brand: string, moov: Buffer) {
-  return Buffer.concat([box("ftyp", Buffer.from(brand), Buffer.alloc(4), Buffer.from(brand)), moov]);
+function boxMovie(brand: string, moov: Buffer, compatible = brand) {
+  return Buffer.concat([box("ftyp", Buffer.from(brand), Buffer.alloc(4), Buffer.from(compatible)), moov]);
 }
 test("MP4 v0 与 MOV v1 解析真实时长与视频轨尺寸", () => {
   for (const version of [0, 1])
@@ -49,6 +64,52 @@ test("MP4 v0 与 MOV v1 解析真实时长与视频轨尺寸", () => {
         height: 1280,
       });
     }
+});
+
+test("视频轨必须明确声明 vide，timescale 必须大于零", () => {
+  for (const handler of ["soun", null]) {
+    const moov = box("moov", movieHeader(3, 0, 1000), track(720, 1280, handler, 0));
+    assert.throws(() => parseHookVideo(boxMovie("isom", moov)), { code: "HOOK_VIDEO_INVALID" });
+  }
+  const zeroScale = box("moov", movieHeader(3, 1, 0), track(720, 1280, "vide", 1));
+  assert.throws(() => parseHookVideo(boxMovie("qt  ", zeroScale)), { code: "HOOK_VIDEO_INVALID" });
+});
+
+test("moov 支持延伸至 EOF 和 64 位长度", () => {
+  const payload = Buffer.concat([movieHeader(3, 0, 1000), track(720, 1280, "vide", 0)]);
+  for (const size of [0, 1]) {
+    const header = Buffer.alloc(size ? 16 : 8);
+    header.writeUInt32BE(size);
+    header.write("moov", 4);
+    if (size) header.writeBigUInt64BE(BigInt(header.length + payload.length), 8);
+    assert.deepEqual(parseHookVideo(boxMovie("isom", Buffer.concat([header, payload]))), {
+      durationSeconds: 3,
+      width: 720,
+      height: 1280,
+    });
+  }
+});
+
+test("识别兼容品牌、拒绝音频品牌，并应用竖拍旋转矩阵", () => {
+  for (const [rotation, version] of [
+    [90, 0],
+    [270, 1],
+  ]) {
+    const moov = box("moov", movieHeader(3, version, 1000), track(1280, 720, "vide", version, rotation));
+    for (const [major, compatible] of [
+      ["hvc1", "xxxx"],
+      ["hev1", "xxxx"],
+      ["dash", "xxxx"],
+      ["xxxx", "zzzzmp42"],
+    ]) {
+      assert.deepEqual(parseHookVideo(boxMovie(major, moov, compatible)), {
+        durationSeconds: 3,
+        width: 720,
+        height: 1280,
+      });
+    }
+    assert.throws(() => parseHookVideo(boxMovie("M4A ", moov, "isom")), { code: "HOOK_VIDEO_INVALID" });
+  }
 });
 
 const path = "/api/viral-video/hooks";
@@ -66,6 +127,21 @@ function setup(isPublic = false) {
     }),
   };
 }
+test("同序钩子按 UUID 字节序分页，游标接受大写 UUID", async () => {
+  const { app, viralVideoRepository } = setup();
+  const [base] = await viralVideoRepository.listHooks("all", null, 1);
+  const ids = ["a", "9", "b"].map((suffix) => "aaaaaaaa-0000-4000-8000-00000000000" + suffix);
+  for (const id of ids)
+    await viralVideoRepository.createHook({ ...base, id: id.toUpperCase(), sortOrder: -1 });
+  const first = (await app.request("GET", path + "?limit=1")).body.data;
+  assert.equal(first.items[0].id, ids[1]);
+  const next = (await app.request("GET", path + "?limit=2&cursor=" + first.nextCursor.toUpperCase())).body
+    .data;
+  assert.deepEqual(
+    next.items.map((row) => row.id),
+    [ids[0], ids[2]],
+  );
+});
 function videoForm(bytes: Buffer, name = "hook.mp4") {
   const form = new FormData();
   form.append("video", new Blob([new Uint8Array(bytes)]), name);
@@ -111,8 +187,10 @@ test("种子分页、上传和 Range 与图片库隔离，软删除撤销预览"
       .toBuffer();
     form.set("cover", new Blob([new Uint8Array(png)]), "cover.png");
     const multipart = new Response(form);
+    const payload = Buffer.from(await multipart.arrayBuffer());
+    const padded = Buffer.concat([Buffer.from("prefix"), payload, Buffer.from("suffix")]);
     const upload = await app.request("POST", path + "/upload", {
-      body: Buffer.from(await multipart.arrayBuffer()),
+      body: padded.subarray(6, 6 + payload.length),
       headers: { "content-type": multipart.headers.get("content-type")! },
     });
     assert.equal(upload.status, 201);
