@@ -1,3 +1,4 @@
+import { MemoryViralVideoRepository } from "../repositories/memory-viral-video-repository.js";
 import { createSuitePipeline } from "../suite-pipeline.js";
 import { createAplusPlanningApi } from "../aplus/aplus-planning-api.js";
 import { createAplusGenerationApi } from "../aplus/aplus-generation-api.js";
@@ -28,6 +29,7 @@ export function createStudioServices(deps: StudioDependencies, request: (
   const { resolveImage, resolveVision } = createModelResolvers(deps);
   const categoryPromptRepository = deps.categoryPromptRepository ?? new MemoryCategoryPromptRepository();
   const pipelineRepository = deps.pipelineRepository ?? new MemoryPipelineRepository();
+  const viralVideoRepository = deps.viralVideoRepository ?? new MemoryViralVideoRepository();
   const replicaRepository = deps.replicaRepository ?? new MemoryReplicaRepository();
   const productCardRepository = deps.productCardRepository ?? new MemoryProductCardRepository();
   const productCards = createProductCardsApi({ productCards: productCardRepository, storage: deps.storage });
@@ -58,6 +60,7 @@ export function createStudioServices(deps: StudioDependencies, request: (
   const pipeline = createSuitePipeline({
     repository: deps.repository, storage: deps.storage, platformRepository: deps.platformRepository,
     promptRepository: deps.promptRepository, planRepository: deps.planRepository, taskRepository: deps.taskRepository,
+    viralVideoRepository,
     replicaRepository, productCardRepository,
     hasPlanningModel: () => Boolean(deps.llmClient || deps.modelSettings), pipelineRepository, listingRepository,
     startListingCopy: listing.startPipeline, appendConfirmedSnapshot: planning.appendConfirmedSnapshot, loadSuiteImageEditChildren, request,
@@ -101,7 +104,7 @@ export function createStudioServices(deps: StudioDependencies, request: (
   });
 
   return {
-    deps, pipeline, replicaPipeline, aplusPlanning, aplusGeneration, aplusResults,
+    deps, viralVideoRepository, pipeline, replicaPipeline, aplusPlanning, aplusGeneration, aplusResults,
     listing, productCards, productOnboarding, resolveImage, resolveVision,
     categoryPromptRepository, reverseRepository, pipelineRepository, listingRepository,
     loadSuiteImageEditChildren, createTaskBatch, ...planning,

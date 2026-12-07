@@ -70,7 +70,7 @@ export class PostgresSuiteRepository implements SuiteRepository {
 
   async createSuite(name: string, idempotencyKey?: string, origin: SuiteOrigin = "suite_studio") {
     const client = await this.pool.connect();
-    const scope = origin === "aplus" ? "aplus.create" : "suite.create";
+    const scope = origin === "aplus" || origin === "viral_video" ? `${origin}.create` : "suite.create";
     try {
       await client.query("BEGIN");
       if (idempotencyKey) {

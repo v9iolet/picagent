@@ -29,17 +29,17 @@ export class MinioStorage implements StorageAdapter {
     return this.publicClient.presignedGetObject(bucket, key, expirySeconds);
   }
   async put(object: StorageObject) { await this.client.putObject(this.bucket, object.key, object.bytes, object.bytes.length, { "Content-Type": object.contentType }); }
-  private async resolveBucket(key: string): Promise<string> {
-    try { await this.client.statObject(this.bucket, key); return this.bucket; }
+  private async locate(key: string) {
+    try { return { bucket: this.bucket, metadata: await this.client.statObject(this.bucket, key) }; }
     catch (error) {
       if (!this.fallbackBucket) throw normalizeObjectError(error);
-      try { await this.client.statObject(this.fallbackBucket, key); return this.fallbackBucket; }
+      try { return { bucket: this.fallbackBucket, metadata: await this.client.statObject(this.fallbackBucket, key) }; }
       catch (fallbackError) { throw normalizeObjectError(fallbackError); }
     }
   }
+  private async resolveBucket(key: string) { return (await this.locate(key)).bucket; }
   async get(key: string) {
-    const bucket = await this.resolveBucket(key);
-    const metadata = await this.client.statObject(bucket, key);
+    const { bucket, metadata } = await this.locate(key);
     const chunkSize = 64 * 1024;
     const chunks: Buffer[] = [];
     for (let offset = 0; offset < metadata.size; offset += chunkSize) {
@@ -83,6 +83,20 @@ export class MinioStorage implements StorageAdapter {
     }
     const bytes = Buffer.concat(chunks, metadata.size);
     return { key, bytes, contentType: metadata.metaData?.["content-type"] ?? "application/octet-stream" };
+  }
+  async stat(key: string) {
+    try {
+      const { metadata } = await this.locate(key);
+      return { size: metadata.size, contentType: metadata.metaData?.["content-type"] ?? "application/octet-stream" };
+    } catch (error) {
+      if (error instanceof Error && error.message === "OBJECT_NOT_FOUND") return null;
+      throw error;
+    }
+  }
+  async getRange(key: string, start: number, end: number) {
+    const bucket = this.fallbackBucket ? (await this.locate(key)).bucket : this.bucket;
+    try { return await this.client.getPartialObject(bucket, key, start, end - start + 1); }
+    catch (error) { throw normalizeObjectError(error); }
   }
   async previewUrl(key: string) { return this.client.presignedGetObject(await this.resolveBucket(key), key, this.expirySeconds); }
   async delete(key: string) { await this.client.removeObject(this.bucket, key); }

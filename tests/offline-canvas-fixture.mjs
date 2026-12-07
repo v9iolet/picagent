@@ -38,8 +38,9 @@ export async function offlineCanvas(t, sizes = ["1K", "2K"], aspectRatios = ["1:
     },
     async () => null,
   );
+  const repository = new MemorySuiteRepository();
   const api = createSuiteStudioApp({
-    repository: new MemorySuiteRepository(),
+    repository,
     taskRepository,
     libraryRepository,
     storage,
@@ -132,7 +133,7 @@ export async function offlineCanvas(t, sizes = ["1K", "2K"], aspectRatios = ["1:
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   page.setDefaultTimeout(8000);
   await page.route("**/*", (route) => new URL(route.request().url()).origin === new URL(url).origin ? route.continue() : route.abort());
-  return { api, calls, url, page };
+  return { api, calls, url, page, repository };
 }
 
 export const cardDescription = "用柔和侧光照亮商品，保留右侧留白。";

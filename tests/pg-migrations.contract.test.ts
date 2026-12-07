@@ -1,3 +1,5 @@
+import { exerciseViralBatch } from "./viral-video-repository.js";
+import { PostgresViralVideoRepository } from "../server/repositories/postgres-viral-video-repository.js";
 import { verifyGenerationConcurrency } from "./image-generation-concurrency.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -3508,3 +3510,74 @@ test("040 migration upgrades legacy 001..039 database, drops category/sku_code, 
   }
 });
 
+
+test("055 preserves video batches and template stages on replay and recovers only interrupted work", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool, schemas }) => {
+    const suites = new PostgresSuiteRepository(pool);
+    const videos = new PostgresViralVideoRepository(pool);
+    const stages = ["viral_video_script", "viral_video_type_rule", "viral_video_ai_write", "viral_video_creator_prompt"];
+    for (const stage of stages) {
+      const id = randomUUID();
+      await pool.query(`INSERT INTO prompt_library.prompt_templates (id,code,name,kind,stage,execution_target)
+        VALUES ($1,$2,'视频','planner',$2,'llm')`, [id,stage]);
+      await pool.query(`INSERT INTO prompt_library.prompt_template_versions
+        (id,template_id,version_no,name,kind,stage,execution_target,body,status,source_file,source_heading,source_sha256)
+        VALUES (gen_random_uuid(),$1,1,'视频','planner',$2,'llm','镜头','published','video.md','video',$3)`, [id,stage,"b".repeat(64)]);
+    }
+    const suite = await suites.createSuite("近期", undefined, "viral_video");
+    const stale = await suites.createSuite("陈旧", undefined, "viral_video");
+    const scripting = await suites.createSuite("编剧", undefined, "viral_video");
+    const freshBatch = await exerciseViralBatch(videos, suite.id, true);
+    const oldBatch = await exerciseViralBatch(videos, stale.id, false);
+    for (const id of [suite.id, stale.id, scripting.id]) {
+      await pool.query(`INSERT INTO suite_workbench.suite_pipeline_runs (id,suite_id,idempotency_key,status,current_phase)
+        VALUES (gen_random_uuid(),$1,'plan','running',$2)`, [id, id === scripting.id ? "viral_scripting" : "video_generating"]);
+    }
+    const freshId = randomUUID();
+    await videos.addVersion({ ...freshBatch.version, id: freshId, status: "running", versionNo: 3, providerTaskId: "remote" });
+    await videos.addVersion({ ...freshBatch.version, id: randomUUID(), status: "pending", versionNo: 4 });
+    await videos.addVersion({ ...freshBatch.version, id: randomUUID(), status: "running", versionNo: 5 });
+    await videos.addVersion({ ...oldBatch.version, id: randomUUID(), status: "running", versionNo: 3, providerTaskId: "old" });
+    await videos.addVersion({ ...oldBatch.version, id: randomUUID(), status: "running", versionNo: 4, providerTaskId: "   " });
+    await pool.query("UPDATE suite_workbench.viral_video_versions SET submitted_at=now()-interval '25 minutes' WHERE provider_task_id='old'");
+
+    const activeIndex = await pool.query("SELECT indexdef FROM pg_indexes WHERE schemaname=$1 AND indexname='viral_video_versions_active_idx'", [schemas[0]]);
+    assert.match(activeIndex.rows[0].indexdef, /WHERE .*status.*'pending'.*'running'/);
+    const migration = await readFile("db/migrations/055_viral_video_foundation.sql", "utf8");
+    const before = await migrationData(pool, schemas);
+    await pool.query(migration);
+    await pool.query(migration);
+    await runMigrations(pool);
+    assert.deepEqual(await migrationData(pool, schemas), before);
+    const tables = before.filter(t => t.table.includes(".\"viral_video_"));
+    assert.equal(tables.length, 6);
+    await runMigrations(pool, { recoverStaleAttempts: true });
+    const versions = await pool.query("SELECT id,status,error_code FROM suite_workbench.viral_video_versions WHERE version_no>=3");
+    assert.equal(versions.rows.length, 5);
+    for (const row of versions.rows) {
+      assert.deepEqual([row.status,row.error_code], row.id === freshId ? ["running",null] : ["failed","GENERATION_INTERRUPTED"]);
+    }
+    const runs = await pool.query("SELECT suite_id,status,error_code FROM suite_workbench.suite_pipeline_runs");
+    assert.equal(runs.rows.length, 3);
+    for (const row of runs.rows) {
+      assert.deepEqual([row.status,row.error_code], row.suite_id === suite.id ? ["running",null] : ["failed","PIPELINE_INTERRUPTED"]);
+    }
+    async function reject(sql: string, values: unknown[], code: string) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await assert.rejects(client.query(sql, values), { code });
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+    }
+    await reject("UPDATE suite_workbench.viral_video_tasks SET ordinal=6 WHERE id=$1", [freshBatch.task.id], "23514");
+    await reject("UPDATE suite_workbench.viral_video_tasks SET ordinal=2 WHERE id=$1", [freshBatch.task.id], "23505");
+    await reject("UPDATE suite_workbench.viral_video_product_images SET ordinal=0 WHERE suite_id=$1", [suite.id], "23514");
+    await reject("UPDATE suite_workbench.viral_video_versions SET version_no=1 WHERE id=$1", [freshId], "23505");
+    await reject("UPDATE suite_workbench.viral_video_versions SET version_no=0 WHERE id=$1", [freshId], "23514");
+    await reject("UPDATE suite_workbench.viral_video_versions SET status='other' WHERE id=$1", [freshId], "23514");
+    await reject("UPDATE suite_workbench.viral_video_versions SET suite_id=$1 WHERE id=$2", [stale.id,freshId], "23503");
+  });
+});

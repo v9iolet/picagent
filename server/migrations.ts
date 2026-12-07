@@ -24,6 +24,23 @@ export async function runMigrations(pool: Pool, options: { recoverStaleAttempts?
         if (!(error instanceof Error) || error.message !== "INVALID_TASK_ATTEMPT") throw error;
       }
     }
-    await pool.query("UPDATE suite_workbench.suite_pipeline_runs SET status = 'failed', error_code = 'PIPELINE_INTERRUPTED', error_message = '生成服务中断，请继续流水线', updated_at = now() WHERE status = 'running'");
+    await pool.query(`
+      WITH resumable AS (
+        SELECT id, suite_id FROM suite_workbench.viral_video_versions
+        WHERE status = 'running' AND provider_task_id IS NOT NULL AND btrim(provider_task_id) <> ''
+          AND COALESCE(submitted_at, created_at) > now() - interval '25 minutes'
+      ), interrupted_versions AS (
+        UPDATE suite_workbench.viral_video_versions
+        SET status = 'failed', error_code = 'GENERATION_INTERRUPTED',
+            error_message = '视频生成中断，请重试', completed_at = now()
+        WHERE status IN ('pending', 'running') AND id NOT IN (SELECT id FROM resumable)
+      )
+      UPDATE suite_workbench.suite_pipeline_runs
+      SET status = 'failed', error_code = 'PIPELINE_INTERRUPTED',
+          error_message = '生成服务中断，请继续流水线', updated_at = now()
+      WHERE status = 'running' AND NOT (
+        current_phase = 'video_generating' AND suite_id IN (SELECT suite_id FROM resumable)
+      )
+    `);
   }
 }

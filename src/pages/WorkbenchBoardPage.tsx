@@ -1,3 +1,4 @@
+import { canvasExcludedBatch } from "../../shared/canvas-origin.js";
 import { useToast } from "../components/ui/ToastProvider";
 import { usePolling } from "../hooks/usePolling";
 import { ResolutionCostNote } from "../components/ResolutionCostNote";
@@ -836,7 +837,15 @@ function WorkbenchBoardInner({ suiteId, search, navigate }: WorkbenchBoardPagePr
     setSelectedTaskId((current) => current && (next.tasks.some((task) => task.id === current) || next.imageEditChildren?.some((child) => String(child.task.id) === current)) ? current : next.tasks.find((task) => task.status !== "archived")?.id ?? null);
   }, [fitView, rebuildGraph, selectedNodeId, canvasFilter, suiteId]);
 
-  useEffect(() => { reload().catch(() => setLoadError("工作台加载失败，请重试")); }, [suiteId]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setWorkbench(null);
+    setLoadError("");
+    reload(controller.signal).catch(error => {
+      if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "工作台加载失败，请重试");
+    });
+    return () => controller.abort();
+  }, [suiteId]);
 
   useEffect(() => {
     setMode(new URLSearchParams(search).get("view") === "gallery" ? "gallery" : "compose");
@@ -894,7 +903,7 @@ function WorkbenchBoardInner({ suiteId, search, navigate }: WorkbenchBoardPagePr
     rebuildGraph(latestWorkbench.current, selectedNodeId, canvasFilter, false);
   }, [selectedNodeId, canvasFilter, mode, rebuildGraph]);
 
-  const studioManaged = workbench?.suite.origin === "replica" || workbench?.suite.origin === "aplus";
+  const studioManaged = Boolean(canvasExcludedBatch(workbench?.suite.origin));
   const ordinaryTaskRunning = workbench?.tasks.some(task => task.status === "generating");
   const editChildRunning = workbench?.imageEditChildren?.some(child => String(child.task.status) === "generating");
   usePolling(reload, {
@@ -1107,13 +1116,16 @@ function WorkbenchBoardInner({ suiteId, search, navigate }: WorkbenchBoardPagePr
   if (!workbench) {
     return (
       <AppShell activeNav="create" navigate={navigate} fullHeight crumbs={[{ label: "生图画布", to: "/create/canvas" }]} statusText={loadError || "正在加载画布…"} statusTone={loadError ? "error" : "running"}>
-        <div className="flow-loading">{loadError || "正在加载画布…"}</div>
+        <div className="flow-loading">
+          {loadError || "正在加载画布…"}
+          {loadError && <button type="button" className="pa-topbar-btn" onClick={() => navigate("/create/canvas")}>返回画布列表</button>}
+        </div>
       </AppShell>
     );
   }
 
-  if (workbench.suite.origin === "replica" || workbench.suite.origin === "aplus") {
-    const batchLabel = workbench.suite.origin === "aplus" ? "A+详情批次" : "复刻批次";
+  const batchLabel = canvasExcludedBatch(workbench.suite.origin);
+  if (batchLabel) {
     return (
       <AppShell activeNav="create" navigate={navigate} fullHeight crumbs={[{ label: "生图画布", to: "/create/canvas" }]} statusText={`${batchLabel}暂不支持画布模式`} statusTone="error">
         <div className="flow-loading">{batchLabel}暂不支持在生图画布中打开。<button type="button" className="pa-topbar-btn" onClick={() => navigate("/create/canvas")}>返回画布列表</button></div>

@@ -567,3 +567,16 @@ test("图片资源库联动：画布单卡归档后 /assets 隐藏且预览仍 2
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join("; ")}`);
 });
+
+test("爆款视频直达画布时提示返回，列表也过滤混入的视频批次", async t => {
+  const { page, url, repository } = await offlineCanvas(t);
+  const video = await repository.createSuite("耳机视频", undefined, "viral_video");
+  const canvas = await repository.createSuite("耳机画布", undefined, "canvas");
+  await page.goto(url + `create/canvas/${video.id}`);
+  await page.locator(".flow-loading").getByText("爆款视频批次暂不支持在生图画布中打开").waitFor();
+  await page.route("**/api/suites?view=canvas", route => route.fulfill({ json: { data: [video, canvas] } }));
+  await page.getByRole("button", { name: "返回画布列表" }).click();
+  const list = page.getByRole("list", { name: "画布列表" });
+  await list.getByText(canvas.name).waitFor();
+  assert.equal(await list.getByText(video.name).count(), 0);
+});
