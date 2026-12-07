@@ -14,7 +14,7 @@ export function creatorView(record: CreatorRecord): CreatorView {
 }
 
 // libvips can decode just the first frame of an animated PNG.
-function hasAnimationChunk(png: Buffer) {
+export function hasAnimationChunk(png: Buffer) {
   for (let offset = 8; offset + 12 <= png.length; offset += png.readUInt32BE(offset) + 12) {
     if (png.toString("ascii", offset + 4, offset + 8) === "acTL") return true;
   }

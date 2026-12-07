@@ -3665,3 +3665,37 @@ test("达人种子与内存一致，重放保留预设维护结果", { skip }, a
     assert.deepEqual((await repo.listCreators({ ...query, market: "japan" })).map(row => row.name), ["葵", "Alex"]);
   });
 });
+
+test("爆款视频批次提交、版本写入和重出在 PG 中保持原子性", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const suites = new PostgresSuiteRepository(pool);
+    const pipelines = new PostgresPipelineRepository(pool);
+    const repo = new PostgresViralVideoRepository(pool);
+    const suiteId = randomUUID();
+    const batch = { suiteId, inputSnapshot: {}, productCardSnapshot: null, hookSnapshot: null, creatorSnapshot: null, planSnapshot: null };
+    const run: SuitePipelineRun = { id: randomUUID(), suiteId, idempotencyKey: "viral", status: "running", currentPhase: "viral_scripting",
+      config: {}, errorCode: null, errorMessage: null, createdAt: timestamp, updatedAt: timestamp, completedAt: null };
+    const start = { name: "批次", key: "viral", run, suites, pipelines };
+    assert.equal(await repo.startBatch(batch, [], start), suiteId);
+    assert.equal(await repo.startBatch({ ...batch, suiteId: randomUUID() }, [], start), suiteId);
+    assert.equal((await suites.findViralSuiteByIdempotencyKey(start.key))?.id, suiteId);
+    const task = { id: randomUUID(), suiteId, ordinal: 1, title: "视频", scriptType: "demo", storyboardSummary: "展示", postCopy: null };
+    const version = { id: randomUUID(), suiteId, taskId: task.id, versionNo: 1, status: "pending" as const,
+      videoPrompt: "展示", inputSnapshot: {}, promptTemplateSnapshot: {} };
+    assert.equal(await repo.savePlan(suiteId, {}, [{ task, version }], { run, title: null, suites, pipelines }), true);
+    assert.equal(await repo.savePlan(suiteId, {}, [{ task, version }], { run, title: null, suites, pipelines }), false);
+    await repo.markSubmitted({ ...version, providerTaskId: "remote-id", submittedAt: timestamp });
+    assert.equal((await repo.listInFlightVersions())[0]?.providerTaskId, "remote-id");
+    const second = { ...version, id: randomUUID(), versionNo: 2 };
+    assert.equal(await repo.beginNextVersion(second), false);
+    await repo.finishVersion({ ...version, status: "completed", videoObjectKey: "v1.mp4", completedAt: timestamp });
+    assert.equal(await repo.beginNextVersion(second), true);
+    assert.equal(await repo.beginNextVersion(second), false);
+    assert.equal(await repo.setCurrentVersion(task.id, second.id), false);
+    await repo.finishVersion({ ...second, status: "completed", videoObjectKey: "v2.mp4", completedAt: timestamp });
+    assert.equal((await repo.listTasks(suiteId))[0].currentVersionId, second.id);
+    assert.equal(await repo.setCurrentVersion(task.id, version.id), true);
+    assert.equal((await repo.listTasks(suiteId))[0].currentVersionId, version.id);
+    assert.equal((await pipelines.getLatestRun(suiteId))?.currentPhase, "video_generating");
+  });
+});

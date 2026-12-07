@@ -21,11 +21,15 @@ import { registerCreatorRoutes } from "./routes/viral-video-creator-routes.js";
 import { registerViralVideoScriptingRoutes } from "./routes/viral-video-scripting-routes.js";
 import { registerAplusRoutes } from "./routes/aplus-routes.js";
 
+import { registerViralVideoRoutes } from "./routes/viral-video-routes.js";
+
 export type { AppResponse } from "./api-response.js";
 
 type RequestOptions = ConnectionMeta & { headers?: RequestHeaders; body?: unknown };
 
 export interface SuiteStudioApp {
+  resumeInFlightViralVideoTasks(): Promise<void>;
+  dispose(): Promise<void>;
   request(method: string, path: string, options?: RequestOptions): Promise<AppResponse>;
   authorize(headers?: RequestHeaders): Promise<AppResponse | null>;
   upload(suiteId: string, file: UploadFile, headers?: RequestHeaders): Promise<AppResponse>;
@@ -59,6 +63,8 @@ export function createSuiteStudioApp(deps: StudioDependencies): SuiteStudioApp {
   registerCreatorRoutes(router, services);
   registerViralVideoScriptingRoutes(router, services);
   registerHookRoutes(router, services.viralVideoRepository, deps.storage);
+
+  const viral = registerViralVideoRoutes(router, services);
 
   async function authorize(headers: RequestHeaders = {}): Promise<AppResponse | null> {
     if (!deps.authService || (await deps.authService.authenticateHeaders(headers)).authenticated) return null;
@@ -99,7 +105,7 @@ export function createSuiteStudioApp(deps: StudioDependencies): SuiteStudioApp {
   }
 
   return {
-    request, authorize,
+    request, authorize, dispose: viral.dispose, resumeInFlightViralVideoTasks: viral.resumeInFlightViralVideoTasks,
     upload: (id, file, headers) => guarded(headers, () => upload(id, file)),
     preview: (id, imageId, kind, headers) => guarded(headers, () => preview(id, imageId, kind)),
     previewBaseVersion: (id, imageId, versionId, headers) => guarded(headers, () => previewBaseVersion(id, imageId, versionId)),

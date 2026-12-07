@@ -12,7 +12,7 @@ const invalid = () => new VideoProviderError("INVALID_VIDEO_RESPONSE", "上游�
 async function readVideo(response: Response): Promise<VideoDownloadResult> {
   if (!response.ok || Number(response.headers.get("content-length")) > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
-    throw response.ok ? tooLarge() : new VideoProviderError("VIDEO_DOWNLOAD_FAILED", "成片下载失败");
+    throw response.ok ? tooLarge() : new VideoProviderError("VIDEO_DOWNLOAD_FAILED", "成片下载失败", response.status);
   }
   const reader = response.body?.getReader();
   if (!reader) throw invalid();
@@ -35,7 +35,8 @@ async function readVideo(response: Response): Promise<VideoDownloadResult> {
 
 export async function downloadProviderVideo(request: VideoDownloadRequest, content: URL, fetcher: typeof fetch, dispatcher: Dispatcher = publicDispatcher, timeoutMs = defaultDownloadTimeoutMs) {
   let url = publicVideoUrl(request.downloadUrl ?? content.href, content);
-  const signal = AbortSignal.timeout(timeoutMs);
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = request.signal ? AbortSignal.any([timeout, request.signal]) : timeout;
   for (let hop = 0; hop <= 5; hop++) {
     const headers = new Headers();
     if (url.origin === content.origin && url.pathname === content.pathname) {

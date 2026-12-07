@@ -134,9 +134,9 @@ function view(state: ModelSettingsState): ModelSettingsView {
 export class ModelSettings {
   constructor(private readonly repository: SettingsRepository) {}
 
-  async resolve(capability: ModelCapability) {
+  async resolve(capability: ModelCapability, reference?: { channelId: string; modelId: string }) {
     const state = await this.repository.read();
-    const ref = state.preferences[capability];
+    const ref = reference ?? state.preferences[capability];
     const channel = state.channels.find((item) => item.id === ref?.channelId);
     if (!ref || !channel?.apiKey || !channel.models.some((model) => model.id === ref.modelId && model.capabilities.includes(capability))) return null;
     const source: ModelChannelSnapshot = { channelId: channel.id, channelName: channel.name, baseUrl: channel.baseUrl };

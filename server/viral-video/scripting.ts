@@ -15,7 +15,7 @@ export interface ViralScriptInput extends ViralVideoForm {
   needPostCopy: boolean;
   productCardSnapshot?: ProductCardSnapshot | null;
   creator?: { profileSummary: string } | null;
-  hook?: { name: string; intro: string } | null;
+  hook?: { name: string; intro: string; hasVideo?: boolean } | null;
 }
 
 function requestedTypes(input: ViralVideoForm): ScriptType[] {
@@ -46,7 +46,8 @@ export function assembleViralVideoScriptPrompt(template: Template, rules: Templa
   const mediaSlots = Array.from({ length: productImageCount }, (_, i) =>
     "{{IMAGE_" + (i + 1) + "}} 商品图 " + (i + 1) + (i ? "（补充角度）" : "（主商品图）"));
   if (creator) mediaSlots.push("{{IMAGE_" + (productImageCount + 1) + "}} 出镜达人形象图：" + creator.profileSummary);
-  if (hook) mediaSlots.push("{{VIDEO_1}} 仅参考前 3 秒运镜与开场动作节奏：" + hook.name + "，" + hook.intro);
+  if (hook?.hasVideo === false) mediaSlots.push("开头运镜手法参考：" + hook.name + "，" + hook.intro);
+  else if (hook) mediaSlots.push("{{VIDEO_1}} 仅参考前 3 秒运镜与开场动作节奏：" + hook.name + "，" + hook.intro);
 
   const instructions: string[] = [];
   for (const type of new Set(scriptTypes)) {

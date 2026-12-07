@@ -1,3 +1,4 @@
+import type { PipelineRepository, SuitePipelineRun, SuiteRepository } from "../types.js";
 import type { HookRepository } from "./viral-hook-repository.js";
 import type { CreatorRecord, CreatorQuery } from "../viral-video/creator-record.js";
 type Snapshot = Record<string, unknown>;
@@ -9,6 +10,21 @@ export interface ViralBatch {
   hookSnapshot: Snapshot | null;
   creatorSnapshot: Snapshot | null;
   planSnapshot: Snapshot | null;
+}
+
+export interface BatchStart {
+  name: string;
+  key: string;
+  run: SuitePipelineRun;
+  suites: SuiteRepository;
+  pipelines: PipelineRepository;
+}
+
+export interface ScriptTransition {
+  run: SuitePipelineRun;
+  title: string | null;
+  suites: SuiteRepository;
+  pipelines: PipelineRepository;
 }
 
 export interface ViralProductImage {
@@ -72,12 +88,19 @@ export interface ViralVideoRepository extends HookRepository {
   addCreator(record: CreatorRecord): Promise<void>;
   deleteCreator(id: string): Promise<boolean>;
   createBatch(batch: ViralBatch, images: ViralProductImage[]): Promise<void>;
+  startBatch(batch: ViralBatch, images: ViralProductImage[], start: BatchStart): Promise<string>;
   getBatch(suiteId: string): Promise<ViralBatch | null>;
   listProductImages(suiteId: string): Promise<ViralProductImage[]>;
   listTasks(suiteId: string): Promise<Array<ViralTask & { currentVersionId: string | null }>>;
   listVersions(taskId: string): Promise<ViralVersion[]>;
   addTask(task: ViralTask): Promise<void>;
   addVersion(version: ViralVersion): Promise<void>;
+  savePlan(suiteId: string, plan: Snapshot, cards: { task: ViralTask; version: ViralVersion }[], transition: ScriptTransition): Promise<boolean>;
+  beginNextVersion(version: ViralVersion, runs: PipelineRepository): Promise<boolean>;
+  markSubmitted(version: ViralVersion): Promise<void>;
+  finishVersion(version: ViralVersion): Promise<void>;
+  setCurrentVersion(taskId: string, versionId: string): Promise<boolean>;
+  listInFlightVersions(suites: SuiteRepository): Promise<ViralVersion[]>;
   getFeedSummary(suiteId: string): Promise<ViralFeedSummary>;
 }
 

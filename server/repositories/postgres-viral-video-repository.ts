@@ -1,6 +1,6 @@
 import type { CreatorRecord, CreatorQuery } from "../viral-video/creator-record.js";
 import { PostgresHookRepository } from "./viral-hook-repository.js";
-import { validateBatchImages, type ViralVideoRepository, type ViralBatch, type ViralProductImage, type ViralTask, type ViralVersion, type ViralFeedSummary } from "./viral-video-repository.js";
+import { validateBatchImages, type BatchStart, type ScriptTransition, type ViralVideoRepository, type ViralBatch, type ViralProductImage, type ViralTask, type ViralVersion, type ViralFeedSummary } from "./viral-video-repository.js";
 
 // Some worktrees already ran the SVG version of 058. Resolve its bundled URLs on read
 // so seed replay can continue to leave every existing row untouched.
@@ -43,10 +43,30 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
   }
 
   async createBatch(batch: ViralBatch, images: ViralProductImage[]) {
+    await this.persistBatch(batch, images);
+  }
+  startBatch(batch: ViralBatch, images: ViralProductImage[], start: BatchStart) {
+    return this.persistBatch(batch, images, start);
+  }
+  private async persistBatch(batch: ViralBatch, images: ViralProductImage[], start?: BatchStart) {
     validateBatchImages(batch, images);
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      if (start) {
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["viral_video.create:" + start.key]);
+        const existing = await client.query<{id: string}>(`SELECT s.id FROM suite_workbench.idempotency_keys k
+          JOIN suite_workbench.suites s ON s.id=k.resource_id WHERE k.scope='viral_video.create' AND k.key=$1 AND s.deleted_at IS NULL`, [start.key]);
+        if (existing.rows.length) {
+          await client.query("COMMIT");
+          return existing.rows[0].id;
+        }
+        await client.query(`INSERT INTO suite_workbench.suites(id,name,status,origin,created_at,updated_at) VALUES($1,$2,'draft','viral_video',now(),now())`, [batch.suiteId,start.name]);
+        await client.query(`INSERT INTO suite_workbench.idempotency_keys(scope,key,resource_id) VALUES('viral_video.create',$1,$2)
+          ON CONFLICT(scope,key) DO UPDATE SET resource_id=excluded.resource_id`, [start.key,batch.suiteId]);
+        await client.query(`INSERT INTO suite_workbench.suite_pipeline_runs(id,suite_id,idempotency_key,status,current_phase,config_json)
+          VALUES($1,$2,$3,'running','viral_scripting',$4)`, [start.run.id,batch.suiteId,start.key,start.run.config]);
+      }
       await client.query(`INSERT INTO suite_workbench.viral_video_batches
         (suite_id,input_snapshot_json,product_card_snapshot_json,hook_snapshot_json,creator_snapshot_json,plan_snapshot_json)
         VALUES ($1,$2,$3,$4,$5,$6)`, [batch.suiteId, batch.inputSnapshot, batch.productCardSnapshot,
@@ -58,6 +78,7 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
           image.sha256, image.width, image.height, image.objectKey, image.thumbnailObjectKey]);
       }
       await client.query("COMMIT");
+      return batch.suiteId;
     } catch (error) {
       await client.query("ROLLBACK");
       throw error;
@@ -82,7 +103,10 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
       FROM suite_workbench.viral_video_tasks WHERE suite_id=$1 ORDER BY ordinal`, [suiteId]);
     return rows;
   }
-  async listVersions(taskId: string) {
+  listVersions(taskId: string) {
+    return this.readVersions("task_id=$1 ORDER BY version_no", [taskId]);
+  }
+  private async readVersions(predicate: string, values: string[]) {
     const { rows } = await this.pool.query<Omit<ViralVersion, "submittedAt" | "completedAt"> & { submittedAt: Date | null; completedAt: Date | null }>(
       `SELECT id, task_id AS "taskId", suite_id AS "suiteId", version_no AS "versionNo", status,
         video_prompt AS "videoPrompt", prompt_template_snapshot_json AS "promptTemplateSnapshot", input_snapshot_json AS "inputSnapshot",
@@ -90,16 +114,16 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
         video_object_key AS "videoObjectKey", poster_object_key AS "posterObjectKey", mime_type AS "mimeType", byte_size::float8 AS "byteSize",
         duration_seconds AS "durationSeconds", aspect_ratio AS "aspectRatio", resolution, error_code AS "errorCode", error_message AS "errorMessage",
         submitted_at AS "submittedAt", completed_at AS "completedAt"
-       FROM suite_workbench.viral_video_versions WHERE task_id=$1 ORDER BY version_no`, [taskId]);
+       FROM suite_workbench.viral_video_versions WHERE ${predicate}`, values);
     return rows.map(row => ({ ...row, submittedAt: row.submittedAt?.toISOString() ?? null, completedAt: row.completedAt?.toISOString() ?? null }));
   }
-  async addTask(task: ViralTask) {
-    await this.pool.query(`INSERT INTO suite_workbench.viral_video_tasks
+  async addTask(task: ViralTask, db: Pick<typeof this.pool, "query"> = this.pool) {
+    await db.query(`INSERT INTO suite_workbench.viral_video_tasks
       (id,suite_id,ordinal,title,script_type,storyboard_summary,post_copy_json)
       VALUES ($1,$2,$3,$4,$5,$6,$7)`, [task.id, task.suiteId, task.ordinal, task.title, task.scriptType, task.storyboardSummary, task.postCopy]);
   }
-  async addVersion(version: ViralVersion) {
-    await this.pool.query(`INSERT INTO suite_workbench.viral_video_versions
+  async addVersion(version: ViralVersion, db: Pick<typeof this.pool, "query"> = this.pool) {
+    await db.query(`INSERT INTO suite_workbench.viral_video_versions
       (id,task_id,suite_id,version_no,status,video_prompt,prompt_template_snapshot_json,input_snapshot_json,
        poster_object_key,video_object_key,provider_task_id,rendered_prompt,channel_snapshot_json,model_id,mime_type,byte_size,
        duration_seconds,aspect_ratio,resolution,error_code,error_message,submitted_at,completed_at)
@@ -107,6 +131,76 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
       [version.id, version.taskId, version.suiteId, version.versionNo, version.status, version.videoPrompt, version.promptTemplateSnapshot, version.inputSnapshot,
         version.posterObjectKey, version.videoObjectKey, version.providerTaskId, version.renderedPrompt, version.channelSnapshot, version.modelId, version.mimeType, version.byteSize,
         version.durationSeconds, version.aspectRatio, version.resolution, version.errorCode, version.errorMessage, version.submittedAt, version.completedAt]);
+  }
+  async savePlan(suiteId: string, plan: Record<string, unknown>, cards: { task: ViralTask; version: ViralVersion }[], transition: ScriptTransition) {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await client.query(`UPDATE suite_workbench.viral_video_batches SET plan_snapshot_json=$2
+        WHERE suite_id=$1 AND plan_snapshot_json IS NULL`, [suiteId, plan]);
+      if (result.rowCount) {
+        for (const { task, version } of cards) {
+          await this.addTask(task, client);
+          await this.addVersion(version, client);
+        }
+        const { run, title } = transition;
+        if (title) await client.query(`UPDATE suite_workbench.suites SET name=$2,updated_at=now()
+          WHERE id=$1 AND name=$3 AND deleted_at IS NULL`, [suiteId, title, run.config.initialName]);
+        const advanced = await client.query(`UPDATE suite_workbench.suite_pipeline_runs
+          SET current_phase='video_generating',task_ids_json=$2,updated_at=now()
+          WHERE id=$1 AND status='running' AND current_phase='viral_scripting' AND resume_count=$3`,
+          [run.id, JSON.stringify(cards.map(card => card.task.id)), run.resumeCount ?? 0]);
+        if (!advanced.rowCount) throw new Error("视频编剧阶段已结束");
+      }
+      await client.query("COMMIT");
+      return result.rowCount === 1;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
+
+  async beginNextVersion(v: ViralVersion) {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT id FROM suite_workbench.viral_video_tasks WHERE id=$1 FOR UPDATE", [v.taskId]);
+      const check = await client.query(`SELECT 1 FROM suite_workbench.viral_video_versions WHERE task_id=$1
+        HAVING max(version_no)=$2 AND NOT bool_or(status IN ('pending','running'))`, [v.taskId, v.versionNo - 1]);
+      if (!check.rowCount) { await client.query("ROLLBACK"); return false; }
+      await this.addVersion(v, client);
+      await client.query(`UPDATE suite_workbench.suite_pipeline_runs SET status='running',current_phase='video_generating',
+        completed_at=NULL,error_code=NULL,error_message=NULL,resume_count=resume_count+1,updated_at=now()
+        WHERE id=(SELECT id FROM suite_workbench.suite_pipeline_runs WHERE suite_id=$1 ORDER BY created_at DESC LIMIT 1)`, [v.suiteId]);
+      await client.query("COMMIT");
+      return true;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally { client.release(); }
+  }
+  async markSubmitted(v: ViralVersion) {
+    await this.pool.query(`UPDATE suite_workbench.viral_video_versions SET status='running',provider_task_id=$2,
+      rendered_prompt=$3,channel_snapshot_json=$4,model_id=$5,submitted_at=$6 WHERE id=$1 AND status='pending'`,
+      [v.id,v.providerTaskId,v.renderedPrompt,v.channelSnapshot,v.modelId,v.submittedAt]);
+  }
+  async finishVersion(v: ViralVersion) {
+    await this.pool.query(`WITH finished AS (
+      UPDATE suite_workbench.viral_video_versions SET status=$2,video_object_key=$3,mime_type=$4,byte_size=$5,
+        completed_at=$6,error_code=$7,error_message=$8 WHERE id=$1 AND status IN ('pending','running')
+        RETURNING id,task_id,status
+      ) UPDATE suite_workbench.viral_video_tasks t SET current_version_id=f.id FROM finished f
+        WHERE t.id=f.task_id AND f.status='completed'`,
+      [v.id,v.status,v.videoObjectKey,v.mimeType,v.byteSize,v.completedAt,v.errorCode,v.errorMessage]);
+  }
+  async setCurrentVersion(taskId: string, versionId: string) {
+    const result = await this.pool.query(`UPDATE suite_workbench.viral_video_tasks t SET current_version_id=v.id
+      FROM suite_workbench.viral_video_versions v WHERE t.id=$1 AND v.id=$2 AND v.task_id=t.id AND v.status='completed'`, [taskId,versionId]);
+    return result.rowCount === 1;
+  }
+  listInFlightVersions() {
+    return this.readVersions(`status='running' AND btrim(provider_task_id)<>'' AND suite_id IN
+      (SELECT id FROM suite_workbench.suites WHERE origin='viral_video' AND deleted_at IS NULL)`, []);
   }
   async getFeedSummary(suiteId: string) {
     const result = await this.pool.query<ViralFeedSummary>(`WITH completed AS (

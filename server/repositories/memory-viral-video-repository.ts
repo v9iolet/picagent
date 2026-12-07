@@ -1,7 +1,7 @@
 import { MemoryHookRepository } from "./viral-hook-repository.js";
 import { creatorSeeds } from "../viral-video/creator-seeds.js";
 import type { CreatorRecord, CreatorQuery } from "../viral-video/creator-record.js";
-import { validateBatchImages, type ViralVideoRepository, type ViralBatch, type ViralProductImage, type ViralTask, type ViralVersion } from "./viral-video-repository.js";
+import { validateBatchImages, type BatchStart, type ScriptTransition, type ViralVideoRepository, type ViralBatch, type ViralProductImage, type ViralTask, type ViralVersion } from "./viral-video-repository.js";
 
 // API timestamps contain either three or six fractional digits. Compare milliseconds
 // first, then the remaining microseconds to match PostgreSQL's timestamptz order.
@@ -51,6 +51,15 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
     this.batches.set(batch.suiteId, structuredClone(batch));
     for (const image of images) this.images.set(image.id, structuredClone(image));
   }
+  async startBatch(batch: ViralBatch, images: ViralProductImage[], start: BatchStart) {
+    validateBatchImages(batch, images);
+    const suite = await start.suites.createSuite(start.name, start.key, "viral_video", batch.suiteId);
+    if (suite.id === batch.suiteId) {
+      await this.createBatch(batch, images);
+      await start.pipelines.createRun(start.run);
+    }
+    return suite.id;
+  }
   async getBatch(suiteId: string) { return structuredClone(this.batches.get(suiteId) ?? null); }
 
   async listProductImages(suiteId: string) {
@@ -94,6 +103,68 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
       submittedAt: version.submittedAt ?? null,
       completedAt: version.completedAt ?? null,
     }));
+  }
+  async savePlan(suiteId: string, plan: Record<string, unknown>, cards: { task: ViralTask; version: ViralVersion }[], transition: ScriptTransition) {
+    const batch = this.batches.get(suiteId);
+    if (!batch || batch.planSnapshot) return false;
+    batch.planSnapshot = structuredClone(plan);
+    const inserted: string[] = [];
+    try {
+      for (const { task, version } of cards) {
+        await this.addTask(task);
+        inserted.push(task.id);
+        await this.addVersion(version);
+      }
+      const { run, title, pipelines, suites } = transition;
+      if (title) await suites.renameSuite?.(suiteId, title, String(run.config.initialName));
+      if (!await pipelines.updateRun(run.id, { currentPhase: "video_generating", taskIds: inserted }, run)) {
+        throw new Error("视频编剧阶段已结束");
+      }
+    } catch (error) {
+      batch.planSnapshot = null;
+      for (const id of inserted) this.tasks.delete(id);
+      for (const [id,v] of this.versions) if (inserted.includes(v.taskId)) this.versions.delete(id);
+      throw error;
+    }
+    return true;
+  }
+  async beginNextVersion(v: ViralVersion, runs: import("../types.js").PipelineRepository) {
+    const rows = [...this.versions.values()].filter(row => row.taskId === v.taskId);
+    if (Math.max(...rows.map(row => row.versionNo)) !== v.versionNo - 1 ||
+        rows.some(row => row.status === "pending" || row.status === "running")) return false;
+    await this.addVersion(v);
+    const run = await runs.getLatestRun(v.suiteId);
+    if (!run) throw new Error("PIPELINE_NOT_FOUND");
+    await runs.updateRun(run.id, { status: "running", currentPhase: "video_generating", resumeCount: (run.resumeCount ?? 0) + 1,
+      completedAt: null, errorCode: null, errorMessage: null });
+    return true;
+  }
+  async markSubmitted(v: ViralVersion) {
+    if (this.versions.get(v.id)?.status === "pending") Object.assign(this.versions.get(v.id)!, {
+      status: "running", providerTaskId: v.providerTaskId, renderedPrompt: v.renderedPrompt,
+      channelSnapshot: structuredClone(v.channelSnapshot), modelId: v.modelId, submittedAt: v.submittedAt,
+    });
+  }
+  async finishVersion(v: ViralVersion) {
+    const row = this.versions.get(v.id);
+    if (!row || !["running", "pending"].includes(row.status)) return;
+    Object.assign(row, {status: v.status, videoObjectKey: v.videoObjectKey ?? null, mimeType: v.mimeType ?? null,
+      byteSize: v.byteSize ?? null, completedAt: v.completedAt, errorCode: v.errorCode ?? null, errorMessage: v.errorMessage ?? null});
+    if (v.status === "completed") this.tasks.get(row.taskId)!.currentVersionId = v.id;
+  }
+  async setCurrentVersion(taskId: string, versionId: string) {
+    const version = this.versions.get(versionId);
+    if (version?.taskId !== taskId || version.status !== "completed") return false;
+    this.tasks.get(taskId)!.currentVersionId = versionId;
+    return true;
+  }
+  async listInFlightVersions(suites: BatchStart["suites"]) {
+    const active = [...this.versions.values()].filter(v => v.status === "running" && v.providerTaskId?.trim());
+    const visible = new Set<string>();
+    for (const id of new Set(active.map(v => v.suiteId))) {
+      if ((await suites.getSuite(id))?.origin === "viral_video") visible.add(id);
+    }
+    return structuredClone(active.filter(v => visible.has(v.suiteId)));
   }
   async getFeedSummary(suiteId: string) {
     const tasks = await this.listTasks(suiteId);

@@ -125,18 +125,18 @@ export class VibeApiVideoProvider implements VideoProvider {
     private readonly downloadTimeoutMs?: number,
   ) {}
 
-  private async json(channel: VideoChannel, url: string, body?: ReturnType<typeof buildVideoSubmitBody>) {
+  private async json(channel: VideoChannel, url: string, body?: ReturnType<typeof buildVideoSubmitBody>, signal?: AbortSignal) {
     const headers = new Headers({ Authorization: `Bearer ${channel.apiKey}` });
     if (body) headers.set("Content-Type", "application/json");
     const response = await this.fetcher(url, { method: body ? "POST" : "GET", headers, body: JSON.stringify(body),
-      redirect: "error", signal: AbortSignal.timeout(30_000) });
+      redirect: "error", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000) });
     const text = await response.text();
     let data;
     try { data = object(parseProviderJson(text, channel.apiKey, "INVALID_VIDEO_RESPONSE")); }
     catch { if (response.ok) throw invalidResponse(); data = {}; }
     if (!response.ok) {
       const { errorCode, errorMessage } = upstreamError(data);
-      throw new VideoProviderError(errorCode, errorMessage);
+      throw new VideoProviderError(errorCode, errorMessage, response.status);
     }
     return data;
   }
@@ -163,7 +163,7 @@ export class VibeApiVideoProvider implements VideoProvider {
   }
 
   queryTask(request: VideoQueryRequest) {
-    return observe("query", request.channel, {}, async () => parseStatus(await this.json(request.channel, taskEndpoint(request))));
+    return observe("query", request.channel, {}, async () => parseStatus(await this.json(request.channel, taskEndpoint(request), undefined, request.signal)));
   }
 
   downloadVideo(request: VideoDownloadRequest) {

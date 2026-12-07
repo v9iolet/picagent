@@ -54,6 +54,9 @@ export interface StudioDependencies {
     setOnVersionCompleted?(listener: ImageEditVersionCompletedListener): void;
     getVersion?(taskId: string, versionId: string): Promise<ImageEditVersion | null>;
   };
+  videoGenerationConcurrency?: number;
+  videoPollIntervalMs?: number;
+  videoTaskTimeoutMs?: number;
   imageGenerationConcurrency?: number;
   imageRetryDelayMs?: number;
 }
