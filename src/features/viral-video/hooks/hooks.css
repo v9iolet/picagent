@@ -48,6 +48,7 @@
   font-size: 0.84rem;
 }
 .hook-library .hook-filters button[aria-pressed="true"],
+.hook-library .hook-filters button[aria-pressed="true"]:hover:not(:disabled),
 .hook-modal .btn-primary {
   background: var(--pa-accent, #18181b);
   color: white;

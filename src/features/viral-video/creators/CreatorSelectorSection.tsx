@@ -17,7 +17,7 @@ function CreatorCard({ creator, selected, toggle, remove, disabled }: {
       onMouseEnter={event => {
         const rect = event.currentTarget.getBoundingClientRect();
         const width = Math.min(280, window.innerWidth - 16);
-        setPreview({ left: Math.max(8, rect.right + width + 8 <= window.innerWidth ? rect.right + 8 : rect.left - width - 8),
+        setPreview({ left: Math.max(8, rect.right + width + 16 <= window.innerWidth ? rect.right + 8 : rect.left - width - 8),
           top: Math.max(8, Math.min(rect.top, window.innerHeight - 382)) });
       }}>
       <img src={creator.thumbnailUrl} alt="" /><span>{creator.name}</span>

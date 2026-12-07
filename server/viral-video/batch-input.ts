@@ -10,7 +10,12 @@ import { VIRAL_ORIGINAL_MAX_BYTES } from "../request-body-limit.js";
 import type { ViralBatch, ViralProductImage } from "../repositories/viral-video-repository.js";
 import type { StudioServices } from "../services/studio-services.js";
 import type { StorageAdapter } from "../types.js";
+import { creatorSeeds } from "./creator-seeds.js";
 import { hasAnimationChunk } from "./creator-images.js";
+
+const builtinCreatorPortraitUrls = new Set(creatorSeeds
+  .map(creator => creator.externalImageUrl)
+  .filter((url): url is string => url !== null && /^\/viral-video\/creators\/portrait-[1-9]\d*\.webp$/.test(url)));
 
 export class BatchError extends Error {
   constructor(readonly code: string, message: string, readonly status = 400) { super(message); }
@@ -108,7 +113,7 @@ export async function prepareBatch(s: StudioServices, payload: unknown, keys: st
       objectKey, thumbnailObjectKey, width: img.width, height: img.height, sha256: createHash("sha256").update(img.original).digest("hex") });
   }
   if (creator && !creator.objectKey) {
-    if (!creator.externalImageUrl || !/^\/viral-video\/creators\/portrait-[1-8]\.webp$/.test(creator.externalImageUrl)) {
+    if (!creator.externalImageUrl || !builtinCreatorPortraitUrls.has(creator.externalImageUrl)) {
       throw new BatchError("INVALID_CREATOR_IMAGE", "系统达人图片不可用");
     }
     const path = creator.externalImageUrl;

@@ -160,6 +160,16 @@ test("未配置模型、不支持的选项与公网直链门禁在编剧前返�
   assert.deepEqual(f.deps.storage.keys(),[]);
 });
 
+test("新增系统达人的肖像随批次提交到视频模型", async t => {
+  const f = await fixture();
+  t.after(() => f.app.dispose());
+  const creator = creatorSeeds.at(-1)!;
+  const { suiteId } = data<{ suiteId: string }>(await f.post({ creatorId: creator.id }), 201);
+  await f.until(suiteId, "completed");
+  const portrait = await readFile("public" + creator.externalImageUrl);
+  assert.equal(f.submits[0].images[1], "data:image/webp;base64," + portrait.toString("base64"));
+});
+
 test("已提交版本重启后按原渠道恢复，静态达人与商品图签公网 URL", async t => {
   const f = await fixture(1,true);
   f.controls.pending = true;

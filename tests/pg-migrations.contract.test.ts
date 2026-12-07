@@ -3792,8 +3792,15 @@ test("060 upgrades Ticket 10 defaults and preserves admin edits across replays",
     await pool.query("UPDATE suite_workbench.viral_video_creators SET profile_summary='自定义简介' WHERE id=$1", [summary.id]);
     await pool.query("UPDATE suite_workbench.viral_video_creators SET region_keys=$2 WHERE id=$1", [regions.id, '["korea"]']);
     const customized = await Promise.all([repo.getCreator(summary.id), repo.getCreator(regions.id)]);
+    await repo.deleteHook(hooks[3].id);
+    await repo.deleteCreator(creators[2].id);
+    const deletedRows = async () => (await pool.query(`SELECT to_jsonb(hook) AS hook, to_jsonb(creator) AS creator
+      FROM suite_workbench.viral_video_hooks hook CROSS JOIN suite_workbench.viral_video_creators creator
+      WHERE hook.id=$1 AND creator.id=$2`, [hooks[3].id, creators[2].id])).rows[0];
+    const deletedBefore = await deletedRows();
     await pool.query(mediaUpgrade);
     await pool.query(upgrade);
+    assert.deepEqual(await deletedRows(), deletedBefore);
     assert.deepEqual(await Promise.all([title, url, uploaded].map(row => repo.getHook(row.id))), edited);
     assert.deepEqual(await Promise.all([repo.getCreator(summary.id), repo.getCreator(regions.id)]), customized);
     const upgraded = await migrationData(pool, schemas);

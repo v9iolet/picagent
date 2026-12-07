@@ -119,13 +119,26 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await btn("移除 正面.png").click();
   await btn("林青").waitFor();
   assert.ok(await page.locator(".creator-card:visible").count() >= 4);
+  async function checkPressedHover(button, expectedStyles) {
+    assert.equal(await button.getAttribute("aria-pressed"), "true");
+    await button.hover();
+    const actualStyles = await button.evaluate(async (el, properties) => {
+      await Promise.all(el.getAnimations().map(animation => animation.finished));
+      const style = getComputedStyle(el);
+      return Object.fromEntries(properties.map(property => [property, style[property]]));
+    }, Object.keys(expectedStyles));
+    assert.deepEqual(actualStyles, expectedStyles);
+  }
+  const activePillColors = { color: "rgb(255, 255, 255)", backgroundColor: "rgb(24, 24, 27)" };
   for (const tab of ["达人库", "系统推荐"]) {
     assert.deepEqual(await btn(tab).evaluate(el => {
       const style = getComputedStyle(el);
       return [style.backgroundColor, style.color];
     }), ["rgb(24, 24, 27)", "rgb(255, 255, 255)"]);
+    await checkPressedHover(btn(tab), activePillColors);
   }
   await btn("林青").click();
+  await checkPressedHover(btn("林青"), { borderTopColor: "rgb(34, 115, 84)", backgroundColor: "rgb(243, 250, 246)" });
   await page.getByLabel("目标市场", { exact: true }).selectOption("japan");
   assert.equal(await page.getByLabel("视频语言").inputValue(), "ja");
   await page.getByLabel("视频语言").selectOption("pure_music");
@@ -162,6 +175,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await btn("选择开头钩子").click();
   await checkViewTabs("开头钩子库", "当前结果");
   await page.locator(".hook-card").last().waitFor();
+  await checkPressedHover(page.locator(".hook-filters button[aria-pressed=true]"), activePillColors);
   const grid = page.locator(".hook-grid");
   const sources = await grid.locator("video").evaluateAll(videos => videos.map(video => video.src));
   assert.equal(sources.filter(src => /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-720\.mp4$/.test(src)).length, 18);

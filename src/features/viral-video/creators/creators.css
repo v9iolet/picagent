@@ -34,7 +34,12 @@
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 .creator-card > button:first-child:hover { border-color: #82988b; box-shadow: 0 3px 10px #12241a15; }
-.creator-card > button:first-child[aria-pressed="true"] { border-color: #227354; box-shadow: 0 0 0 2px rgba(34,115,84,.24); background: #f3faf6; }
+.creator-section .creator-card > button:first-child[aria-pressed="true"],
+.creator-section .creator-card > button:first-child[aria-pressed="true"]:hover:not(:disabled) {
+  border-color: #227354;
+  box-shadow: 0 0 0 2px rgba(34,115,84,.24);
+  background: #f3faf6;
+}
 .creator-card img { display: block; object-position: top center; background: #f4f4f5; width: 100%; aspect-ratio: 3/4; object-fit: cover; }
 .creator-card span { display: block; box-sizing: border-box; width: 100%; padding: .35rem .4rem; font-size: .8rem; font-weight: 500; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .creator-remove { position: absolute; top: .35rem; right: .35rem; border-radius: 50%; }

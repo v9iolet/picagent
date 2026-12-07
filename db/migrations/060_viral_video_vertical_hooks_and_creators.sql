@@ -14,7 +14,8 @@ FROM (VALUES
   ('05700000-0000-4000-8000-000000000008'::uuid, '双手忙乱实录', 'https://assets.mixkit.co/videos/45922/45922-720.mp4', '加班伏案效率痛点', 'painpoint_strike', '工位近景记录双手高频敲击键盘的焦躁忙碌状态，快速切入效率工具与护颈好物。', 'https://assets.mixkit.co/videos/39852/39852-720.mp4', 'https://assets.mixkit.co/videos/39852/39852-thumb-720-0.jpg', 8, 80),
   ('05700000-0000-4000-8000-000000000009'::uuid, '同动作跨场接力', 'https://assets.mixkit.co/videos/40766/40766-720.mp4', '居家清洁轻快卡点', 'scene_transition', '戴着耳机随音乐节奏欢快打扫客厅，轻松切入家居清洁与生活小家电场景。', 'https://assets.mixkit.co/videos/43392/43392-720.mp4', 'https://assets.mixkit.co/videos/43392/43392-thumb-720-0.jpg', 10.4, 90)
 ) AS seed(id, prev_name, prev_video_url, name, category_code, intro, video_url, cover_url, duration, sort_order)
-WHERE hook.id = seed.id AND hook.is_builtin AND hook.video_object_key IS NULL
+WHERE hook.id = seed.id AND hook.deleted_at IS NULL
+  AND hook.is_builtin AND hook.video_object_key IS NULL
   AND hook.name = seed.prev_name
   AND (hook.external_video_url = seed.prev_video_url
        OR (hook.video_source_kind = 'upload' AND hook.external_video_url IS NULL));
@@ -48,7 +49,8 @@ FROM (VALUES
   ('58000000-0000-4000-8000-000000000007'::uuid, ARRAY['齐肩直发，穿珊瑚色上衣，正面微笑。Front-facing, smiling, with straight shoulder-length hair and a coral top.', '拉美年轻女性，深棕束发，穿浅杏色上衣，温暖柔和室内光线。Latin American young woman with dark brown hair tied up in a soft apricot blouse, warm indoor light.'], '["brazil", "mexico"]'::jsonb, '["brazil", "mexico"]'::jsonb, '拉美年轻女性，健康蜜糖肤色，蓬松深棕大波浪长发，穿陶土橘色亚麻方领上衣，温暖自然光活力微笑。Latin American young woman with warm honey skin and voluminous dark brown waves in a terracotta linen top, vibrant warm smile.'),
   ('58000000-0000-4000-8000-000000000008'::uuid, ARRAY['短卷发，穿墨绿色上衣，正面微笑。Front-facing, smiling, with short curls and a forest green top.', '国际化年轻达人，深色短卷发，穿墨绿色纯棉圆领上衣，正面自信微笑。International young adult with short curly dark hair in a forest-green cotton crew-neck top, confident smile.'], '["global_other"]'::jsonb, '["global_other", "north_america"]'::jsonb, '国际化混血年轻男性，利落短渐变发型，穿橄榄绿针织 Polo 衫，现代明亮影棚窗光自信微笑。International mixed-heritage young man with a neat fade haircut in an olive-green knit polo shirt, confident bright studio smile.')
 ) AS seed(id, prev_summaries, prev_region_keys, region_keys, summary)
-WHERE creator.id = seed.id AND creator.is_builtin AND creator.source_kind = 'system_preset'
+WHERE creator.id = seed.id AND creator.deleted_at IS NULL
+  AND creator.is_builtin AND creator.source_kind = 'system_preset'
   AND creator.profile_summary = ANY(seed.prev_summaries) AND creator.region_keys = seed.prev_region_keys;
 
 INSERT INTO suite_workbench.viral_video_creators
