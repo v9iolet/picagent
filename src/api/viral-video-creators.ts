@@ -24,7 +24,7 @@ export async function uploadCreator(file: File, preset?: { name: string; profile
     reader.readAsDataURL(file);
   });
   return postJson<CreatorView>(base + (preset ? "/system" : "/upload"), {
-    name: [...file.name.replace(/\.[^.]+$/, "")].slice(0, 40).join("") || "上传达人", ...preset, bytesBase64,
+    name: [...file.name.replace(/\.[^.]+$/, "").trim()].slice(0, 40).join("") || "上传达人", ...preset, bytesBase64,
   });
 }
 

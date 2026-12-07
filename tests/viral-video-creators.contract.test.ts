@@ -19,12 +19,33 @@ test("系统达人按市场筛选和 UUID 分页，各预设的静态肖像可�
   const list = async (query: string) => data<CreatorPage>(await app.request("GET", base + "?scope=system&" + query));
   const all = await list("market=");
   assert.equal(all.items.length, 8);
-  for (const row of all.items) assert.ok((await sharp(await readFile("public" + row.imageUrl)).metadata()).width >= 256);
+  for (const row of all.items) {
+    const meta = await sharp(await readFile("public" + row.imageUrl)).metadata();
+    assert.ok(["png", "jpeg", "webp"].includes(meta.format), row.imageUrl);
+    assert.equal(meta.pages ?? 1, 1, row.imageUrl);
+    assert.ok(meta.width >= 256 && meta.height >= 256, row.imageUrl);
+  }
   const japan = await list("market=japan&limit=1");
   const next = await list("market=japan&limit=1&cursor=" + japan.nextCursor);
   assert.deepEqual([...japan.items, ...next.items].map(row => row.regionKeys), [["japan"], ["global_other"]]);
   assert.equal(next.nextCursor, null);
   for (const query of ["limit=51", "market=__proto__", "cursor=junk"]) assert.equal((await app.request("GET", base + "?" + query)).status, 400);
+});
+
+test("我的达人按时间及 UUID 翻页，兼容毫秒、微秒精度", async () => {
+  const { app, repo } = await creatorFixture();
+  const template = (await repo.listCreators({ scope: "system", market: null, limit: 1, afterTime: null, afterId: null }))[0];
+  const ids = [1, 2, 3].map(n => "58000001-0000-4000-8000-00000000000" + n);
+  for (const [i, fraction] of ["123001", "123", "123000"].entries()) {
+    await repo.addCreator({ ...template, sourceKind: "personal_upload", id: ids[i], createdAt: "2026-12-01T00:00:00." + fraction + "Z" });
+  }
+  let cursor = "";
+  for (const id of [ids[0], ids[2], ids[1]]) {
+    const result = data<CreatorPage>(await app.request("GET", base + "?scope=mine&limit=1" + cursor));
+    assert.deepEqual(result.items.map(row => row.id), [id]);
+    cursor = result.nextCursor ? "&cursor=" + result.nextCursor : "";
+  }
+  assert.equal(cursor, "");
 });
 
 test("上传尺寸和静态格式门禁，预设校验与软删除，缩略图和预览权限", async () => {
@@ -113,7 +134,8 @@ test("默认渠道执行发布模板，方图模型通过文生图协议回退 1
     const body = JSON.parse(String(init.body));
     if (url.pathname === "/v1/chat/completions") {
       assert.match(JSON.stringify(body.messages), /圆眼镜/);
-      return Response.json({ choices: [{ message: { content: '{"prompt":"portrait","summary":"圆眼镜"}' } }] });
+      const fenced = ["```json", JSON.stringify({ prompt: "portrait", summary: "😀".repeat(301) }), "```"].join("\n");
+      return Response.json({ choices: [{ message: { content: fenced } }] });
     }
     assert.equal(body.size, "1024x1024");
     assert.equal(body.prompt, "portrait");
@@ -121,6 +143,8 @@ test("默认渠道执行发布模板，方图模型通过文生图协议回退 1
     assert.equal(body.image, undefined);
     return Response.json({ data: [{ b64_json: f.portrait.toString("base64") }] });
   });
-  data(await f.app.request("POST", base + "/generate", { body: form }), 201);
+  const created = data<CreatorView>(await f.app.request("POST", base + "/generate", { body: form }), 201);
+  assert.equal(created.profileSummary, "😀".repeat(300));
+  assert.equal((await f.repo.getCreator(created.id))?.profileSummary, created.profileSummary);
   assert.deepEqual(endpoints, ["/v1/chat/completions", "/v1/images/generations"]);
 });

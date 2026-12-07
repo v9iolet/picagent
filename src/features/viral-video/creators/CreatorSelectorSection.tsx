@@ -27,13 +27,31 @@ function CreatorCard({ creator, selected, toggle, remove, disabled }: {
   </article>;
 }
 
-function PresetManager({ creators, busy, error, onClose, save, remove }: {
-  creators: CreatorView[]; busy: boolean; error: string; onClose: () => void;
-  save: (file: File, name: string, summary: string, regions: CreatorMarket[]) => Promise<boolean>;
-  remove: (creator: CreatorView) => void;
+function PresetManager({ onClose, onSaved, onDeleted }: {
+  onClose: () => void; onSaved: () => void; onDeleted: (creator: CreatorView) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [creators, setCreators] = useState<CreatorView[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [revision, refresh] = useState(0);
   useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    listCreators("system", undefined, controller.signal)
+      .then(rows => { if (!controller.signal.aborted) setCreators(rows); })
+      .catch(err => { if (!controller.signal.aborted) setError(err.message); });
+    return () => controller.abort();
+  }, [revision]);
+  async function update(task: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await task();
+      refresh(value => value + 1);
+    } catch (err) { setError(err instanceof Error ? err.message : "操作失败"); }
+    finally { setBusy(false); }
+  }
   return createPortal(<dialog ref={dialog} onCancel={onClose} className="creator-dialog">
     <header><h3>管理预设</h3><button type="button" onClick={onClose}>关闭</button></header>
     <form onSubmit={async event => {
@@ -42,7 +60,16 @@ function PresetManager({ creators, busy, error, onClose, save, remove }: {
       const form = event.currentTarget;
       const data = new FormData(form);
       const file = data.get("portrait");
-      if (file instanceof File && await save(file, String(data.get("name")), String(data.get("summary")), data.getAll("market") as CreatorMarket[])) form.reset();
+      const name = String(data.get("name")).trim();
+      const profileSummary = String(data.get("summary")).trim();
+      const regionKeys = data.getAll("market") as CreatorMarket[];
+      await update(async () => {
+        if (!(file instanceof File) || !regionKeys.length || !name || [...name].length > 40 || !profileSummary || [...profileSummary].length > 300)
+          throw new Error("请选择市场，填写 1–40 字名称与 1–300 字人物特征简述");
+        await uploadCreator(file, { name, profileSummary, regionKeys });
+        form.reset();
+        onSaved();
+      });
     }}>
       <label>名称<input name="name" required /></label>
       <label>人物特征简述<textarea name="summary" required /></label>
@@ -52,7 +79,10 @@ function PresetManager({ creators, busy, error, onClose, save, remove }: {
       <button disabled={busy}>新增预设</button>
     </form>
     {error && <p role="alert">{error}</p>}
-    <ul>{creators.map(row => <li key={row.id}>{row.name}<button type="button" disabled={busy} onClick={() => remove(row)}>删除</button></li>)}</ul>
+    <ul>{creators.map(row => <li key={row.id}>{row.name}<button type="button" disabled={busy} onClick={() => void update(async () => {
+      await deleteCreator(row.id);
+      onDeleted(row);
+    })}>删除</button></li>)}</ul>
   </dialog>, document.body);
 }
 
@@ -65,9 +95,8 @@ export function CreatorSelectorSection({ market, selected, onChange }: CreatorSe
   const [tab, setTab] = useState<"library" | "generate">("library");
   const [scope, setScope] = useState<"system" | "mine">("system");
   const [manage, setManage] = useState(false);
-  const listScope = manage ? "system" : scope;
-  const listMarket = listScope === "system" && !manage ? market : undefined;
-  const listKey = listScope + "/" + (listMarket ?? "");
+  const listMarket = scope === "system" ? market : undefined;
+  const listKey = scope + "/" + (listMarket ?? "");
   const [list, setList] = useState<{ key: string; rows: CreatorView[] }>({ key: "", rows: [] });
   const rows = list.key === listKey ? list.rows : [];
   const [generated, setGenerated] = useState<CreatorView[]>([]);
@@ -86,12 +115,12 @@ export function CreatorSelectorSection({ market, selected, onChange }: CreatorSe
     setLoading(true);
 
     setError("");
-    listCreators(listScope, listMarket, controller.signal)
+    listCreators(scope, listMarket, controller.signal)
       .then(items => { if (!controller.signal.aborted) setList({ key: listKey, rows: items }); })
       .catch(err => { if (!controller.signal.aborted) setError(err.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [tab, listKey, listScope, listMarket, revision]);
+  }, [tab, listKey, scope, listMarket, revision]);
 
   async function run(action: string, task: () => Promise<void>) {
     setBusy(action);
@@ -100,13 +129,20 @@ export function CreatorSelectorSection({ market, selected, onChange }: CreatorSe
     catch (err) { setError(err instanceof Error ? err.message : "操作失败"); return false; }
     finally { setBusy(""); }
   }
+  function forgetCreator(row: CreatorView) {
+    setGenerated(items => items.filter(item => item.id !== row.id));
+    setList(list => ({ ...list, rows: list.rows.filter(item => item.id !== row.id) }));
+    if (current.current?.id === row.id) onChange(null);
+  }
   function remove(row: CreatorView) {
     void run("delete", async () => {
       await deleteCreator(row.id);
-      setGenerated(items => items.filter(item => item.id !== row.id));
-      setList(current => ({ ...current, rows: current.rows.filter(item => item.id !== row.id) }));
-      if (current.current?.id === row.id) onChange(null);
+      forgetCreator(row);
     });
+  }
+  function showManager(open: boolean) {
+    setError("");
+    setManage(open);
   }
   const shown = tab === "generate" ? generated :
     scope === "system" && selected?.sourceKind === "system_preset" && !rows.some(row => row.id === selected.id)
@@ -118,7 +154,7 @@ export function CreatorSelectorSection({ market, selected, onChange }: CreatorSe
     {tab === "library" ? <nav aria-label="达人库分类">
       <button type="button" aria-pressed={scope === "system"} onClick={() => setScope("system")}>系统推荐</button>
       <button type="button" aria-pressed={scope === "mine"} onClick={() => setScope("mine")}>我的达人</button>
-      <button className="creator-manage" type="button" onClick={() => setManage(true)}>管理预设</button>
+      <button className="creator-manage" type="button" onClick={() => showManager(true)}>管理预设</button>
     </nav> : <>
       <div className="creator-fields">{(Object.keys(labels) as (keyof typeof labels)[]).map(key =>
         <label key={key}>{labels[key]}<select value={form[key]} onChange={e => setForm({ ...form, [key]: e.target.value })}>
@@ -147,12 +183,7 @@ export function CreatorSelectorSection({ market, selected, onChange }: CreatorSe
         remove={tab === "library" && scope === "mine" ? () => remove(row) : undefined}/>)}
     </div>
     {error && !manage && <p role="alert">{error}</p>}
-    {manage && <PresetManager creators={rows.filter(row => row.sourceKind === "system_preset")} busy={!!busy} error={error} onClose={() => setManage(false)} remove={remove}
-      save={(file, name, profileSummary, regionKeys) => run("preset", async () => {
-        if (!regionKeys.length || !name.trim() || [...name].length > 40 || !profileSummary.trim() || [...profileSummary].length > 300)
-          throw new Error("请选择市场，填写 1–40 字名称与 1–300 字人物特征简述");
-        await uploadCreator(file, { name, profileSummary, regionKeys });
-        refresh(n => n + 1);
-      })}/>}
+    {manage && <PresetManager onClose={() => showManager(false)} onDeleted={forgetCreator}
+      onSaved={() => { if (scope === "system") refresh(n => n + 1); }}/>}
   </section>;
 }

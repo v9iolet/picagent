@@ -2,9 +2,13 @@ import type { CreatorRecord, CreatorQuery } from "../viral-video/creator-record.
 import { PostgresHookRepository } from "./viral-hook-repository.js";
 import { validateBatchImages, type ViralVideoRepository, type ViralBatch, type ViralProductImage, type ViralTask, type ViralVersion, type ViralFeedSummary } from "./viral-video-repository.js";
 
+// Some worktrees already ran the SVG version of 058. Resolve its bundled URLs on read
+// so seed replay can continue to leave every existing row untouched.
 const creatorColumns = `id, source_kind AS "sourceKind", name, region_keys AS "regionKeys",
   profile_summary AS "profileSummary", form_snapshot_json AS "formSnapshot", object_key AS "objectKey",
-  thumbnail_object_key AS "thumbnailObjectKey", external_image_url AS "externalImageUrl",
+  thumbnail_object_key AS "thumbnailObjectKey",
+  CASE WHEN is_builtin AND external_image_url ~ '^/viral-video/creators/portrait-[1-8][.]svg$'
+    THEN replace(external_image_url, '.svg', '.webp') ELSE external_image_url END AS "externalImageUrl",
   is_builtin AS "isBuiltin", sort_order AS "sortOrder",
   to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt"`;
 

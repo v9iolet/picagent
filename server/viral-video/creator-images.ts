@@ -27,7 +27,7 @@ async function normalizePortrait(bytes: Buffer) {
     const image = sharp(bytes, { limitInputPixels: 64_000_000 });
     const meta = await image.metadata();
     if (!["jpeg", "png", "webp"].includes(meta.format) || (meta.pages ?? 1) > 1 ||
-        meta.width < 256 || meta.height < 256 || (meta.format === "png" && hasAnimationChunk(bytes))) return null;
+        !(meta.width >= 256) || !(meta.height >= 256) || (meta.format === "png" && hasAnimationChunk(bytes))) return null;
     const oriented = image.rotate();
     const original = await oriented.clone().webp({ quality: 91 }).toBuffer();
     const thumbnail = await oriented.resize(240, 240, { fit: "inside" }).webp().toBuffer();

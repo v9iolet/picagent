@@ -66,7 +66,7 @@ async function generate(services: StudioServices, form: CreatorForm) {
       aspectRatio: ratio, size: resolveImageSize("1K", ratio, imageOptions.sizeMode), quality: imageOptions.quality ?? "high",
     });
     return savePortrait(services, image.bytes, { sourceKind: "ai_generated", name: [...result.summary.trim()].slice(0, 40).join(""),
-      profileSummary: result.summary.trim(), formSnapshot: form, regionKeys: form.market ? [form.market] : [] });
+      profileSummary: [...result.summary.trim()].slice(0, 300).join(""), formSnapshot: form, regionKeys: form.market ? [form.market] : [] });
   } catch { return fail("CREATOR_GENERATION_FAILED", 502, "生成达人失败，请检查模型响应后重试"); }
 }
 

@@ -3655,10 +3655,13 @@ test("达人种子与内存一致，重放保留预设维护结果", { skip }, a
     assert.equal(remaining.length, 1);
     assert.ok(latest.id > remaining[0].id);
     await repo.deleteCreator(initial[0].id);
-    await pool.query("UPDATE suite_workbench.viral_video_creators SET name='已编辑' WHERE id=$1", [initial[1].id]);
+    await pool.query("UPDATE suite_workbench.viral_video_creators SET name='已编辑',external_image_url=$2 WHERE id=$1",
+      [initial[1].id, "/viral-video/creators/portrait-2.svg"]);
     await pool.query(await readFile("db/migrations/058_viral_video_creator_seeds.sql", "utf8"));
     assert.equal(await repo.getCreator(initial[0].id), null);
-    assert.equal((await repo.getCreator(initial[1].id))?.name, "已编辑");
+    const edited = await repo.getCreator(initial[1].id);
+    assert.equal(edited?.name, "已编辑");
+    assert.equal(edited?.externalImageUrl, "/viral-video/creators/portrait-2.webp");
     assert.deepEqual((await repo.listCreators({ ...query, market: "japan" })).map(row => row.name), ["葵", "Alex"]);
   });
 });

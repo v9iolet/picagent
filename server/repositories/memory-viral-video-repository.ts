@@ -3,6 +3,12 @@ import { creatorSeeds } from "../viral-video/creator-seeds.js";
 import type { CreatorRecord, CreatorQuery } from "../viral-video/creator-record.js";
 import { validateBatchImages, type ViralVideoRepository, type ViralBatch, type ViralProductImage, type ViralTask, type ViralVersion } from "./viral-video-repository.js";
 
+// API timestamps contain either three or six fractional digits. Compare milliseconds
+// first, then the remaining microseconds to match PostgreSQL's timestamptz order.
+function compareCreatorTimes(a: string, b: string) {
+  return Date.parse(a) - Date.parse(b) || Number(a.slice(23, -1)) - Number(b.slice(23, -1));
+}
+
 export class MemoryViralVideoRepository extends MemoryHookRepository implements ViralVideoRepository {
   private creators = new Map(creatorSeeds.map(row => [row.id, structuredClone(row)]));
   private deletedCreators = new Map<string, string>();
@@ -13,9 +19,12 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
     const page = scope === "system"
       ? rows.filter(row => row.sourceKind === "system_preset" && (!market || row.regionKeys.includes(market) || row.regionKeys.includes("global_other"))
           && (!afterId || row.id > afterId)).sort(byId)
-      : rows.filter(row => row.sourceKind !== "system_preset" && (!afterTime || row.createdAt < afterTime ||
-          (row.createdAt === afterTime && row.id < afterId!)))
-        .sort((a, b) => a.createdAt === b.createdAt ? byId(b, a) : a.createdAt < b.createdAt ? 1 : -1);
+      : rows.filter(row => {
+          if (row.sourceKind === "system_preset") return false;
+          if (!afterTime) return true;
+          const order = compareCreatorTimes(row.createdAt, afterTime);
+          return order < 0 || (order === 0 && row.id < afterId!);
+        }).sort((a, b) => compareCreatorTimes(b.createdAt, a.createdAt) || byId(b, a));
     return structuredClone(page.slice(0, limit));
   }
   async getCreator(id: string) {
