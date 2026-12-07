@@ -220,7 +220,7 @@ export class DashScopeLlmClient implements LlmClient {
       }
       let parsed: unknown = content;
       if (format === "json") {
-        try { parsed = parseProviderJson(content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""), this.apiKey, "LLM_INVALID_JSON_RESPONSE"); }
+        try { parsed = parseProviderJson(flow === "viral-video-creator" ? content : content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""), this.apiKey, "LLM_INVALID_JSON_RESPONSE"); }
         catch {
           const error = new Error("LLM_INVALID_JSON_RESPONSE");
           await failModelArchive(archive, error, { httpStatus: response.status });
