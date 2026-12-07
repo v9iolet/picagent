@@ -256,11 +256,32 @@ test("从商品卡到爆款视频成片、改词对比、下载与删除批次",
   await btn("重试编剧规划").click();
   await page.getByText("部分失败", { exact: true }).waitFor();
   await page.getByText(/生成失败 · 参考素材格式错误/).waitFor();
+  const modal = page.getByRole("dialog", { name: "视频预览与改词" });
+  const failedCard = page.locator(".vv-card").filter({ has: btn("原样重试") });
+  await btn("查看发布文案", failedCard).click();
+  const empty = modal.locator(".vv-player-empty");
+  await empty.getByText("视频生成失败", { exact: true }).waitFor();
+  await empty.getByText("参考素材格式错误", { exact: true }).waitFor();
+  assert.equal(await empty.getByText("等待成片").count(), 0);
+  await btn("关闭预览", modal).click();
   await btn("原样重试").click();
   await page.getByText("已完成 2 / 2 条").waitFor();
   const card = page.locator(".vv-card").first();
   await btn("查看发布文案", card).click();
-  const modal = page.getByRole("dialog", { name: "视频预览与改词" });
+  assert.deepEqual(await modal.locator(".vv-copy-card h3").allTextContents(), ["标题", "正文描述", "#话题标签"]);
+  assert.deepEqual(await modal.locator(".vv-copy-card .vv-hashtag").allTextContents(), ["#杯子"]);
+  const copyAll = btn("一键复制完整发布文案", modal);
+  async function copyColors() {
+    return copyAll.evaluate(async el => {
+      await Promise.all(el.getAnimations().map(animation => animation.finished));
+      const { color, backgroundColor } = getComputedStyle(el);
+      return [color, backgroundColor];
+    });
+  }
+  await page.mouse.move(0, 0);
+  assert.deepEqual(await copyColors(), ["rgb(255, 255, 255)", "rgb(24, 24, 27)"]);
+  await copyAll.hover();
+  assert.deepEqual(await copyColors(), ["rgb(255, 255, 255)", "rgb(39, 39, 42)"]);
   await btn("复制标题", modal).click();
   await modal.getByText("已复制标题", { exact: true }).waitFor();
   await btn("一键复制完整发布文案", modal).click();

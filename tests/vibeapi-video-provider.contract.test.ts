@@ -21,7 +21,7 @@ afterEach(() => {
   if (previousDir === undefined) delete process.env.MODEL_ARCHIVE_DIR; else process.env.MODEL_ARCHIVE_DIR = previousDir;
 });
 
-async function fixture(t: TestContext, handler: RequestListener, downloadTimeoutMs?: number) {
+async function fixture(t: TestContext, handler: RequestListener, downloadTimeoutMs?: number, submitTimeoutMs?: number, queryTimeoutMs?: number) {
   process.env.MODEL_ARCHIVE_MODE = "off";
   const server = createServer(handler);
   server.listen(0, "127.0.0.1");
@@ -39,7 +39,7 @@ async function fixture(t: TestContext, handler: RequestListener, downloadTimeout
   return { provider: new VibeApiVideoProvider(fetcher, agent, async host => {
     assert.equal(host, "cdn.test");
     return [{ address: "1.1.1.1", family: 4 }];
-  }, downloadTimeoutMs), fetcher, channel, port, task: { channel, providerTaskId: "task/id" } };
+  }, downloadTimeoutMs, submitTimeoutMs, queryTimeoutMs), fetcher, channel, port, task: { channel, providerTaskId: "task/id" } };
 }
 
 test("submit and poll using the gateway wire protocol, normalize all states and failures", async t => {
@@ -251,10 +251,23 @@ test("separate deadlines for submit, poll and download, with a configurable stre
   await provider.submitTask({ channel, prompt: "test", durationSeconds: 5, resolution: "768P", aspectRatio: "9:16", images: [], videos: [] });
   assert.deepEqual(await provider.queryTask(task), { status: "pending" });
   await provider.downloadVideo(task);
-  assert.deepEqual(timeout.mock.calls.map(call => call.arguments[0]), [30000, 30000, 180000]);
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments[0]), [120000, 30000, 180000]);
   const slow = await fixture(t, (_req, res) => res.write(bytes), 100);
   await assert.rejects(slow.provider.downloadVideo(slow.task), { code: "VIDEO_PROVIDER_TIMEOUT" });
   assert.equal(timeout.mock.calls.at(-1)?.arguments[0], 100);
+});
+
+test("slow submissions can outlast polls but both enforce their own deadline", async t => {
+  let stall = false;
+  const { provider, channel, task } = await fixture(t, (req, res) => {
+    if (!stall) setTimeout(() => res.end(req.method === "POST" ? '{"id":"task"}' : '{"status":"running"}'), 80);
+  }, undefined, 500, 20);
+  const submit = () => provider.submitTask({ channel, prompt: "shot", durationSeconds: 5, resolution: "768P",
+    aspectRatio: "9:16", images: [], videos: [] });
+  assert.equal((await submit()).providerTaskId, "task");
+  await assert.rejects(provider.queryTask(task), { code: "VIDEO_PROVIDER_TIMEOUT" });
+  stall = true;
+  await assert.rejects(submit(), { code: "VIDEO_PROVIDER_TIMEOUT" });
 });
 
 test("reference preflight accepts detected TUN pool answers and rejects local endpoints and unconfigured pools", async t => {

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { buffer } from "node:stream/consumers";
 import test from "node:test";
@@ -158,6 +158,33 @@ test("未配置模型、不支持的选项与公网直链门禁在编剧前返�
   await check({},503,"VISION_MODEL_NOT_CONFIGURED");
   assert.equal(f.scripts.length,0); assert.equal(f.submits.length,0);
   assert.deepEqual(f.deps.storage.keys(),[]);
+});
+
+test("内联大图压缩为 JPEG，无法转换的参考图保留原始字节", async t => {
+  const f = await fixture();
+  t.after(() => f.app.dispose());
+  const large = await sharp(randomBytes(1600 * 320 * 3), { raw: { width: 1600, height: 320, channels: 3 } }).png().toBuffer();
+  const { suiteId } = data<{ suiteId: string }>(await f.post({ productImages: [large.toString("base64")] }), 201);
+  await f.until(suiteId, "completed");
+  const [image] = await f.repo.listProductImages(suiteId);
+  const original = (await f.deps.storage.get(image.objectKey))!;
+  assert.ok(original.bytes.length > 200_000);
+  assert.match(f.submits[0].images[0], /^data:image\/jpeg;base64,/);
+  const jpeg = Buffer.from(f.submits[0].images[0].split(",")[1], "base64");
+  assert.ok(jpeg.length < original.bytes.length);
+  const { format, width, height } = await sharp(jpeg).metadata();
+  assert.deepEqual([format, width, height], ["jpeg", 1280, 256]);
+
+  const [task] = await f.repo.listTasks(suiteId);
+  for (const bytes of [Buffer.from("img"), Buffer.alloc(200_001)]) {
+    await f.deps.storage.put({ ...original, bytes });
+    const count = f.submits.length;
+    const response = await f.app.request("POST", path + "/" + suiteId + "/tasks/" + task.id + "/regenerate",
+      { body: { videoPrompt: "开合" } });
+    assert.equal(response.status, 202);
+    await f.until(suiteId, "completed");
+    assert.equal(f.submits[count].images[0], "data:image/png;base64," + bytes.toString("base64"));
+  }
 });
 
 test("新增系统达人的肖像随批次提交到视频模型", async t => {

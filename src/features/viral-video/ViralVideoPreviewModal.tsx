@@ -94,7 +94,14 @@ export function ViralVideoPreviewModal({
           {selected.videoUrl ? (
             <video key={selected.id} src={selected.videoUrl} controls autoPlay loop={loop} playsInline />
           ) : (
-            <p>等待成片</p>
+            <div className="vv-player-empty">
+              {latest.status === "failed" ? (
+                <>
+                  <strong>视频生成失败</strong>
+                  <small>{latest.errorMessage || "视频服务未返回成片"}</small>
+                </>
+              ) : <span>等待成片</span>}
+            </div>
           )}
           <div className="vv-row">
             <button type="button" disabled={task === batch.tasks[0]} onClick={() => move(-1)}>
@@ -173,24 +180,35 @@ export function ViralVideoPreviewModal({
             </>
           )}
           {tab === "copy" && post && (
-            <>
+            <div className="vv-copy-panel">
               {parts.map(([name, value]) => (
-                <section key={name}>
-                  <h3>{name}</h3>
-                  <p>{value}</p>
-                  <button type="button" onClick={() => void copy(value, name)}>
-                    复制{name}
-                  </button>
+                <section className="vv-copy-card" key={name}>
+                  <div className="vv-copy-card-head">
+                    <h3>{name}</h3>
+                    <button type="button" className="vv-copy-btn" onClick={() => void copy(value, name)}>
+                      复制{name}
+                    </button>
+                  </div>
+                  {name === "#话题标签" ? (
+                    <div className="vv-hashtag-list">
+                      {post.hashtags.map((tag, index) => <span className="vv-hashtag" key={index}>{tag}</span>)}
+                    </div>
+                  ) : (
+                    <p className={name === "标题" ? "vv-copy-title" : "vv-copy-desc"}>{value}</p>
+                  )}
                 </section>
               ))}
-              <button
-                type="button"
-                onClick={() => void copy(parts.map((p) => p[1]).join("\n\n"), "完整发布文案")}
-              >
-                一键复制完整发布文案
-              </button>
-              <p role="status">{feedback}</p>
-            </>
+              <div className="vv-copy-actions">
+                <button
+                  type="button"
+                  className="vv-copy-all"
+                  onClick={() => void copy(parts.map((p) => p[1]).join("\n\n"), "完整发布文案")}
+                >
+                  一键复制完整发布文案
+                </button>
+                <p role="status" className="vv-copy-feedback">{feedback}</p>
+              </div>
+            </div>
           )}
           {tab === "snapshot" && (
             <dl>

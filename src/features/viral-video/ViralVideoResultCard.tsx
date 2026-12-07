@@ -88,7 +88,7 @@ export function ViralVideoResultCard({
       {inFlight(latest) && <VersionProgress key={latest.id} version={latest} />}
       {latest.status === "failed" && (
         <p role="alert">
-          生成失败 · {latest.errorMessage || "视频服务未返回成片"}{" "}
+          <span>生成失败 · {latest.errorMessage || "视频服务未返回成片"}</span>
           <button type="button" disabled={actions.busy} onClick={retry}>
             原样重试
           </button>

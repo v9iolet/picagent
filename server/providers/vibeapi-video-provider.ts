@@ -123,13 +123,16 @@ export class VibeApiVideoProvider implements VideoProvider {
     private readonly downloadDispatcher?: Dispatcher,
     private readonly resolveReferenceHost = (host: string) => lookup(host, { all: true }),
     private readonly downloadTimeoutMs?: number,
+    private readonly submitTimeoutMs = 120_000,
+    private readonly queryTimeoutMs = 30_000,
   ) {}
 
   private async json(channel: VideoChannel, url: string, body?: ReturnType<typeof buildVideoSubmitBody>, signal?: AbortSignal) {
     const headers = new Headers({ Authorization: `Bearer ${channel.apiKey}` });
     if (body) headers.set("Content-Type", "application/json");
+    const timeout = AbortSignal.timeout(body ? this.submitTimeoutMs : this.queryTimeoutMs);
     const response = await this.fetcher(url, { method: body ? "POST" : "GET", headers, body: JSON.stringify(body),
-      redirect: "error", signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000) });
+      redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     const text = await response.text();
     let data;
     try { data = object(parseProviderJson(text, channel.apiKey, "INVALID_VIDEO_RESPONSE")); }

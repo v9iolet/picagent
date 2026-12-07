@@ -97,6 +97,9 @@
   place-items: center;
 }
 .vv-media {
+  width: 100%;
+  max-height: 420px;
+  margin: 0 auto;
   position: relative;
   background: #191c22;
   color: white;
@@ -117,10 +120,31 @@
 }
 .vv-copy {
   display: grid;
-  gap: 5px;
+  margin-top: 10px;
+  border: 1px solid var(--pa-border);
+  border-radius: 8px;
+  gap: 6px;
   justify-items: start;
   background: var(--pa-surface-soft);
-  padding: 8px;
+  padding: 10px 12px;
+}
+.vv-copy small {
+  color: var(--pa-ink-secondary);
+}
+.vv-card > p[role="alert"] {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid #fecaca;
+  border-radius: 8px;
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .vv-card footer,
 .vv-versions {
@@ -133,6 +157,7 @@
 .vv-preview {
   width: min(1000px, 94vw);
   max-height: 90dvh;
+  overflow: auto;
   border: 1px solid var(--pa-border);
   border-radius: 14px;
   padding: 20px;
@@ -146,6 +171,18 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  padding-bottom: 12px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--pa-border);
+}
+.vv-preview header button {
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
 }
 .vv-preview-body {
   display: grid;
@@ -158,7 +195,36 @@
 .vv-player video {
   width: 100%;
   max-height: 65dvh;
+  display: block;
+  border-radius: 10px;
   background: #121317;
+}
+.vv-player-empty {
+  max-width: 100%;
+  height: min(480px, 60dvh);
+  aspect-ratio: 9 / 16;
+  margin: 0 auto;
+  padding: 20px;
+  border-radius: 10px;
+  background: #191c22;
+  color: #e4e4e7;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+}
+.vv-player-empty small {
+  color: #d4d4d8;
+}
+.vv-preview .vv-player .vv-row {
+  justify-content: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+.vv-preview .vv-player label {
+  margin: 0;
 }
 .vv-preview label,
 .vv-preview textarea {
@@ -171,7 +237,17 @@
 .vv-preview dl div {
   display: flex;
   justify-content: space-between;
-  padding: 6px;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--pa-border);
+}
+.vv-preview dt {
+  color: var(--pa-ink-secondary);
+}
+.vv-preview dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 .vv-preview p,
 .vv-preview small {
@@ -248,7 +324,13 @@
   color: var(--pa-ink-secondary);
 }
 .vv-grid > :only-child {
-  width: min(100%, 440px);
+  width: min(100%, 340px);
+}
+@media (min-width: 701px) {
+  .vv-grid > :only-child .vv-media {
+    /* Leave room for the batch controls, failure message and copy actions. */
+    max-height: clamp(160px, calc(100dvh - 41rem), 420px);
+  }
 }
 .vv-versions button,
 .vv-template {
@@ -282,4 +364,78 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.vv-copy-panel {
+  display: grid;
+  gap: 12px;
+}
+.vv-copy-card {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--pa-border);
+  border-radius: 10px;
+  background: var(--pa-surface-soft);
+}
+.vv-copy-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.vv-copy-card-head h3 {
+  font-size: 13px;
+  color: var(--pa-ink-secondary);
+}
+.vv-preview .vv-copy-btn {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.vv-copy-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.vv-copy-desc {
+  max-height: 220px;
+  overflow: auto;
+  line-height: 1.65;
+}
+.vv-hashtag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vv-hashtag {
+  display: inline-flex;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  padding: 3px 10px;
+  border: 1px solid var(--pa-border);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--pa-ink-secondary);
+  font-size: 12.5px;
+}
+.vv-preview .vv-copy-all {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border-color: var(--pa-primary);
+  background: var(--pa-primary);
+  color: #fff;
+  font-weight: 600;
+}
+.vv-preview .vv-copy-all:hover:not(:disabled) {
+  background: var(--pa-primary-hover);
+  border-color: var(--pa-primary-hover);
+  color: #fff;
+}
+.vv-preview .vv-copy-feedback:not(:empty) {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  color: #166534;
+  font-size: 13px;
 }

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import sharp from "sharp";
 import type { ProductCardSnapshot } from "../../shared/product-card.js";
 import { parseViralPlatformRatio } from "../../shared/viral-video.js";
 import { asRecord, now } from "../api-response.js";
@@ -15,6 +16,20 @@ const MAX_DOWNLOAD_ATTEMPTS = 3;
 const transientCodes = new Set(["VIDEO_PROVIDER_TIMEOUT", "fail_to_fetch_task", "ECONNRESET", "ETIMEDOUT",
   "EAI_AGAIN", "ENOTFOUND", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "EPIPE", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT",
   "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+
+async function encodeInlineImage(bytes: Buffer, contentType: string) {
+  if (bytes.length > 200_000) {
+    try {
+      const compressed = await sharp(bytes).rotate()
+        .resize(1280, 1280, { fit: "inside", withoutEnlargement: true })
+        .jpeg({ quality: 88, mozjpeg: true }).toBuffer();
+      if (compressed.length < bytes.length) return `data:image/jpeg;base64,${compressed.toString("base64")}`;
+    } catch {
+      // Conversion is optional. Preserve the original reference if decoding fails.
+    }
+  }
+  return `data:${contentType};base64,${bytes.toString("base64")}`;
+}
 
 function transientVideoError(error: unknown) {
   const { code, status, cause } = asRecord(error);
@@ -139,7 +154,7 @@ export function createViralPipeline(s: StudioServices) {
       const images = await Promise.all(keys.map(async key => {
         if (storage.hasPublicMediaUrl()) return signed(key);
         const { contentType, bytes } = await requiredObject(storage, key);
-        return `data:${contentType};base64,${bytes.toString("base64")}`;
+        return encodeInlineImage(bytes, contentType);
       }));
       const hook = batch.hookSnapshot;
       const video = hook?.videoObjectKey ? await signed(String(hook.videoObjectKey)) : hook?.externalVideoUrl;

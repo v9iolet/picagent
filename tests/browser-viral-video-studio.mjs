@@ -234,9 +234,19 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await page.getByLabel("产品演示", { exact: true }).check();
   await page.getByLabel("参考开头钩子").getByRole("button", { name: "移除" }).click();
   await btn("林青").click();
+  await page.getByLabel("平台与比例").selectOption("douyin-9:16");
   await btn("生成 1 条爆款视频（10s）").click();
   await page.waitForURL(/\/create\/viral-video\/[0-9a-f-]+$/);
   await page.getByText("已完成 1 / 1 条").waitFor();
+  const singleCard = page.locator(".vv-grid > .vv-card:only-child");
+  const media = singleCard.locator(".vv-media");
+  assert.equal(await media.evaluate(el => el.style.aspectRatio), "9 / 16");
+  assert.ok((await media.boundingBox()).height <= 422);
+  assert.ok((await singleCard.boundingBox()).width <= 340);
+  const cardFooter = await singleCard.locator("footer").boundingBox();
+  const copySummary = await singleCard.locator(".vv-copy").boundingBox();
+  assert.ok(copySummary.y >= 0 && cardFooter.y + cardFooter.height <= page.viewportSize().height,
+    JSON.stringify({ copySummary, cardFooter }));
   const suiteId = new URL(page.url()).pathname.split("/").at(-1);
   await page.goto(origin + videoPath + "?suite=" + suiteId);
   await page.getByText("已完成 1 / 1 条").waitFor();
