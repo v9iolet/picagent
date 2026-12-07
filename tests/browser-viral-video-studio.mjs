@@ -59,8 +59,12 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   page.setDefaultTimeout(9000);
   const errors = [];
   page.on("pageerror", err => errors.push(err.message));
+  const portraitPosterUrl = "https://assets.mixkit.co/videos/41865/41865-thumb-720-0.jpg";
+  const portraitPoster = await sharp({ create: { width: 180, height: 320, channels: 3, background: "brown" } })
+    .jpeg().toBuffer();
   await page.route("**/*", async route => {
     const req = route.request(), url = new URL(req.url());
+    if (url.href === portraitPosterUrl) return route.fulfill({ contentType: "image/jpeg", body: portraitPoster });
     if (url.origin !== origin) return route.abort();
     if (!url.pathname.startsWith("/api/")) return route.continue();
     const service = url.pathname.endsWith("/ai-write") ? writer : app;
@@ -147,6 +151,23 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   const grid = page.locator(".hook-grid");
   const sources = await grid.locator("video").evaluateAll(videos => videos.map(video => video.src));
   assert.equal(sources.filter(src => /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-720\.mp4$/.test(src)).length, 9);
+  const portraitVideo = grid.locator(`video[poster="${portraitPosterUrl}"]`);
+  const posterSize = await portraitVideo.evaluate(async video => {
+    const image = new Image();
+    image.src = video.poster;
+    await image.decode();
+    return [image.naturalWidth, image.naturalHeight];
+  });
+  assert.deepEqual(posterSize, [180, 320]);
+  const cardSizes = await grid.locator(".hook-card").evaluateAll(cards => cards.map(card => {
+    const cover = card.querySelector(".hook-cover").getBoundingClientRect();
+    return { coverHeight: cover.height, ratio: cover.width / cover.height, cardHeight: card.getBoundingClientRect().height };
+  }));
+  for (const size of cardSizes) {
+    assert.ok(size.ratio > 1.5 && size.ratio < 1.7, JSON.stringify(size));
+    assert.ok(Math.abs(size.coverHeight - cardSizes[0].coverHeight) <= 1, JSON.stringify(size));
+    assert.ok(size.cardHeight < 380, JSON.stringify(size));
+  }
   const gaps = await grid.evaluate(grid => {
     const cards = Array.from(grid.children, card => card.getBoundingClientRect());
     const library = grid.closest(".hook-library");
