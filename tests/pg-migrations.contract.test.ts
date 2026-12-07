@@ -3706,13 +3706,21 @@ test("059 upgrades legacy media and summaries, preserving uploaded and non-built
     const { creatorSeeds } = await import("../server/viral-video/creator-seeds.js");
     const repo = new PostgresViralVideoRepository(pool);
     const [upload, customHook, ...hooks] = builtinHooks;
-    const [personal, customCreator, ...creators] = creatorSeeds;
+    const [personal, customCreator, preset, svgPreset] = creatorSeeds;
+    const legacyProfiles = [
+      [personal, "齐肩直发，穿青绿色上衣，正面微笑。Front-facing, smiling, with straight shoulder-length hair and a teal top."],
+      [customCreator, "短卷发，穿靛蓝色上衣，正面微笑。Front-facing, smiling, with short curls and an indigo top."],
+      [preset, "侧分短发，穿莓红色上衣，正面微笑。Front-facing, smiling, with short side-parted hair and a berry-red top."],
+      [svgPreset, "齐肩直发，穿姜黄色上衣，正面微笑。Front-facing, smiling, with straight shoulder-length hair and a ochre top."],
+    ] as const;
     await pool.query(`UPDATE suite_workbench.viral_video_hooks
       SET video_source_kind='upload', external_video_url=NULL, external_cover_url=NULL, duration_seconds=3,
           is_builtin=(id <> $1), video_object_key=CASE WHEN id=$2 THEN 'local.mp4' END`, [customHook.id, upload.id]);
-    await pool.query(`UPDATE suite_workbench.viral_video_creators
-      SET profile_summary='旧简介', is_builtin=(id <> $1),
-          source_kind=CASE WHEN id=$2 THEN 'personal_upload' ELSE source_kind END`, [customCreator.id, personal.id]);
+    for (const [seed, summary] of legacyProfiles) {
+      await pool.query(`UPDATE suite_workbench.viral_video_creators SET profile_summary=$2,
+        is_builtin=(id <> $3), source_kind=CASE WHEN id=$4 THEN 'personal_upload' ELSE source_kind END
+        WHERE id=$1`, [seed.id, summary, customCreator.id, personal.id]);
+    }
     const migration = await readFile("db/migrations/059_viral_video_real_seeds.sql", "utf8");
     await pool.query(migration);
     for (const seed of hooks) {
@@ -3726,10 +3734,24 @@ test("059 upgrades legacy media and summaries, preserving uploaded and non-built
       assert.equal(row?.externalVideoUrl, null);
       assert.equal(row?.videoSourceKind, "upload");
     }
-    for (const seed of creators) assert.equal((await repo.getCreator(seed.id))?.profileSummary, seed.profileSummary);
-    for (const seed of [personal, customCreator]) assert.equal((await repo.getCreator(seed.id))?.profileSummary, "旧简介");
+    for (const [seed, oldSummary] of legacyProfiles) {
+      const expected = seed === personal || seed === customCreator ? oldSummary : seed.profileSummary;
+      assert.equal((await repo.getCreator(seed.id))?.profileSummary, expected);
+    }
+
+    const editedHook = await repo.updateHook(hooks[0].id, {
+      videoSourceKind: "external_url",
+      externalVideoUrl: "https://media.example.com/custom.mp4",
+      externalCoverUrl: "https://media.example.com/custom.jpg",
+      durationSeconds: 6.5,
+    });
+    assert.ok(editedHook?.isBuiltin);
+    await pool.query("UPDATE suite_workbench.viral_video_creators SET profile_summary=$2 WHERE id=$1",
+      [preset.id, "管理员自定义简介"]);
     const upgraded = await migrationData(pool, schemas);
     await pool.query(migration);
+    assert.deepEqual(await repo.getHook(hooks[0].id), editedHook);
+    assert.equal((await repo.getCreator(preset.id))?.profileSummary, "管理员自定义简介");
     assert.deepEqual(await migrationData(pool, schemas), upgraded);
   });
 });

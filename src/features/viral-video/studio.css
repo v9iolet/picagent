@@ -196,6 +196,9 @@
   border-radius: 10px;
   background: var(--pa-surface-soft);
 }
+.vv-preview .vv-view-tabs {
+  margin-bottom: 12px;
+}
 .vv-layout .vv-view-tabs button {
   font-size: 13.5px;
   font-weight: 600;
