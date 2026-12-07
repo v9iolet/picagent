@@ -59,12 +59,18 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   page.setDefaultTimeout(9000);
   const errors = [];
   page.on("pageerror", err => errors.push(err.message));
-  const portraitPosterUrl = "https://assets.mixkit.co/videos/41865/41865-thumb-720-0.jpg";
-  const portraitPoster = await sharp({ create: { width: 180, height: 320, channels: 3, background: "brown" } })
-    .jpeg().toBuffer();
+  const posters = [
+    { id: 5096, width: 180, height: 320 },
+    { id: 40275, width: 320, height: 180 },
+  ];
+  const offlinePosters = new Map();
+  for (const { id, width, height } of posters) {
+    const url = `https://assets.mixkit.co/videos/${id}/${id}-thumb-720-0.jpg`;
+    offlinePosters.set(url, await sharp({ create: { width, height, channels: 3, background: "brown" } }).jpeg().toBuffer());
+  }
   await page.route("**/*", async route => {
     const req = route.request(), url = new URL(req.url());
-    if (url.href === portraitPosterUrl) return route.fulfill({ contentType: "image/jpeg", body: portraitPoster });
+    if (offlinePosters.has(url.href)) return route.fulfill({ contentType: "image/jpeg", body: offlinePosters.get(url.href) });
     if (url.origin !== origin) return route.abort();
     if (!url.pathname.startsWith("/api/")) return route.continue();
     const service = url.pathname.endsWith("/ai-write") ? writer : app;
@@ -111,6 +117,14 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await thumbs.last().dragTo(thumbs.first());
   assert.equal(await thumbs.first().locator("img").getAttribute("alt"), "背面.png");
   await btn("移除 正面.png").click();
+  await btn("林青").waitFor();
+  assert.ok(await page.locator(".creator-card:visible").count() >= 4);
+  for (const tab of ["达人库", "系统推荐"]) {
+    assert.deepEqual(await btn(tab).evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.backgroundColor, style.color];
+    }), ["rgb(24, 24, 27)", "rgb(255, 255, 255)"]);
+  }
   await btn("林青").click();
   await page.getByLabel("目标市场", { exact: true }).selectOption("japan");
   assert.equal(await page.getByLabel("视频语言").inputValue(), "ja");
@@ -150,23 +164,24 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await page.locator(".hook-card").last().waitFor();
   const grid = page.locator(".hook-grid");
   const sources = await grid.locator("video").evaluateAll(videos => videos.map(video => video.src));
-  assert.equal(sources.filter(src => /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-720\.mp4$/.test(src)).length, 9);
-  const portraitVideo = grid.locator(`video[poster="${portraitPosterUrl}"]`);
-  const posterSize = await portraitVideo.evaluate(async video => {
-    const image = new Image();
-    image.src = video.poster;
-    await image.decode();
-    return [image.naturalWidth, image.naturalHeight];
-  });
-  assert.deepEqual(posterSize, [180, 320]);
+  assert.equal(sources.filter(src => /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-720\.mp4$/.test(src)).length, 18);
+  for (const { id, width, height } of posters) {
+    const size = await grid.locator(`video[poster$="/${id}-thumb-720-0.jpg"]`).evaluate(async video => {
+      const image = new Image();
+      image.src = video.poster;
+      await image.decode();
+      return [image.naturalWidth, image.naturalHeight];
+    });
+    assert.deepEqual(size, [width, height]);
+  }
   const cardSizes = await grid.locator(".hook-card").evaluateAll(cards => cards.map(card => {
     const cover = card.querySelector(".hook-cover").getBoundingClientRect();
     return { coverHeight: cover.height, ratio: cover.width / cover.height, cardHeight: card.getBoundingClientRect().height };
   }));
   for (const size of cardSizes) {
-    assert.ok(size.ratio > 1.5 && size.ratio < 1.7, JSON.stringify(size));
+    assert.ok(size.ratio > 0.50 && size.ratio < 0.62, JSON.stringify(size));
     assert.ok(Math.abs(size.coverHeight - cardSizes[0].coverHeight) <= 1, JSON.stringify(size));
-    assert.ok(size.cardHeight < 380, JSON.stringify(size));
+    assert.ok(size.cardHeight < 520, JSON.stringify(size));
   }
   const gaps = await grid.evaluate(grid => {
     const cards = Array.from(grid.children, card => card.getBoundingClientRect());
@@ -220,6 +235,8 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await btn("增加生成条数").click();
   await btn("生成 2 条爆款视频（10s）").waitFor();
   await page.setViewportSize({ width: 375, height: 844 });
+  await btn("开头钩子库").click();
+  await page.locator(".hook-cover").first().waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(errors, []);
 });

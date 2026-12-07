@@ -35,7 +35,7 @@ function HookCard({
     return () => player.pause();
   }, [active, autoplay, hover, hook.videoPreviewUrl]);
   return (
-    <article className="hook-card" onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+    <article className="hook-card" data-selected={selected ? "true" : undefined} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
       <button type="button" className="hook-cover" aria-label={`预览${hook.name}`} onClick={onPreview}>
         {hook.videoPreviewUrl ? (
           <video
@@ -59,7 +59,7 @@ function HookCard({
         {!hook.canPassVideoReference && (
           <small>{hook.videoPreviewUrl ? "未配置公网存储" : "仅参考镜头手法"}</small>
         )}
-        <button type="button" onClick={onSelect}>
+        <button type="button" aria-pressed={selected} onClick={onSelect}>
           使用此开头
         </button>
       </div>

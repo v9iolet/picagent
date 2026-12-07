@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { buffer } from "node:stream/consumers";
 import test from "node:test";
 import { createServer } from "vite";
 import { chromium } from "playwright";
@@ -42,7 +44,7 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   const mediaUrl = "https://cdn.example.com/hook.mp4";
-  let clip;
+  const clip = await readFile(new URL("./fixtures/viral-video-vertical.mp4", import.meta.url));
   let uploads = 0;
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
@@ -54,51 +56,29 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
         body: '<div id="root"></div><script type="module" src="/tests/fixtures/hook-library.tsx"></script>',
       });
     if (!url.pathname.startsWith("/api/")) return route.continue();
-    if (url.pathname.endsWith("/hooks/upload")) {
-      uploads++;
-      return route.fulfill({ status: 400, json: { error: { message: "意外的上传请求" } } });
-    }
     const req = route.request();
-    const result = await app.request(req.method(), url.pathname + url.search, { body: req.postDataJSON() });
+    const isUpload = url.pathname.endsWith("/hooks/upload");
+    if (isUpload) uploads++;
+    const result = await app.request(req.method(), url.pathname + url.search, {
+      body: isUpload ? req.postDataBuffer() : req.postDataJSON(), headers: req.headers(),
+    });
+    if (result.stream) return route.fulfill({ status: result.status, headers: result.headers, body: await buffer(result.stream) });
     return route.fulfill({ status: result.status, json: result.body });
   });
   await page.goto(origin);
-  // Generate a tiny local clip in Chromium so the real media element can play and seek.
-  clip = Buffer.from(
-    await page.evaluate(async () => {
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 32;
-      const ctx = canvas.getContext("2d");
-      const stream = canvas.captureStream(10);
-      const recorder = new MediaRecorder(stream, { mimeType: "video/mp4;codecs=vp9" });
-      const parts = [];
-      recorder.ondataavailable = (event) => parts.push(event.data);
-      const stopped = new Promise((resolve) => (recorder.onstop = resolve));
-      recorder.start();
-      for (const color of ["red", "blue", "green", "black"]) {
-        ctx.fillStyle = color;
-        ctx.fillRect(0, 0, 32, 32);
-        await new Promise((resolve) => setTimeout(resolve, 120));
-      }
-      recorder.stop();
-      await stopped;
-      stream.getTracks().forEach((track) => track.stop());
-      return Array.from(new Uint8Array(await new Blob(parts).arrayBuffer()));
-    }),
-  );
   const btn = (name) => page.getByRole("button", { name, exact: true });
   const panel = page.getByRole("region", { name: "开头钩子库" });
   const field = page.getByRole("region", { name: "参考开头钩子" });
   await btn("选择开头钩子").click();
   await btn("视觉冲击").click();
-  await panel.getByText("落物定格亮相", { exact: true }).waitFor();
-  assert.equal(await panel.locator("article").count(), 2);
-  await btn("预览手掌遮镜揭晓").click();
+  await panel.getByText("鲜榨果汁倾泻亮相", { exact: true }).waitFor();
+  assert.equal(await panel.locator("article").count(), 3);
+  await btn("预览冰杯倾倒气泡冲击").click();
   const dialog = page.getByRole("dialog");
   await btn("下一条").click();
-  await dialog.getByRole("heading", { name: "落物定格亮相" }).waitFor();
+  await dialog.getByRole("heading", { name: "鲜榨果汁倾泻亮相" }).waitFor();
   await dialog.getByText("使用此开头").click();
-  await field.getByText("落物定格亮相", { exact: true }).waitFor();
+  await field.getByText("鲜榨果汁倾泻亮相", { exact: true }).waitFor();
   await btn("＋ 管理/新增钩子").click();
   const chooser = dialog.getByLabel("选择钩子");
   await chooser.selectOption({ label: "跨页钩子20" });
@@ -119,9 +99,14 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
     await dialog.getByRole("alert").filter({ hasText: message }).waitFor();
     assert.equal(uploads, 0);
   }
-  await btn("关闭").click();
+  await dialog.getByLabel("名称", { exact: true }).fill("本地竖屏钩子");
+  await dialog.getByLabel("排序").fill("0");
+  await btn("保存钩子").click();
+  await panel.getByText("本地竖屏钩子", { exact: true }).waitFor();
+  assert.equal(uploads, 1);
   await btn("全部").click();
   await btn("＋ 管理/新增钩子").click();
+  await chooser.selectOption({ label: "本地竖屏钩子" });
   await dialog.getByLabel("名称", { exact: true }).fill("浏览器测试钩子");
   await dialog.getByLabel("镜头手法").fill("跟拍商品亮相。");
   await dialog.getByLabel("视频来源").selectOption("external_url");

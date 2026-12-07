@@ -25,28 +25,36 @@ test("Chromium 出镜达人选择、跨市场置顶、生成、上传和管理�
     await route.fulfill({ status: response.status, headers: response.headers, ...(response.raw ? { body: response.raw } : { json: response.body }) });
   });
   await page.goto(vite.resolvedUrls.local[0] + "creator-harness");
-  const sizes = await page.evaluate(() => Promise.all(Array.from({ length: 8 }, async (_, i) => {
+  const sizes = await page.evaluate(() => Promise.all(Array.from({ length: 22 }, async (_, i) => {
     const img = new Image();
     img.src = "/viral-video/creators/portrait-" + (i + 1) + ".webp";
     await img.decode();
     return [img.naturalWidth, img.naturalHeight];
   })));
-  for (const size of sizes) assert.deepEqual(size, [480, 640]);
+  for (const size of sizes) assert.deepEqual(size, [600, 800]);
   const button = name => page.getByRole("button", { name, exact: true });
   const clear = button("清除选中");
-  const jordan = button("Jordan");
-  await jordan.click();
+  for (const name of ["林青", "苏晴", "陈默", "许安然"]) await button(name).waitFor();
+  assert.ok(await page.locator(".creator-card").count() >= 4);
+  for (const tab of ["达人库", "系统推荐"]) {
+    assert.deepEqual(await button(tab).evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.backgroundColor, style.color];
+    }), ["rgb(24, 24, 27)", "rgb(255, 255, 255)"]);
+  }
+  const selected = button("陈默");
+  await selected.click();
   await clear.waitFor();
-  assert.equal(await jordan.getAttribute("aria-pressed"), "true");
-  await jordan.click();
+  assert.equal(await selected.getAttribute("aria-pressed"), "true");
+  await selected.click();
   await clear.waitFor({ state: "hidden" });
-  await jordan.click();
+  await selected.click();
   await page.getByLabel("目标市场").selectOption("japan");
   await button("葵").waitFor();
-  assert.equal(await page.locator(".creator-grid button").first().getAttribute("aria-label"), "Jordan");
-  assert.equal(await jordan.getAttribute("aria-pressed"), "true");
-  await jordan.click();
-  await jordan.waitFor({ state: "hidden" });
+  assert.equal(await page.locator(".creator-grid button").first().getAttribute("aria-label"), "陈默");
+  assert.equal(await selected.getAttribute("aria-pressed"), "true");
+  await selected.click();
+  await selected.waitFor({ state: "hidden" });
   await button("AI 生成达人").click();
   const generate = page.getByRole("button", { name: "AI 生成达人", exact: true }).last();
   await page.getByLabel("外貌细节").fill("😀".repeat(301));
@@ -62,7 +70,7 @@ test("Chromium 出镜达人选择、跨市场置顶、生成、上传和管理�
   await generated.waitFor();
   assert.equal(await generated.getAttribute("aria-pressed"), "true");
   await generated.hover();
-  assert.equal(await page.locator(".creator-preview").evaluate(img => img.getBoundingClientRect().width), 480);
+  assert.equal(await page.locator(".creator-preview").evaluate(img => img.getBoundingClientRect().width), 280);
   await button("删除圆眼镜达人").click();
   await clear.waitFor({ state: "hidden" });
   const file = { name: "   .png", mimeType: "image/png", buffer: portrait };

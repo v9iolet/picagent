@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { VIRAL_MARKETS } from "../shared/viral-video.js";
 import sharp from "sharp";
 import type { CreatorPage, CreatorView } from "../shared/viral-video-creators.js";
 import { ModelSettings, type ModelSettingsState } from "../server/model-settings.js";
@@ -18,16 +19,21 @@ test("系统达人按市场筛选和 UUID 分页，各预设的静态肖像可�
   const { app } = await creatorFixture();
   const list = async (query: string) => data<CreatorPage>(await app.request("GET", base + "?scope=system&" + query));
   const all = await list("market=");
-  assert.equal(all.items.length, 8);
-  for (const row of all.items) {
+  assert.equal(all.items.length, 22);
+  for (const market of Object.keys(VIRAL_MARKETS)) {
+    const matched = all.items.filter(row => row.regionKeys.some(key => key === market));
+    assert.ok(matched.length >= 3 && matched.length <= 4, market);
+  }
+  for (const [i, row] of all.items.entries()) {
+    assert.equal(row.imageUrl, `/viral-video/creators/portrait-${i + 1}.webp`);
     const meta = await sharp(await readFile("public" + row.imageUrl)).metadata();
     assert.equal(meta.format, "webp", row.imageUrl);
     assert.equal(meta.pages ?? 1, 1, row.imageUrl);
-    assert.deepEqual([meta.width, meta.height], [480, 640], row.imageUrl);
+    assert.deepEqual([meta.width, meta.height], [600, 800], row.imageUrl);
   }
-  const japan = await list("market=japan&limit=1");
-  const next = await list("market=japan&limit=1&cursor=" + japan.nextCursor);
-  assert.deepEqual([...japan.items, ...next.items].map(row => row.regionKeys), [["japan"], ["global_other"]]);
+  const japan = await list("market=japan&limit=4");
+  const next = await list("market=japan&limit=4&cursor=" + japan.nextCursor);
+  assert.deepEqual([...japan.items, ...next.items].map(row => row.name), ["Jordan", "Camille", "葵", "Alex", "Maya", "莲", "美咲"]);
   assert.equal(next.nextCursor, null);
   for (const query of ["limit=51", "market=__proto__", "cursor=junk"]) assert.equal((await app.request("GET", base + "?" + query)).status, 400);
 });

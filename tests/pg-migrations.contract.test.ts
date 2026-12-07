@@ -3662,7 +3662,7 @@ test("达人种子与内存一致，重放保留预设维护结果", { skip }, a
     const edited = await repo.getCreator(initial[1].id);
     assert.equal(edited?.name, "已编辑");
     assert.equal(edited?.externalImageUrl, "/viral-video/creators/portrait-2.webp");
-    assert.deepEqual((await repo.listCreators({ ...query, market: "japan" })).map(row => row.name), ["葵", "Alex"]);
+    assert.deepEqual((await repo.listCreators({ ...query, market: "japan" })).map(row => row.name), ["已编辑", "Camille", "葵", "Alex", "Maya", "莲", "美咲"]);
   });
 });
 
@@ -3700,13 +3700,20 @@ test("爆款视频批次提交、版本写入和重出在 PG 中保持原子性"
   });
 });
 
+async function loadTicket10Seeds(pool: Pool) {
+  await pool.query("DELETE FROM suite_workbench.viral_video_hooks");
+  await pool.query("DELETE FROM suite_workbench.viral_video_creators");
+  await pool.query(await readFile("tests/fixtures/viral-video-ticket-10-seeds.sql", "utf8"));
+}
+
 test("059 upgrades legacy media and summaries, preserving uploaded and non-builtin records on replay", { skip }, async () => {
   await withMigratedSchemas(async ({ pool, schemas }) => {
-    const { builtinHooks } = await import("../server/viral-video/hook-seeds.js");
-    const { creatorSeeds } = await import("../server/viral-video/creator-seeds.js");
+    await loadTicket10Seeds(pool);
     const repo = new PostgresViralVideoRepository(pool);
-    const [upload, customHook, ...hooks] = builtinHooks;
-    const [personal, customCreator, preset, svgPreset] = creatorSeeds;
+    const [upload, customHook, ...hooks] = await repo.listHooks("all", null, 50);
+    const [personal, customCreator, preset, svgPreset] = await repo.listCreators({
+      scope: "system", market: null, afterId: null, afterTime: null, limit: 50,
+    });
     const legacyProfiles = [
       [personal, "齐肩直发，穿青绿色上衣，正面微笑。Front-facing, smiling, with straight shoulder-length hair and a teal top."],
       [customCreator, "短卷发，穿靛蓝色上衣，正面微笑。Front-facing, smiling, with short curls and an indigo top."],
@@ -3752,6 +3759,45 @@ test("059 upgrades legacy media and summaries, preserving uploaded and non-built
     await pool.query(migration);
     assert.deepEqual(await repo.getHook(hooks[0].id), editedHook);
     assert.equal((await repo.getCreator(preset.id))?.profileSummary, "管理员自定义简介");
+    assert.deepEqual(await migrationData(pool, schemas), upgraded);
+  });
+});
+
+test("060 upgrades Ticket 10 defaults and preserves admin edits across replays", { skip }, async () => {
+  const { builtinHooks } = await import("../server/viral-video/hook-seeds.js");
+  const { creatorSeeds } = await import("../server/viral-video/creator-seeds.js");
+  await withMigratedSchemas(async ({ pool, schemas }) => {
+    const repo = new PostgresViralVideoRepository(pool);
+    const query = { scope: "system" as const, market: null, afterId: null, afterTime: null, limit: 50 };
+    const upgrade = await readFile("db/migrations/060_viral_video_vertical_hooks_and_creators.sql", "utf8");
+    const mediaUpgrade = await readFile("db/migrations/059_viral_video_real_seeds.sql", "utf8");
+    await loadTicket10Seeds(pool);
+    await pool.query(mediaUpgrade);
+    await pool.query(upgrade);
+    const hooks = await repo.listHooks("all", null, 50);
+    assert.equal(hooks.length, 18);
+    assert.deepEqual(hooks.map(({ createdAt, ...row }) => row), builtinHooks.map(({ createdAt, ...row }) => row));
+    const creators = await repo.listCreators(query);
+    assert.equal(creators.length, 22);
+    assert.deepEqual(creators.map(row => ({ ...row, createdAt: new Date(row.createdAt).toISOString() })), creatorSeeds);
+
+    await loadTicket10Seeds(pool);
+    const [title, url, uploaded] = hooks;
+    const edited = [
+      await repo.updateHook(title.id, { name: "自定义标题" }),
+      await repo.updateHook(url.id, { externalVideoUrl: "https://media.example.com/custom.mp4" }),
+      await repo.updateHook(uploaded.id, { videoSourceKind: "upload", externalVideoUrl: null, videoObjectKey: "custom.mp4" }),
+    ];
+    const [summary, regions] = creators;
+    await pool.query("UPDATE suite_workbench.viral_video_creators SET profile_summary='自定义简介' WHERE id=$1", [summary.id]);
+    await pool.query("UPDATE suite_workbench.viral_video_creators SET region_keys=$2 WHERE id=$1", [regions.id, '["korea"]']);
+    const customized = await Promise.all([repo.getCreator(summary.id), repo.getCreator(regions.id)]);
+    await pool.query(mediaUpgrade);
+    await pool.query(upgrade);
+    assert.deepEqual(await Promise.all([title, url, uploaded].map(row => repo.getHook(row.id))), edited);
+    assert.deepEqual(await Promise.all([repo.getCreator(summary.id), repo.getCreator(regions.id)]), customized);
+    const upgraded = await migrationData(pool, schemas);
+    await pool.query(upgrade);
     assert.deepEqual(await migrationData(pool, schemas), upgraded);
   });
 });

@@ -1,0 +1,25 @@
+INSERT INTO suite_workbench.viral_video_hooks
+  (id, name, category_code, intro, video_source_kind, external_video_url, external_cover_url, duration_seconds, is_builtin, sort_order)
+VALUES
+  ('05700000-0000-4000-8000-000000000001', '手掌遮镜揭晓', 'sensory_impact', '手掌快速盖住镜头，移开时切到商品已经展开的近景，让第一帧和揭晓帧形成反差。', 'external_url', 'https://assets.mixkit.co/videos/50417/50417-720.mp4', 'https://assets.mixkit.co/videos/50417/50417-thumb-720-0.jpg', 9.1, true, 10),
+  ('05700000-0000-4000-8000-000000000002', '痛点翻车瞬间对比', 'painpoint_strike', '固定机位记录一次典型使用失败，动作停在最尴尬的一帧，再从同角度接入商品演示。', 'external_url', 'https://assets.mixkit.co/videos/5601/5601-720.mp4', 'https://assets.mixkit.co/videos/5601/5601-thumb-720-0.jpg', 12, true, 20),
+  ('05700000-0000-4000-8000-000000000003', '排雷淘汰反转种草', 'suspense_reveal', '俯拍桌上三个候选物，手指连续划走两件，最后停顿半拍再揭开留下的商品。', 'external_url', 'https://assets.mixkit.co/videos/23327/23327-720.mp4', 'https://assets.mixkit.co/videos/23327/23327-thumb-720-0.jpg', 9.9, true, 30),
+  ('05700000-0000-4000-8000-000000000004', '急停怼脸提问', 'talking_hook', '人物从画外快步靠近，停在近景直视镜头问出一个具体使用难题，随即举起商品。', 'external_url', 'https://assets.mixkit.co/videos/4870/4870-720.mp4', 'https://assets.mixkit.co/videos/4870/4870-thumb-720-0.jpg', 9.4, true, 40),
+  ('05700000-0000-4000-8000-000000000005', '指尖响拍换场', 'scene_transition', '让手指在画面中央打响，跟着节拍从杂乱台面切到收拾好的同一机位。', 'external_url', 'https://assets.mixkit.co/videos/39910/39910-720.mp4', 'https://assets.mixkit.co/videos/39910/39910-thumb-720-0.jpg', 7, true, 50),
+  ('05700000-0000-4000-8000-000000000006', '微距光影开箱', 'product_closeup', '用侧光扫过包装纹理，镜头随盒盖上移，让商品的第一个细节填满画面。', 'external_url', 'https://assets.mixkit.co/videos/42122/42122-720.mp4', 'https://assets.mixkit.co/videos/42122/42122-thumb-720-0.jpg', 13.4, true, 60),
+  ('05700000-0000-4000-8000-000000000007', '落物定格亮相', 'sensory_impact', '让商品从画面上沿落入掌心，在接住的一刻快速推近并定格品牌细节。', 'external_url', 'https://assets.mixkit.co/videos/41865/41865-720.mp4', 'https://assets.mixkit.co/videos/41865/41865-thumb-720-0.jpg', 13.2, true, 70),
+  ('05700000-0000-4000-8000-000000000008', '双手忙乱实录', 'painpoint_strike', '第一视角拍下双手同时处理多件物品的狼狈过程，切到商品介入后的单手操作。', 'external_url', 'https://assets.mixkit.co/videos/45922/45922-720.mp4', 'https://assets.mixkit.co/videos/45922/45922-thumb-720-0.jpg', 10.8, true, 80),
+  ('05700000-0000-4000-8000-000000000009', '同动作跨场接力', 'scene_transition', '在家中拿起商品，把切点卡在手臂摆动中段，再接户外相同方向的动作。', 'external_url', 'https://assets.mixkit.co/videos/40766/40766-720.mp4', 'https://assets.mixkit.co/videos/40766/40766-thumb-720-0.jpg', 11.9, true, 90)
+ON CONFLICT (id) DO NOTHING;
+INSERT INTO suite_workbench.viral_video_creators
+  (id, source_kind, name, region_keys, profile_summary, external_image_url, is_builtin, created_at)
+VALUES
+  ('58000000-0000-4000-8000-000000000001', 'system_preset', '林青', '["china"]', '东亚年轻女性，齐肩深棕色直发，穿红白蓝条纹针织短袖，自然柔和光。East Asian young woman with shoulder-length dark brown straight hair in a striped knit top, soft natural daylight.', '/viral-video/creators/portrait-1.webp', true, '2026-01-01T00:00:00.000Z'),
+  ('58000000-0000-4000-8000-000000000002', 'system_preset', 'Jordan', '["north_america"]', '北美年轻男性，短卷发，穿靛蓝色休闲卫衣，正面微笑。North American young man with short curly hair in an indigo crew-neck sweatshirt, smiling naturally.', '/viral-video/creators/portrait-2.webp', true, '2026-01-01T00:00:00.000Z'),
+  ('58000000-0000-4000-8000-000000000003', 'system_preset', 'Camille', '["europe"]', '欧洲年轻女性，侧分短发，穿莓红色针织上衣，正面微笑。European young woman with short side-parted brunette hair in a berry-red knit top, smiling warmly.', '/viral-video/creators/portrait-3.webp', true, '2026-01-01T00:00:00.000Z'),
+  ('58000000-0000-4000-8000-000000000004', 'system_preset', 'Ayu', '["southeast_asia", "indonesia"]', '年轻女性，深棕色齐肩微卷发，穿白色衬衫，正面开朗微笑。Young woman with shoulder-length dark brown hair in a crisp white shirt, front-facing warm smile.', '/viral-video/creators/portrait-4.webp', true, '2026-01-01T00:00:00.000Z'),
+  ('58000000-0000-4000-8000-000000000005', 'system_preset', '葵', '["japan"]', '东亚年轻女性，深色低扎发，穿浅卡其色极简上衣，明亮室内自然光。East Asian young woman with neatly tied dark hair in a minimalist light-taupe top, soft daylight.', '/viral-video/creators/portrait-5.webp', true, '2026-01-01T00:00:00.000Z'),
+  ('58000000-0000-4000-8000-000000000006', 'system_preset', '智允', '["korea"]', '东亚年轻女性，浅金棕色齐肩直发，穿暖灰褐色圆领上衣，正面温和微笑。East Asian young woman with light blonde-brown shoulder-length straight hair in a warm taupe crew-neck top, gentle smile.', '/viral-video/creators/portrait-6.webp', true, '2026-01-01T00:00:00.000Z'),
+  ('58000000-0000-4000-8000-000000000007', 'system_preset', 'Luz', '["brazil", "mexico"]', '拉美年轻女性，深棕束发，穿浅杏色上衣，温暖柔和室内光线。Latin American young woman with dark brown hair tied up in a soft apricot blouse, warm indoor light.', '/viral-video/creators/portrait-7.webp', true, '2026-01-01T00:00:00.000Z'),
+  ('58000000-0000-4000-8000-000000000008', 'system_preset', 'Alex', '["global_other"]', '国际化年轻达人，深色短卷发，穿墨绿色纯棉圆领上衣，正面自信微笑。International young adult with short curly dark hair in a forest-green cotton crew-neck top, confident smile.', '/viral-video/creators/portrait-8.webp', true, '2026-01-01T00:00:00.000Z')
+ON CONFLICT (id) DO NOTHING;
