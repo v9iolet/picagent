@@ -4,6 +4,7 @@ import { AuthProvider, sanitizeNextPath, useAuth } from "../context/AuthContext"
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import "./App.css";
 
+const ViralVideoStudioPage = lazy(() => import("../pages/ViralVideoStudioPage"));
 const AplusStudioPage = lazy(() => import("../pages/AplusStudioPage").then(module => ({ default: module.AplusStudioPage })));
 const HomePage = lazy(() => import("../pages/HomePage").then(module => ({ default: module.HomePage })));
 const ModelSettingsPage = lazy(() => import("../pages/ModelSettingsPage").then(module => ({ default: module.ModelSettingsPage })));
@@ -130,6 +131,13 @@ function RoutePage({ path, search, navigate }: {
         navigate={navigate}
       />
     );
+  }
+  const viralRoute = canonical.match(/^\/create\/viral-video(?:\/([^/]+))?\/?$/);
+  if (viralRoute) {
+    const params = new URLSearchParams(search);
+    const suiteId = viralRoute[1] || params.get("suite")?.trim();
+    const productCardId = params.get("productCardId")?.trim();
+    return <ViralVideoStudioPage key={canonical + search} suiteId={suiteId} productCardId={productCardId} navigate={navigate} />;
   }
   if (reverseId) return <ReversePage planId={reverseId} navigate={navigate} />;
   const pathSuiteId = canonical.match(/^\/create\/suite\/([^/]+)\/?$/)?.[1];

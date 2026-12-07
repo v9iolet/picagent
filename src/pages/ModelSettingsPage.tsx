@@ -50,6 +50,7 @@ function ImageOptionsFields({ options, onChange }: { options: ImageOptions; onCh
 }
 
 function VideoOptionsFields({ options, onChange }: { options: VideoOptions; onChange: (options: VideoOptions) => void }) {
+  const publicMediaId = useId();
   const splitList = (text: string) => text.trim().split(/[,，\s]+/).filter(Boolean);
   return <fieldset className="settings-fields">
     <legend>视频规格能力</legend>
@@ -65,12 +66,15 @@ function VideoOptionsFields({ options, onChange }: { options: VideoOptions; onCh
     <label>参考图上限<input type="number" min={0} max={30} required defaultValue={options.maxReferenceImages} onChange={(e) => onChange({ ...options, maxReferenceImages: e.target.valueAsNumber })} /></label>
     <label>参考视频上限<input type="number" min={0} max={10} required defaultValue={options.maxReferenceVideos} onChange={(e) => onChange({ ...options, maxReferenceVideos: e.target.valueAsNumber })} /></label>
     <div className="settings-capabilities"><label><input type="checkbox" checked={options.supportsAudioToggle} onChange={(e) => onChange({ ...options, supportsAudioToggle: e.target.checked })} />支持音轨开关</label></div>
-    <div className="settings-field-head">公网直链要求
-      <InfoTip label="视频模型直链说明" title="视频模型的素材与音轨" align="start" content="MiniMax-H3 固定带声，参考图片可用 Base64，仅参考视频需要公网 HTTPS 直链。Seedance 支持音轨开关，参考图片和视频都需要公网 HTTPS 直链。" />
+    <div className="settings-fields" style={{ gap: 6 }}>
+      <div className="settings-field-head">
+        <label htmlFor={publicMediaId}>公网直链要求</label>
+        <InfoTip label="视频模型直链说明" title="视频模型的素材与音轨" align="start" content="MiniMax-H3 固定带声，参考图片可用 Base64，仅参考视频需要公网 HTTPS 直链。Seedance 支持音轨开关，参考图片和视频都需要公网 HTTPS 直链。" />
+      </div>
+      <select id={publicMediaId} value={options.requiresPublicMediaUrl} onChange={(e) => onChange({ ...options, requiresPublicMediaUrl: e.target.value as VideoOptions["requiresPublicMediaUrl"] })}>
+        <option value="videos_only">仅参考视频需公网 HTTPS</option><option value="all_media">全部图片与视频均需公网 HTTPS</option>
+      </select>
     </div>
-    <select aria-label="公网直链要求" value={options.requiresPublicMediaUrl} onChange={(e) => onChange({ ...options, requiresPublicMediaUrl: e.target.value as VideoOptions["requiresPublicMediaUrl"] })}>
-      <option value="videos_only">仅参考视频需公网 HTTPS</option><option value="all_media">全部图片与视频均需公网 HTTPS</option>
-    </select>
   </fieldset>;
 }
 

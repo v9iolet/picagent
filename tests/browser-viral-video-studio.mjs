@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { chromium } from "playwright";
+import { createServer } from "vite";
+import sharp from "sharp";
+import { createSuiteStudioApp } from "../server/app.js";
+import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
+import { ModelSettings } from "../server/model-settings.js";
+import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
+import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
+import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
+import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { emptyProductCardFields } from "../shared/product-card.js";
+import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
+import { defaultVideoOptions } from "../shared/model-settings.js";
+
+test("首页、商品库与创作栏入口共享工作台，模型与市场联动，草稿保留原图、引用和条数", async t => {
+  const mini = "MiniMax-H3", seed = "Seedance";
+  const reference = modelId => ({ channelId: "offline", modelId });
+  let settings = { channels: [{ id: "offline", name: "离线", baseUrl: "http://127.0.0.1:1", apiKey: "fake",
+    protocol: "openai-compatible", models: [{ id: "vision", capabilities: ["vision"] }, { id: mini, capabilities: ["video"] },
+      { id: seed, capabilities: ["video"], videoOptions: { ...defaultVideoOptions(seed), durations: [5, 8], aspectRatios: ["1:1"] } }] }],
+    preferences: { video: null, vision: reference("vision"), image: null } };
+  const productCardRepository = new MemoryProductCardRepository();
+  const id = randomUUID(), name = "随行水杯", now = new Date().toISOString();
+  await productCardRepository.create({ id, fields: { ...emptyProductCardFields(), name }, status: "published",
+    revision: 1, images: [], sourceSessionId: null, createdAt: now, updatedAt: now });
+  const prompts = new MemoryPromptRepository();
+  for (const key of ["ai-write", "script-plan", "rule-demo"]) {
+    const file = "prompt/normalized/viral-video-" + key + ".md";
+    const [row] = await prompts.importRecords([parseNormalizedPromptMarkdown(await readFile(file, "utf8"), file)]);
+    await prompts.publishVersion(row.templateVersionId);
+  }
+  const viralVideoRepository = new MemoryViralVideoRepository();
+  const [builtin] = await viralVideoRepository.listHooks("all", null, 1);
+  await viralVideoRepository.createHook({ ...builtin, id: randomUUID(), name: "本地上传开头", videoSourceKind: "upload",
+    videoObjectKey: "offline/clip.mp4", isBuiltin: false, sortOrder: 999 });
+  const deps = { viralVideoRepository, productCardRepository, promptRepository: prompts, repository: new MemorySuiteRepository(), storage: new MemoryStorage(),
+    llmClient: { isFake: true, model: "mock", provider: "offline", async generateViralAiWrite() { return "展示杯盖开合"; },
+      async generatePlan() { return { schemaVersion: "viral-video-plan-v1", batchTitle: "随行杯演示", items: [{
+        slotIndex: 0, scriptType: "demo", title: "开合", storyboardSummary: "近景", videoPrompt: "{{IMAGE_1}} 开合",
+        postCopy: { title: "开合", description: "随行杯", hashtags: ["#杯子"] } }] }; } } };
+  const writer = createSuiteStudioApp(deps);
+  const app = createSuiteStudioApp({ ...deps, modelSettings: new ModelSettings({
+    read: async () => settings, update: async change => settings = change(settings),
+  }), videoPollIntervalMs: 5, videoProvider: {
+    submitTask: async () => ({ providerTaskId: "mock", renderedPrompt: "开合", rawStatus: "submitted" }),
+    queryTask: async () => ({ status: "completed" }),
+    downloadVideo: async () => ({ bytes: Buffer.from("mock-video"), mimeType: "video/mp4" }),
+  } });
+  t.after(() => { app.dispose(); writer.dispose(); });
+  const vite = await createServer({ cacheDir: "node_modules/.vite-test-viral-studio", server: { host: "127.0.0.1", port: 0 } });
+  await vite.listen(); t.after(() => vite.close());
+  const origin = new URL(vite.resolvedUrls.local[0]).origin;
+  const browser = await chromium.launch(); t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(9000);
+  const errors = [];
+  page.on("pageerror", err => errors.push(err.message));
+  await page.route("**/*", async route => {
+    const req = route.request(), url = new URL(req.url());
+    if (url.origin !== origin) return route.abort();
+    if (!url.pathname.startsWith("/api/")) return route.continue();
+    const service = url.pathname.endsWith("/ai-write") ? writer : app;
+    const res = await service.request(req.method(), url.pathname + url.search, { body: req.postDataJSON(), headers: req.headers() });
+    await route.fulfill({ status: res.status, headers: res.headers, ...(res.raw ? { body: res.raw } : { json: res.body }) });
+  });
+  const btn = name => page.getByRole("button", { name, exact: true });
+  const videoPath = "/create/viral-video";
+  const nav = href => page.locator('.pa-rail-item[href="' + href + '"]').click();
+  const tool = () => page.getByRole("navigation", { name: "创作功能" }).getByRole("link", { name: "爆款视频" }).click();
+  const settingsSelect = async model => {
+    await page.getByLabel("默认视频模型", { exact: true }).selectOption({ label: "离线 · " + model });
+    await btn("保存偏好").click();
+    await page.locator(".settings-notice").filter({ hasText: "偏好设置已保存" }).waitFor();
+  };
+  await page.goto(origin);
+  await page.locator('[data-quick-entry="viral-video"]').click();
+  await page.waitForURL(origin + videoPath);
+  await page.getByRole("link", { name: "前往偏好设置" }).click();
+  await settingsSelect(mini);
+  await nav("/create/suite");
+  await tool();
+  await page.getByText("768P · 原生音画同步").waitFor();
+  assert.equal(await btn("AI 帮写").count(), 0);
+  await nav("/products");
+  await page.locator(`[data-product-card-id="${id}"]`).getByRole("button", { name: "生成爆款视频" }).click();
+  await page.waitForURL(origin + videoPath + "?productCardId=" + id);
+  const selling = page.getByLabel("补充卖点 & 本次视频要求（选填）");
+  await selling.waitFor();
+  assert.ok(await btn("AI 帮写").isDisabled());
+  const png = await sharp({ create: { width: 48, height: 32, channels: 3, background: "green" } }).png().toBuffer();
+  const upload = page.getByLabel("上传商品原图");
+  await upload.setInputFiles(Array.from({ length: 6 }, (_, i) => ({ name: i + ".png", mimeType: "image/png", buffer: png })));
+  await page.getByText("最多上传 5 张图片。").waitFor();
+  assert.equal(await page.locator(".ss-thumb").count(), 0);
+  await upload.setInputFiles(["正面.png", "背面.png"].map(name => ({ name, mimeType: "image/png", buffer: png })));
+  await btn("AI 帮写").click();
+  await page.waitForFunction(() => document.querySelector("#vv-selling")?.value === "展示杯盖开合");
+  await selling.fill("手动补充动态展示");
+  await btn("撤销帮写").click();
+  assert.equal(await selling.inputValue(), "");
+  await selling.fill("重点展示杯盖");
+  const thumbs = page.locator(".ss-thumb");
+  await thumbs.last().dragTo(thumbs.first());
+  assert.equal(await thumbs.first().locator("img").getAttribute("alt"), "背面.png");
+  await btn("移除 正面.png").click();
+  await btn("林青").click();
+  await page.getByLabel("目标市场", { exact: true }).selectOption("japan");
+  assert.equal(await page.getByLabel("视频语言").inputValue(), "ja");
+  await page.getByLabel("视频语言").selectOption("pure_music");
+  await page.getByLabel("目标市场", { exact: true }).selectOption("korea");
+  assert.equal(await page.getByLabel("视频语言").inputValue(), "pure_music");
+  await page.getByRole("button", { name: /^带货短剧/ }).click();
+  await page.getByRole("checkbox", { name: "霸总反转", exact: true }).check();
+  for (let i = 0; i < 4; i++) await btn("增加霸总反转").click();
+  assert.ok(await page.getByLabel("产品演示", { exact: true }).isDisabled());
+  assert.ok(await btn("增加霸总反转").isDisabled());
+  await page.getByText("单次最多生成 5 条视频").waitFor();
+  await btn("当前结果").click();
+  await btn("选择开头钩子").click();
+  await page.locator(".hook-card").filter({ hasText: "本地上传开头" }).getByRole("button", { name: "使用此开头" }).click();
+  await page.getByText(/所选钩子需要公网 HTTPS 直链/).waitFor();
+  assert.ok(await btn("生成 5 条爆款视频（10s）").isDisabled());
+  await btn("使用此开头").first().click();
+  await nav("/products"); await nav("/create/suite"); await tool();
+  await page.reload();
+  await page.getByRole("button", { name: "生成 5 条爆款视频（10s）" }).waitFor();
+  assert.equal(await selling.inputValue(), "重点展示杯盖");
+  assert.equal(await btn("林青").getAttribute("aria-pressed"), "true");
+  await btn("替换").waitFor();
+  await page.waitForFunction(() => document.querySelector(".ss-thumb img")?.naturalWidth > 0);
+  await nav("/settings"); await page.getByRole("link", { name: "偏好设置" }).click();
+  await settingsSelect(seed);
+  await nav("/create/suite"); await tool();
+  await btn("1080p").click();
+  assert.equal(await btn("1080p").getAttribute("aria-pressed"), "true");
+  assert.equal(await page.getByLabel("平台与比例").inputValue(), "taobao-1:1");
+  await page.getByText(/当前视频模型需要公网 HTTPS 直链/).waitFor();
+  assert.ok(await btn("生成 5 条爆款视频（5s）").isDisabled());
+  await nav("/settings"); await page.getByRole("link", { name: "偏好设置" }).click(); await settingsSelect(mini);
+  await nav("/create/suite"); await tool();
+  await page.getByRole("checkbox", { name: "霸总反转", exact: true }).uncheck();
+  await page.getByLabel("产品演示", { exact: true }).check();
+  await page.getByLabel("参考开头钩子").getByRole("button", { name: "移除" }).click();
+  await btn("林青").click();
+  await btn("生成 1 条爆款视频（10s）").click();
+  await page.waitForURL(/\/create\/viral-video\/[0-9a-f-]+$/);
+  await page.getByText("已完成 1 / 1 条").waitFor();
+  const suiteId = new URL(page.url()).pathname.split("/").at(-1);
+  await page.goto(origin + videoPath + "?suite=" + suiteId);
+  await page.getByText("已完成 1 / 1 条").waitFor();
+  await btn("＋ 新建").click();
+  await page.getByLabel("商品卖点 & 视频要求（必填）").waitFor();
+  assert.equal(await thumbs.count(), 0);
+  assert.ok(await btn("生成 0 条爆款视频（10s）").isDisabled());
+  await btn("自定义脚本").click();
+  await page.getByRole("textbox", { name: "自定义脚本" }).fill("开头展示商品，演示使用，邀请下单");
+  await btn("增加生成条数").click();
+  await btn("生成 2 条爆款视频（10s）").waitFor();
+  await page.setViewportSize({ width: 375, height: 844 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.deepEqual(errors, []);
+});

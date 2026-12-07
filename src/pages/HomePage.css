@@ -409,13 +409,13 @@
   width: 100%;
   margin-top: 14px;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 10px;
 }
 
 .home-quick-pill {
   height: 40px;
-  padding: 0 13px;
+  padding: 0 7px;
   border-radius: var(--pa-radius-lg, 10px);
   border: 1px solid var(--pa-border, #E4E4E7);
   background: var(--pa-surface, #FFFFFF);
@@ -424,7 +424,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px;
   cursor: pointer;
   transition: border-color 130ms ease, background-color 130ms ease;
 }
@@ -437,7 +437,7 @@
 .home-quick-left {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
 }
 
