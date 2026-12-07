@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isViralLeafType } from "../shared/viral-video.js";
 import { APLUS_MODULES } from "../shared/aplus.js";
 
 export const PROMPT_STAGES = [
@@ -172,11 +173,53 @@ const V11_STAGE_CONTRACTS = {
   },
 } as const;
 
+export class ViralPromptContractError extends Error {}
+
+const viralStageCodes: Partial<Record<PromptStage, string>> = {
+  viral_video_script: "viral-video.script-plan",
+  viral_video_ai_write: "viral-video.ai-write",
+  viral_video_creator_prompt: "viral-video.creator-prompt",
+} as const;
+
 export function validatePromptTemplateContract(
-  record: Pick<PromptTemplateRecord, "code" | "kind" | "stage" | "executionTarget" | "inputSchema" | "outputSchema" | "body"> & {
+  record: Pick<PromptTemplateRecord, "code" | "kind" | "stage" | "executionTarget" | "inputSchema" | "outputSchema" | "userPromptTemplate" | "body"> & {
     applicability?: Record<string, unknown>;
   },
 ): void {
+  if (record.stage === "viral_video_type_rule" || viralStageCodes[record.stage] !== undefined) {
+    if (record.kind !== "planner" || record.executionTarget !== "llm") {
+      throw new ViralPromptContractError("爆款视频模板须使用 planner 类型及 llm 执行目标");
+    }
+    if (record.stage === "viral_video_type_rule") {
+      const match = /^viral-video\.rule\.(\w+)$/.exec(record.code);
+      if (!match || !isViralLeafType(match[1]) || !record.body.trim()) {
+        throw new ViralPromptContractError("类型规则须对应有效的爆款类型，并包含规则正文");
+      }
+    } else if (record.code !== viralStageCodes[record.stage]) {
+      throw new ViralPromptContractError("模板编码与爆款视频执行阶段不匹配");
+    }
+    if (record.stage === "viral_video_script") {
+      const tokens = [
+        "viral-video-plan-v1", "items", "slotIndex", "scriptType", "storyboardSummary", "videoPrompt", "postCopy",
+        "{{IMAGE_1}}", "{{VIDEO_1}}", "pure_music", "only the speaker's lips move, others stay silent",
+      ];
+      for (const token of tokens) {
+        if (!record.body.includes(token)) throw new ViralPromptContractError(`编剧模板正文缺少 ${token}`);
+      }
+      const sections = ["Subject & Product", "Scene", "Action & Pacing", "Camera & Lighting", "Sound & Dialogue"];
+      let offset = 0;
+      for (const section of sections) {
+        const index = record.body.indexOf(section, offset);
+        if (index < 0) throw new ViralPromptContractError(`编剧提示词分段缺失或顺序错误：${section}`);
+        offset = index + section.length;
+      }
+      const prompt = record.body + "\n" + (record.userPromptTemplate ?? "");
+      for (const key of ["batch", "scriptTypes", "mediaSlots"]) {
+        if (!prompt.includes(`{{${key}}}`)) throw new ViralPromptContractError(`编剧模板缺少输入占位符 ${key}`);
+      }
+    }
+    return;
+  }
   if (record.stage === "product_onboarding") {
     if (record.kind !== "planner" || record.executionTarget !== "llm") throw new Error(`Product onboarding template ${record.code} must be an llm planner`);
     const schemaVersion = (record.outputSchema.properties as Record<string, unknown> | undefined)?.schemaVersion as Record<string, unknown> | undefined;

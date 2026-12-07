@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
+import { emptyProductCardFields } from "../shared/product-card.js";
+import { createSuiteStudioApp } from "../server/app.js";
+import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
+import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
+import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { parseNormalizedPromptMarkdown, validatePromptTemplateContract, ViralPromptContractError } from "../server/prompt-library.js";
 import { assembleViralVideoScriptPrompt, parseViralVideoScriptPlan, type ViralScriptInput } from "../server/viral-video/scripting.js";
 
 async function load(name: string) {
@@ -66,4 +71,44 @@ test("损坏的 JSON、版本、槽位数与顺序、提示词及文案字段统
   }
   assert.throws(() => parseViralVideoScriptPlan({ ...plan, items: [item, { ...item, slotIndex: 1, scriptType: "ugc" }] },
     { ...options, scriptTypes: ["ugc", "demo"] }), { message: "INVALID_VIRAL_SCRIPT_PLAN" });
+});
+
+test("编剧拒绝未知模式，商品卡只向模型提供业务事实", () => {
+  const args = { ...input, creationMode: "typo" };
+  // Exercise an untyped request reaching the runtime boundary.
+  assert.throws(() => assembleViralVideoScriptPrompt(template, [demo, ugc], JSON.parse(JSON.stringify(args))), /INVALID_VIRAL_SCRIPT_SLOTS/);
+  const snapshot = { ...emptyProductCardFields(), name: "带盖随行杯", usageDemoHighlights: "手指轻推杯盖",
+    cardId: "private-id", coverThumbnailUrl: "private-url", revision: 24, snapshotAt: "private-date" };
+  const result = assembleViralVideoScriptPrompt(template, [demo, ugc], { ...input, productCardSnapshot: snapshot });
+  assert.match(result.userPrompt, /带盖随行杯/);
+  assert.match(result.userPrompt, /手指轻推杯盖/);
+  assert.doesNotMatch(result.userPrompt, /cardId|revision|coverThumbnailUrl|snapshotAt|private-/);
+});
+
+test("四个阶段校验执行目标、类型与模板编码，编剧强制协议和双模型分段", async () => {
+  for (const record of [template, demo, await load("ai-write"), await load("creator-prompt")]) {
+    validatePromptTemplateContract(record);
+    for (const change of [{ executionTarget: "image_model" }, { kind: "direct_generation" }, { code: "viral-video.rule.short_drama" }] as const) {
+      assert.throws(() => validatePromptTemplateContract({ ...record, ...change }), ViralPromptContractError);
+    }
+  }
+  for (const token of ["viral-video-plan-v1", "Sound & Dialogue", "pure_music", "{{VIDEO_1}}", "slotIndex"]) {
+    assert.throws(() => validatePromptTemplateContract({ ...template, body: template.body.replaceAll(token, "") }), ViralPromptContractError);
+  }
+  assert.throws(() => validatePromptTemplateContract({ ...demo, body: " " }), ViralPromptContractError);
+});
+
+test("从模板库发布不完整的编剧草稿返回 400，保留原发布版本", async () => {
+  const prompts = new MemoryPromptRepository();
+  const app = createSuiteStudioApp({ repository: new MemorySuiteRepository(), storage: new MemoryStorage(), promptRepository: prompts });
+  await prompts.importRecords([template]);
+  await prompts.publishVersion(template.templateVersionId);
+  const draft = await prompts.copyVersion(template.templateVersionId);
+  assert.ok(draft);
+  await prompts.updateDraft(draft.templateVersionId, { userPromptTemplate: "{{batch}} {{mediaSlots}}" });
+  const response = await app.request("POST", `/api/prompt-templates/${draft.templateVersionId}/publish`);
+  assert.equal(response.status, 400);
+  assert.ok("error" in response.body);
+  assert.equal(response.body.error.code, "INVALID_PROMPT_TEMPLATE_CONTRACT");
+  assert.deepEqual((await prompts.listPublished(template.stage)).map(entry => entry.templateVersionId), [template.templateVersionId]);
 });

@@ -1,6 +1,6 @@
 import type { ViralLeafType, ViralVideoForm } from "../../shared/viral-video.js";
 import { isViralLeafType } from "../../shared/viral-video.js";
-import type { ProductCardSnapshot } from "../../shared/product-card.js";
+import { formatProductCardFacts, type ProductCardSnapshot } from "../../shared/product-card.js";
 import type { PromptTemplateRuntime } from "../prompt-library.js";
 import { asRecord } from "../api-response.js";
 
@@ -27,11 +27,13 @@ function requestedTypes(input: ViralVideoForm): ScriptType[] {
   if (input.creationMode === "custom_script") {
     if (!input.customScript?.trim()) throw new Error("INVALID_VIRAL_SCRIPT_SLOTS");
     add("custom_script", input.customScriptCount ?? 0);
-  } else {
+  } else if (input.creationMode === "viral_type") {
     for (const [code, count] of Object.entries(input.viralTypes ?? {})) {
       if (!isViralLeafType(code)) throw new Error("INVALID_VIRAL_SCRIPT_SLOTS");
       add(code, count);
     }
+  } else {
+    throw new Error("INVALID_VIRAL_SCRIPT_SLOTS");
   }
   if (!types.length) throw new Error("INVALID_VIRAL_SCRIPT_SLOTS");
   return types;
@@ -59,7 +61,8 @@ export function assembleViralVideoScriptPrompt(template: Template, rules: Templa
   if (input.language === "pure_music") instructions.push("本批纯音乐无口播，严禁台词。人物闭唇，以纯器乐 BGM 和环境音推进节奏。");
   const batch = {
     market: input.market, language: input.language, platformRatio: input.platformRatio, durationSeconds: input.durationSeconds,
-    resolution: input.resolution, needPostCopy: input.needPostCopy, productCardSnapshot: input.productCardSnapshot,
+    resolution: input.resolution, needPostCopy: input.needPostCopy,
+    productCardFacts: input.productCardSnapshot ? formatProductCardFacts(input.productCardSnapshot) : undefined,
     sellingPoints: input.sellingPoints, customScript: input.creationMode === "custom_script" ? input.customScript : undefined,
   };
   const fields = { batch: JSON.stringify(batch), mediaSlots: mediaSlots.join("\n"), scriptTypes: JSON.stringify(scriptTypes) };
