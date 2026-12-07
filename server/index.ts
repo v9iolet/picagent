@@ -1,7 +1,6 @@
 import { PostgresListingRepository } from "./repositories/postgres-listing-copy-repository.js";
 import http from "node:http";
 import { resolve } from "node:path";
-import { Client as MinioClient } from "minio";
 import { Pool } from "pg";
 import { createSuiteStudioApp, type AppResponse } from "./app.js";
 import { AuthService } from "./auth/auth-service.js";
@@ -31,7 +30,7 @@ import { PostgresPipelineRepository } from "./repositories/postgres-pipeline-rep
 import { PostgresProductCardRepository } from "./repositories/postgres-product-card-repository.js";
 import { PostgresProductOnboardingRepository } from "./product-onboarding/index.js";
 import { PostgresReplicaRepository } from "./repositories/postgres-replica-repository.js";
-import { MinioStorage } from "./storage/minio-storage.js";
+import { MinioStorage, MinioEndpointClient, createPublicMediaClient } from "./storage/minio-storage.js";
 import { ImageEditorService, type ImageEditProvider, type ImageSource } from "./image-editor.js";
 import { createImageEditorApi } from "./image-editor-api.js";
 import { PostgresImageEditorRepository } from "./repositories/postgres-image-editor-repository.js";
@@ -42,7 +41,7 @@ import { initializeObservability, shutdownObservability } from "./observability.
 const config = loadServerConfig();
 initializeObservability();
 const pool = new Pool({ ...config.postgres, max: Math.max(6, Number(process.env.PG_POOL_MAX) || 16), connectionTimeoutMillis: 30_000, idleTimeoutMillis: 60_000 });
-const minio = new MinioClient(config.minio);
+const minio = new MinioEndpointClient(config.minio);
 await runMigrations(pool, { recoverStaleAttempts: true });
 const authService = new AuthService(new PostgresAuthRepository(pool));
 await authService.ensureDefaultAdmin();
@@ -51,7 +50,7 @@ try {
 } catch {
   console.warn("MinIO bucket readiness check failed; ask an administrator to create the configured bucket or grant bucket permissions.");
 }
-const storage = new MinioStorage(minio, config.minio.bucket, 300, config.minio.legacyBucket);
+const storage = new MinioStorage(minio, config.minio.bucket, 300, config.minio.legacyBucket, createPublicMediaClient(config.minio));
 const modelSettings = new ModelSettings(new PostgresModelSettingsRepository(pool));
 const resolveOcrProvider = async () => {
   const selected = await modelSettings.resolve("vision");

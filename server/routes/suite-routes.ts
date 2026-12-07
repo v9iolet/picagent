@@ -162,7 +162,7 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
     return ok(canvasOnly ? enriched.filter((suite) => suite.origin === "canvas" || suite.taskCount > 0) : enriched);
   });
 
-  router.get("/api/health", () => ok({ ready: true }));
+  router.get("/api/health", () => ok({ ready: true, publicMediaStorageEnabled: deps.storage.hasPublicMediaUrl() }));
 
   router.delete("/api/suites/:suiteId/input-images/:inputImageId", async ({ params }) => {
     const { suiteId, inputImageId } = params;

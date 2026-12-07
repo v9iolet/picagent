@@ -108,6 +108,8 @@ export interface StorageObject { key: string; bytes: Buffer; contentType: string
 export interface StorageAdapter {
   put(object: StorageObject): Promise<void>;
   get(key: string): Promise<StorageObject | null>;
+  hasPublicMediaUrl(): boolean;
+  publicMediaUrl(key: string, expirySeconds?: number): Promise<string | null>;
   previewUrl(key: string): Promise<string>;
   delete(key: string): Promise<void>;
 }
