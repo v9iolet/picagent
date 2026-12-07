@@ -9,6 +9,7 @@ import { HookLibraryPanel } from "../features/viral-video/hooks/HookLibraryPanel
 import { ViralVideoConfigPanel } from "../features/viral-video/ViralVideoConfigPanel";
 import {
   clearDraft,
+  clearDraftSuiteId,
   readDraft,
   saveDraft,
   subscribeDraft,
@@ -31,6 +32,8 @@ export default function ViralVideoStudioPage({ suiteId, productCardId, navigate 
   const mounted = useRef(false);
   const results = useRef<HTMLElement>(null);
   const activeSuite = suiteId || (!productCardId && draft.suiteId) || undefined;
+  const activeSuiteRef = useRef(activeSuite);
+  activeSuiteRef.current = activeSuite;
   const busyRef = useRef(false);
   const [healthAttempt, setHealthAttempt] = useState(0);
   const [healthError, setHealthError] = useState("");
@@ -107,6 +110,13 @@ export default function ViralVideoStudioPage({ suiteId, productCardId, navigate 
     resetPanel((n) => n + 1);
     navigate(root);
   }
+  function handleDeleted(deletedSuiteId: string) {
+    clearDraftSuiteId(deletedSuiteId);
+    if (!mounted.current || activeSuiteRef.current !== deletedSuiteId) return;
+    setTab("library");
+    setNotice("");
+    navigate(root);
+  }
   return (
     <AppShell
       activeNav="create"
@@ -161,6 +171,7 @@ export default function ViralVideoStudioPage({ suiteId, productCardId, navigate 
             setTab={setTab}
             disabled={Boolean(busy) || loadingCard}
             reset={reset}
+            onDeleted={handleDeleted}
             select={(id) => navigate(root + "/" + id)}
             library={<HookLibraryPanel value={draft.hook} onChange={(hook) => patch({ hook })} />}
           />

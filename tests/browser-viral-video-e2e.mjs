@@ -167,6 +167,7 @@ test("从商品卡到爆款视频成片、改词对比、下载与删除批次",
     await writer.dispose();
   });
   const requests = [];
+  let pendingDelete = null;
   const vite = await createServer({
     cacheDir: "node_modules/.vite-viral-e2e",
     server: { host: "127.0.0.1", port: 0 },
@@ -178,6 +179,11 @@ test("从商品卡到爆款视频成片、改词对比、下载与删除批次",
             if (!req.url.startsWith("/api/")) return next();
             try {
               requests.push(req.method + " " + req.url);
+              if (pendingDelete && req.method === "DELETE" && req.url === pendingDelete.url) {
+                pendingDelete.started();
+                await pendingDelete.release;
+                pendingDelete = null;
+              }
               if (req.url === "/api/health" && !healthAvailable) {
                 res.writeHead(503, { "content-type": "application/json" });
                 res.end(JSON.stringify({ error: { message: "暂时不可用" } }));
@@ -322,14 +328,53 @@ test("从商品卡到爆款视频成片、改词对比、下载与删除批次",
   await delay(3700);
   assert.equal(secondReads(), beforeLeaving);
   assert.equal(healthReads(), initialHealthReads);
+  await page.locator("#vv-selling").fill("未提交草稿卖点保留");
   page.once("dialog", (dialog) => dialog.accept());
   await btn("删除批次").click();
   await page.waitForURL(origin + "/create/viral-video");
   assert.equal(await btn("开头钩子库").getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator("#vv-selling").inputValue(), "未提交草稿卖点保留");
+  assert.equal(await page.locator(".ss-upload .ss-thumb").count(), 1);
   await btn("生成记录").click();
   await page.locator('[data-history-item="' + secondId + '"]').waitFor();
   assert.equal(await page.locator('[data-history-item="' + suiteId + '"]').count(), 0);
   assert.equal((await app.request("GET", "/api/viral-video/" + suiteId)).status, 404);
+  // Navigating away before DELETE finishes must still clear the deleted suiteId pointer and keep uncommitted draft.
+  await page.locator('[data-history-item="' + secondId + '"]').click();
+  await page.waitForURL(origin + "/create/viral-video/" + secondId);
+  await page.getByText(/正在渲染视频（已完成/).waitFor();
+  let startDelete, releaseDelete;
+  const deleteStarted = new Promise((resolve) => {
+    startDelete = resolve;
+  });
+  pendingDelete = {
+    url: "/api/suites/" + secondId,
+    started: startDelete,
+    release: new Promise((resolve) => {
+      releaseDelete = resolve;
+    }),
+  };
+  page.once("dialog", (dialog) => dialog.accept());
+  await btn("删除批次").click();
+  await deleteStarted;
+  await page.getByRole("link", { name: "商品库" }).click();
+  await page.waitForURL(origin + "/products");
+  const readsBeforeRelease = secondReads();
+  releaseDelete();
+  await page.waitForFunction(() => {
+    const raw = sessionStorage.getItem("picagent:viral-video:v1");
+    return Boolean(raw) && !JSON.parse(raw).suiteId;
+  });
+  await page.getByRole("link", { name: "创建" }).click();
+  await page.getByRole("link", { name: "爆款视频" }).click();
+  await page.waitForURL(origin + "/create/viral-video");
+  assert.equal(await btn("开头钩子库").getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator("#vv-selling").inputValue(), "未提交草稿卖点保留");
+  assert.equal(await page.locator(".ss-upload .ss-thumb").count(), 1);
+  assert.equal(secondReads(), readsBeforeRelease);
+  await btn("＋ 新建").click();
+  assert.equal(await page.locator("#vv-selling").inputValue(), "");
+  assert.equal(await page.locator(".ss-upload .ss-thumb").count(), 0);
   assert.equal(scripts, 3);
   assert.equal(submits, 6);
   assert.equal(imageCalls, 1);

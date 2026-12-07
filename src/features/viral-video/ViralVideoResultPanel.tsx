@@ -13,6 +13,7 @@ export function ViralVideoResultPanel({
   setTab,
   library,
   reset,
+  onDeleted,
   select,
   disabled,
 }: {
@@ -21,6 +22,7 @@ export function ViralVideoResultPanel({
   setTab(value: "result" | "library"): void;
   library: ReactNode;
   reset(): void;
+  onDeleted(deletedSuiteId: string): void;
   select(id: string): void;
   disabled: boolean;
 }) {
@@ -54,7 +56,11 @@ export function ViralVideoResultPanel({
     },
     [suiteId],
   );
-  async function mutate(action: () => Promise<unknown>, after?: () => void) {
+  async function mutate(
+    action: () => Promise<unknown>,
+    after?: () => void,
+    options?: { runAfterOnAbort?: boolean },
+  ) {
     if (!suiteId || lock.current) return;
     const signal = lifetime.current!.signal;
     lock.current = true;
@@ -63,7 +69,10 @@ export function ViralVideoResultPanel({
     setError("");
     try {
       await action();
-      if (signal.aborted) return;
+      if (signal.aborted) {
+        if (options?.runAfterOnAbort) after?.();
+        return;
+      }
       if (after) after();
       else {
         try {
@@ -167,8 +176,14 @@ export function ViralVideoResultPanel({
             type="button"
             disabled={!batch || busy || disabled}
             onClick={() => {
-              if (window.confirm("确认删除这个爆款视频批次？"))
-                void mutate(() => suiteApi.delete(suiteId!), reset);
+              if (window.confirm("确认删除这个爆款视频批次？")) {
+                const targetId = suiteId!;
+                void mutate(
+                  () => suiteApi.delete(targetId),
+                  () => onDeleted(targetId),
+                  { runAfterOnAbort: true },
+                );
+              }
             }}
           >
             删除批次

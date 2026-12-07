@@ -70,6 +70,12 @@ export function saveDraft(value: Draft) {
   storage.write(value);
   listeners.forEach((listener) => listener());
 }
+export function clearDraftSuiteId(suiteId: string) {
+  const current = readDraft();
+  if (current.suiteId === suiteId) {
+    saveDraft({ ...current, suiteId: undefined });
+  }
+}
 const persistent = createIdbBlobStore({ dbName: "picagent-viral-originals", storeName: "images" });
 const memory = new Map<string, Blob>();
 export const originals = {
