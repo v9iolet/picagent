@@ -60,8 +60,13 @@ export class MinioStorage implements StorageAdapter {
     return { key, bytes, contentType: metadata.metaData?.["content-type"] ?? "application/octet-stream" };
   }
   async stat(key: string) {
-    const { metadata } = await this.locate(key);
-    return { size: metadata.size, contentType: metadata.metaData?.["content-type"] ?? "application/octet-stream" };
+    try {
+      const { metadata } = await this.locate(key);
+      return { size: metadata.size, contentType: metadata.metaData?.["content-type"] ?? "application/octet-stream" };
+    } catch (error) {
+      if (error instanceof Error && error.message === "OBJECT_NOT_FOUND") return null;
+      throw error;
+    }
   }
   async getRange(key: string, start: number, end: number) {
     const bucket = this.fallbackBucket ? (await this.locate(key)).bucket : this.bucket;

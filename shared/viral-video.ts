@@ -73,6 +73,8 @@ export interface ViralVideoForm {
   customScriptCount?: number;
 }
 
+export const VIRAL_DURATION_PRESETS = [5, 8, 10, 15] as const;
+
 interface VideoOptions {
   durations: readonly number[];
   resolutions: readonly string[];
@@ -93,7 +95,10 @@ export function validateViralVideoForm(form: ViralVideoForm, options: VideoOptio
   if (!Object.prototype.hasOwnProperty.call(VIRAL_LANGUAGES, form.language)) errors.push("请选择视频语言");
   const preset = parseViralPlatformRatio(form.platformRatio);
   if (!preset || !options.aspectRatios.includes(preset.aspectRatio)) errors.push("请选择模型支持的平台比例");
-  if (![5, 8, 10, 15].includes(form.durationSeconds) || !options.durations.includes(form.durationSeconds)) errors.push("请选择模型支持的时长");
+  const { durationSeconds } = form;
+  if (!Number.isInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 30 || !options.durations.includes(durationSeconds)) {
+    errors.push("请选择模型支持的时长");
+  }
   if (!options.resolutions.includes(form.resolution)) errors.push("请选择模型支持的分辨率");
   if (form.creationMode === "viral_type") {
     const counts = Object.entries(form.viralTypes ?? {});

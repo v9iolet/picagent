@@ -550,11 +550,12 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
             : null;
     let suite = sourceId ? await deps.repository.getSuite(sourceId) : null;
     if (sourceId && !suite) return fail("INVALID_SUITE_ID", 404);
+    const isClone = typeof body.cloneFrom === "string" || Boolean(cloneSpec);
+    if (!isClone && suite?.origin === "viral_video") return fail("INVALID_SUITE_ORIGIN", 400);
     if ("runId" in body) {
       const latest = suite && (await pipelineRepository.getLatestRun(suite.id));
       return latest?.status === "running" ? fail("PIPELINE_ALREADY_RUNNING", 409) : fail("INVALID_PIPELINE_START");
     }
-    const isClone = typeof body.cloneFrom === "string" || Boolean(cloneSpec);
     if (suite?.origin === "aplus" && !isClone) return fail("INVALID_SUITE_ORIGIN", 400);
     if (suite && !isClone) {
       const existing = (await pipelineRepository.listRuns(suite.id)).find(
@@ -637,7 +638,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
     if (!idempotencyKey?.trim()) return fail("MISSING_IDEMPOTENCY_KEY");
     const suite = await deps.repository.getSuite(suiteId);
     if (!suite) return fail("INVALID_SUITE_ID", 404);
-    if (suite.origin === "aplus") return fail("INVALID_SUITE_ORIGIN", 400);
+    if (suite.origin === "aplus" || suite.origin === "viral_video") return fail("INVALID_SUITE_ORIGIN", 400);
     const current = await pipelineRepository.getLatestRun(suite.id);
     if (!current) return fail("PIPELINE_NOT_FOUND", 404);
     const body = asRecord(payload, { allowArrays: true });

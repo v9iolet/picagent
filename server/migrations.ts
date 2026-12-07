@@ -27,7 +27,7 @@ export async function runMigrations(pool: Pool, options: { recoverStaleAttempts?
     await pool.query(`
       WITH resumable AS (
         SELECT id, suite_id FROM suite_workbench.viral_video_versions
-        WHERE status = 'running' AND provider_task_id IS NOT NULL
+        WHERE status = 'running' AND provider_task_id IS NOT NULL AND btrim(provider_task_id) <> ''
           AND COALESCE(submitted_at, created_at) > now() - interval '25 minutes'
       ), interrupted_versions AS (
         UPDATE suite_workbench.viral_video_versions

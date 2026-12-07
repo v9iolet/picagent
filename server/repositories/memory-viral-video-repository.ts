@@ -37,7 +37,24 @@ export class MemoryViralVideoRepository implements ViralVideoRepository {
         [...this.versions.values()].some(v => v.taskId === version.taskId && v.versionNo === version.versionNo)) {
       throw new Error("INVALID_VIDEO_VERSION");
     }
-    this.versions.set(version.id, structuredClone(version));
+    this.versions.set(version.id, structuredClone({
+      ...version,
+      renderedPrompt: version.renderedPrompt ?? null,
+      providerTaskId: version.providerTaskId ?? null,
+      channelSnapshot: version.channelSnapshot ?? null,
+      modelId: version.modelId ?? null,
+      videoObjectKey: version.videoObjectKey ?? null,
+      posterObjectKey: version.posterObjectKey ?? null,
+      mimeType: version.mimeType ?? null,
+      byteSize: version.byteSize ?? null,
+      durationSeconds: version.durationSeconds ?? null,
+      aspectRatio: version.aspectRatio ?? null,
+      resolution: version.resolution ?? null,
+      errorCode: version.errorCode ?? null,
+      errorMessage: version.errorMessage ?? null,
+      submittedAt: version.submittedAt ?? null,
+      completedAt: version.completedAt ?? null,
+    }));
   }
   async getFeedSummary(suiteId: string) {
     const tasks = await this.listTasks(suiteId);

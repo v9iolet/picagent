@@ -56,6 +56,7 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
   const upload = async (suiteId: string, file: UploadFile): Promise<AppResponse> => {
     const suite = await deps.repository.getSuite(suiteId);
     if (!suite) return fail("INVALID_SUITE_ID", 404);
+    if (suite.origin === "viral_video") return fail("INVALID_SUITE_ORIGIN", 400);
     if (suite.origin === "aplus") return fail("INPUT_IMAGE_HAS_HISTORY", 409);
     if (file.idempotencyKey && uploadIdempotency.has(`${suiteId}:${file.idempotencyKey}`)) return ok(uploadIdempotency.get(`${suiteId}:${file.idempotencyKey}`)!, 201);
     const images = await deps.repository.getInputImages(suiteId);
@@ -174,9 +175,11 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
 
   router.delete("/api/suites/:suiteId/input-images/:inputImageId", async ({ params }) => {
     const { suiteId, inputImageId } = params;
+    const suite = await deps.repository.getSuite(suiteId);
+    if (suite?.origin === "viral_video") return fail("INVALID_SUITE_ORIGIN", 400);
     const image = await deps.repository.getInputImage(suiteId, inputImageId);
     if (!image) return fail("INVALID_INPUT_IMAGE", 404);
-    if ((await deps.repository.getSuite(suiteId))?.origin === "aplus") return fail("INPUT_IMAGE_HAS_HISTORY", 409);
+    if (suite?.origin === "aplus") return fail("INPUT_IMAGE_HAS_HISTORY", 409);
     try {
       const removed = await deps.repository.removeInputImage(suiteId, inputImageId);
       if (!removed) return fail("INVALID_INPUT_IMAGE", 404);

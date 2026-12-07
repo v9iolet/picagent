@@ -3538,6 +3538,7 @@ test("055 preserves video batches and template stages on replay and recovers onl
     await videos.addVersion({ ...freshBatch.version, id: randomUUID(), status: "pending", versionNo: 4 });
     await videos.addVersion({ ...freshBatch.version, id: randomUUID(), status: "running", versionNo: 5 });
     await videos.addVersion({ ...oldBatch.version, id: randomUUID(), status: "running", versionNo: 3, providerTaskId: "old" });
+    await videos.addVersion({ ...oldBatch.version, id: randomUUID(), status: "running", versionNo: 4, providerTaskId: "   " });
     await pool.query("UPDATE suite_workbench.viral_video_versions SET submitted_at=now()-interval '25 minutes' WHERE provider_task_id='old'");
 
     const activeIndex = await pool.query("SELECT indexdef FROM pg_indexes WHERE schemaname=$1 AND indexname='viral_video_versions_active_idx'", [schemas[0]]);
@@ -3552,7 +3553,7 @@ test("055 preserves video batches and template stages on replay and recovers onl
     assert.equal(tables.length, 6);
     await runMigrations(pool, { recoverStaleAttempts: true });
     const versions = await pool.query("SELECT id,status,error_code FROM suite_workbench.viral_video_versions WHERE version_no>=3");
-    assert.equal(versions.rows.length, 4);
+    assert.equal(versions.rows.length, 5);
     for (const row of versions.rows) {
       assert.deepEqual([row.status,row.error_code], row.id === freshId ? ["running",null] : ["failed","GENERATION_INTERRUPTED"]);
     }
