@@ -1,3 +1,4 @@
+import { VIRAL_TYPES, VIRAL_SHORT_DRAMA_TYPES, isViralLeafType } from "../shared/viral-video.js";
 import { exerciseViralBatch } from "./viral-video-repository.js";
 import { PostgresViralVideoRepository } from "../server/repositories/postgres-viral-video-repository.js";
 import { verifyGenerationConcurrency } from "./image-generation-concurrency.js";
@@ -1824,11 +1825,16 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
     const aplusCodes = ["aplus.ai-write", "aplus.image", "aplus.plan", ...APLUS_MODULES.map(({ code }) => `aplus.module.${code}`)].sort();
     const editorCodes = ["image-editor.add_text", "image-editor.change_text", "image-editor.erase", "image-editor.outpaint", "image-editor.re_edit", "image-editor.redraw", "image-editor.restore_product"];
 
+    const viralCodes = [
+      "viral-video.ai-write", "viral-video.creator-prompt", "viral-video.script-plan",
+      ...Object.keys({ ...VIRAL_TYPES, ...VIRAL_SHORT_DRAMA_TYPES }).filter(isViralLeafType).map(type => "viral-video.rule." + type),
+    ].sort();
+
     // Legacy reverse templates are retired; replica, onboarding, A+ and editor templates remain published.
     const initialPublished = await prompts.listPublished();
     assert.deepEqual(
       initialPublished.map((item) => item.code).sort(),
-      [...aplusCodes, ...editorCodes, "product.onboarding", "replica.compose", "replica.high"],
+      [...aplusCodes, ...editorCodes, "product.onboarding", "replica.compose", "replica.high", ...viralCodes],
     );
     assert.equal(initialPublished.find((i) => i.code === "replica.compose")?.versionNo, 2);
     assert.equal(initialPublished.find((i) => i.code === "replica.high")?.versionNo, 2);
@@ -1881,17 +1887,18 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
         "product.onboarding",
         "replica.compose",
         "replica.high",
+        ...viralCodes,
       ],
     );
 
     // Library repository filters published vs retired vs all accurately with usedBy
     const libPublished = await library.listResources({ resourceType: "prompt_template", status: "published", pageSize: 100 });
-    assert.equal(libPublished.items.length, 7 + aplusCodes.length + editorCodes.length);
+    assert.equal(libPublished.items.length, 7 + aplusCodes.length + editorCodes.length + viralCodes.length);
     assert.ok(libPublished.items.every((item) => (item.usedBy?.length ?? 0) > 0));
     const libRetired = await library.listResources({ resourceType: "prompt_template", status: "retired", pageSize: 100 });
     assert.equal(libRetired.items.length, 13); // 10 reverse + 2 plan + 1 repair
     const libAll = await library.listResources({ resourceType: "prompt_template", pageSize: 100 });
-    assert.equal(libAll.items.length, 20 + aplusCodes.length + editorCodes.length);
+    assert.equal(libAll.items.length, 20 + aplusCodes.length + editorCodes.length + viralCodes.length);
 
     // 3. Active template copy -> edit draft -> draft filtering -> publish flow works end-to-end in PG
     const baseRefine = activeAfterImport.find((i) => i.code === "general.base_refine")!;
@@ -1961,6 +1968,7 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
         "product.onboarding",
         "replica.compose",
         "replica.high",
+        ...viralCodes,
       ],
     );
     const retiredAfterReplay = await prompts.listTemplates({ status: "retired" });
@@ -3579,5 +3587,36 @@ test("055 preserves video batches and template stages on replay and recovers onl
     await reject("UPDATE suite_workbench.viral_video_versions SET version_no=0 WHERE id=$1", [freshId], "23514");
     await reject("UPDATE suite_workbench.viral_video_versions SET status='other' WHERE id=$1", [freshId], "23514");
     await reject("UPDATE suite_workbench.viral_video_versions SET suite_id=$1 WHERE id=$2", [stale.id,freshId], "23503");
+  });
+});
+
+test("056 publishes the 16 normalized viral video templates byte-for-byte and preserves later decisions", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const prompts = new PostgresPromptRepository(pool);
+    const stages = ["viral_video_script", "viral_video_type_rule", "viral_video_ai_write", "viral_video_creator_prompt"] as const;
+    const records = [];
+    for (const stage of stages) {
+      const published = await prompts.listPublished(stage);
+      assert.equal(published.length, stage === "viral_video_type_rule" ? 13 : 1);
+      for (const item of published) {
+        const path = "prompt/normalized/" + item.code.replaceAll(".", "-") + ".md";
+        const record = parseNormalizedPromptMarkdown(await readFile(path, "utf8"), path);
+        const template = await prompts.getPublishedVersion(item.templateVersionId, stage);
+        assert.deepEqual(template, { ...record, versionNo: 1, status: "published", usedBy: item.usedBy });
+        records.push(record);
+      }
+    }
+    const [script, rule] = records;
+    const draft = await prompts.copyVersion(script.templateVersionId);
+    assert.ok(draft);
+    await prompts.publishVersion(draft.templateVersionId);
+    await prompts.retireVersion(rule.templateVersionId);
+    await runMigrations(pool);
+    await runMigrations(pool);
+    assert.equal((await prompts.listPublished("viral_video_script"))[0].templateVersionId, draft.templateVersionId);
+    assert.equal(await prompts.getPublishedVersion(rule.templateVersionId, rule.stage), null);
+    for (const record of records) {
+      assert.equal((await prompts.listVersions(record.templateId)).length, record === script ? 2 : 1);
+    }
   });
 });

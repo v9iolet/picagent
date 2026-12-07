@@ -16,6 +16,7 @@ import { registerDeliveryRoutes } from "./routes/delivery-routes.js";
 import { registerTaskRoutes } from "./routes/task-routes.js";
 import { registerReplicaRoutes } from "./routes/replica-routes.js";
 import { registerImageEditorRoutes } from "./routes/image-editor-routes.js";
+import { registerViralVideoScriptingRoutes } from "./routes/viral-video-scripting-routes.js";
 import { registerAplusRoutes } from "./routes/aplus-routes.js";
 
 export type { AppResponse } from "./api-response.js";
@@ -53,6 +54,7 @@ export function createSuiteStudioApp(deps: StudioDependencies): SuiteStudioApp {
   registerReplicaRoutes(router, services);
   registerImageEditorRoutes(router, services);
   registerAplusRoutes(router, services);
+  registerViralVideoScriptingRoutes(router, services);
 
   async function authorize(headers: RequestHeaders = {}): Promise<AppResponse | null> {
     if (!deps.authService || (await deps.authService.authenticateHeaders(headers)).authenticated) return null;

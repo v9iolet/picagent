@@ -1,7 +1,7 @@
 import { decodeParam, type Router } from "../http/router.js";
 import { fail } from "../api-errors.js";
 import { ok, asRecord } from "../api-response.js";
-import { PROMPT_STAGES, withPromptTemplateUsage, type PromptStage, type PromptVersionStatus } from "../prompt-library.js";
+import { ViralPromptContractError, PROMPT_STAGES, withPromptTemplateUsage, type PromptStage, type PromptVersionStatus } from "../prompt-library.js";
 import { failObservation, finishObservation, startTool } from "../observability.js";
 import type { StudioServices } from "../services/studio-services.js";
 
@@ -43,8 +43,13 @@ export function registerPromptRoutes(router: Router, { deps }: StudioServices) {
 
   router.post("/api/prompt-templates/:versionId/publish", async ({ params }) => {
     if (!deps.promptRepository) return fail("PROMPT_REPOSITORY_NOT_CONFIGURED", 503);
-    const published = await deps.promptRepository.publishVersion(params.versionId);
-    return published ? ok(withPromptTemplateUsage(published)) : fail("PROMPT_TEMPLATE_NOT_FOUND", 404);
+    try {
+      const published = await deps.promptRepository.publishVersion(params.versionId);
+      return published ? ok(withPromptTemplateUsage(published)) : fail("PROMPT_TEMPLATE_NOT_FOUND", 404);
+    } catch (error) {
+      if (error instanceof ViralPromptContractError) return fail("INVALID_PROMPT_TEMPLATE_CONTRACT", 400, error.message);
+      throw error;
+    }
   });
 
   router.post("/api/prompt-templates/:versionId/retire", async ({ params }) => {
