@@ -37,7 +37,7 @@ function normalizeBaseUrl(value: unknown) {
   }
 }
 
-function providerBaseUrl(baseUrl: string) {
+export function providerBaseUrl(baseUrl: string) {
   const url = new URL(baseUrl);
   if (url.pathname === "/") url.pathname = "/v1";
   return url.href;

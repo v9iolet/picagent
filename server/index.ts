@@ -2,6 +2,7 @@ import { PostgresListingRepository } from "./repositories/postgres-listing-copy-
 import http from "node:http";
 import { resolve } from "node:path";
 import { Pool } from "pg";
+import { VibeApiVideoProvider } from "./providers/vibeapi-video-provider.js";
 import { createSuiteStudioApp, type AppResponse } from "./app.js";
 import { AuthService } from "./auth/auth-service.js";
 import { PostgresAuthRepository } from "./repositories/postgres-auth-repository.js";
@@ -103,6 +104,7 @@ const app = createSuiteStudioApp({
   repository: new PostgresSuiteRepository(pool),
   storage,
   modelSettings,
+  videoProvider: new VibeApiVideoProvider(),
   promptRepository,
   platformRepository: new PostgresPlatformRepository(pool),
   planRepository: new PostgresPlanRepository(pool),

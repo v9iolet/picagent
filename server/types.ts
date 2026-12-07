@@ -1,6 +1,6 @@
 import type { AplusImageVersionMetadata, AplusModuleCode, AplusTaskMetadata, DetailSizePresets } from "../shared/aplus.js";
 import type { ListingConfigInput } from "../shared/listing-config.js";
-import type { ImageQuality, ModelChannelSnapshot } from "../shared/model-settings.js";
+import type { ImageQuality, ModelChannelSnapshot, VideoOptions } from "../shared/model-settings.js";
 import type {
   ProductCard,
   ProductCardFields,
@@ -186,6 +186,59 @@ export interface ImageEditRequest {
 }
 
 export interface ImageEditResult { bytes: Buffer; mimeType: string }
+export interface VideoChannel {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  source: ModelChannelSnapshot;
+  videoOptions?: VideoOptions;
+}
+
+export interface VideoSubmitRequest {
+  channel: VideoChannel;
+  prompt: string;
+  durationSeconds: number;
+  aspectRatio: string;
+  resolution: string;
+  images: string[];
+  videos: string[];
+  generateAudio?: boolean;
+}
+
+export interface VideoSubmitResult {
+  providerTaskId: string;
+  renderedPrompt: string;
+  rawStatus: string;
+}
+
+export interface VideoQueryRequest {
+  channel: VideoChannel;
+  providerTaskId: string;
+}
+
+export interface VideoQueryResult {
+  status: "pending" | "completed" | "failed";
+  progress?: number;
+  downloadUrl?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export interface VideoDownloadRequest extends VideoQueryRequest {
+  downloadUrl?: string;
+}
+
+export interface VideoDownloadResult {
+  bytes: Buffer;
+  mimeType: "video/mp4" | "video/quicktime";
+}
+
+export interface VideoProvider {
+  submitTask(request: VideoSubmitRequest): Promise<VideoSubmitResult>;
+  queryTask(request: VideoQueryRequest): Promise<VideoQueryResult>;
+  downloadVideo(request: VideoDownloadRequest): Promise<VideoDownloadResult>;
+}
+
 export interface ImageProvider { supportsMultipleImages?: boolean; edit(request: ImageEditRequest): Promise<ImageEditResult> }
 
 export interface RagChunkRef { id: string; version: string }

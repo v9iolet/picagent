@@ -8,6 +8,7 @@ import type { ImageEditVersion, ImageEditVersionCompletedListener } from "./imag
 import type {
   CategoryPromptRepository,
   ImageProvider,
+  VideoProvider,
   LlmClient,
   PlanRepository,
   PlatformRepository,
@@ -31,6 +32,7 @@ export interface StudioDependencies {
   storage: StorageAdapter;
   modelSettings?: ModelSettings;
   provider?: ImageProvider;
+  videoProvider?: VideoProvider;
   promptRepository?: PromptRepository;
   platformRepository?: PlatformRepository;
   planRepository?: PlanRepository;

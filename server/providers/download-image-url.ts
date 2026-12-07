@@ -2,17 +2,11 @@ import dns from "node:dns";
 import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import ipaddr from "ipaddr.js";
-import { Agent } from "undici";
+import { createValidatedDispatcher, isPublicAddress, type LookupAddresses } from "./public-url-network.js";
 
 const maxBytes = 32 * 1024 * 1024;
-const globalUnicastV6 = ipaddr.IPv6.parseCIDR("2000::/3");
 const fakeIpRange = ipaddr.IPv4.parseCIDR("198.18.0.0/15");
 const invalidResponse = () => new Error("INVALID_PROVIDER_RESPONSE");
-
-function isPublicAddress(address: string) {
-  const ip = ipaddr.parse(address);
-  return ip.range() === "unicast" && (ip.kind() === "ipv4" || ip.match(globalUnicastV6));
-}
 
 function isFakeIp(address: string) {
   return isIP(address) === 4 && ipaddr.IPv4.parse(address).match(fakeIpRange);
@@ -24,7 +18,7 @@ function dnsServerAddress(server: string) {
 }
 
 interface ImageUrlNetwork {
-  dnsLookup: (hostname: string, callback: (error: NodeJS.ErrnoException | null, addresses: dns.LookupAddress[]) => void) => void;
+  dnsLookup: LookupAddresses;
   getDnsServers: typeof dns.getServers;
   getNetworkInterfaces: typeof networkInterfaces;
 }
@@ -50,26 +44,7 @@ export function createImageUrlDispatcher({
   getDnsServers = dns.getServers,
   getNetworkInterfaces = networkInterfaces,
 }: Partial<ImageUrlNetwork> = {}) {
-  // Validate the answers used by the socket itself, so no second lookup can change the destination.
-  return new Agent({
-    connect: {
-      lookup(hostname, options, callback) {
-        dnsLookup(hostname, (error, addresses) => {
-          if (error) return callback(error, []);
-          let allowed: boolean;
-          try {
-            allowed = canConnect(hostname, addresses, { getDnsServers, getNetworkInterfaces });
-          } catch {
-            return callback(invalidResponse(), []);
-          }
-          if (!allowed) return callback(invalidResponse(), []);
-          const [first] = addresses;
-          if (options.all) callback(null, addresses);
-          else callback(null, first.address, first.family);
-        });
-      },
-    },
-  });
+  return createValidatedDispatcher(dnsLookup, (hostname, addresses) => canConnect(hostname, addresses, { getDnsServers, getNetworkInterfaces }));
 }
 
 const imageUrlDispatcher = createImageUrlDispatcher();
