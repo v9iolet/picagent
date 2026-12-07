@@ -1,3 +1,4 @@
+import { canvasExcludedBatch } from "../../shared/canvas-origin.js";
 import { fail } from "../api-errors.js";
 import { ok, asRecord, type AppResponse } from "../api-response.js";
 import { randomUUID } from "node:crypto";
@@ -63,8 +64,8 @@ export function registerReverseRoutes(router: Router, { deps, reverseRepository 
     const body = asRecord(requestBody, { allowArrays: true });
     let suite = typeof body.targetSuiteId === "string" ? await deps.repository.getSuite(body.targetSuiteId) : null;
     if (typeof body.targetSuiteId === "string" && !suite) return fail("INVALID_SUITE_ID", 404);
-    if (suite?.origin === "replica" || suite?.origin === "aplus") {
-      const label = suite.origin === "aplus" ? "A+详情批次" : "复刻批次";
+    const label = canvasExcludedBatch(suite?.origin);
+    if (label) {
       return fail("INVALID_SUITE_ORIGIN", 400, `${label}不支持导入画布任务`);
     }
     if (!suite) suite = await deps.repository.createSuite(typeof body.name === "string" && body.name.trim() ? body.name.trim() : `爆品图反推 ${new Date().toISOString().slice(0, 10)}`, `${idempotencyKey}:suite`, "canvas");

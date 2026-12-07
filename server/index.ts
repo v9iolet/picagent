@@ -1,3 +1,5 @@
+import { pipeline } from "node:stream/promises";
+import { PostgresViralVideoRepository } from "./repositories/postgres-viral-video-repository.js";
 import { PostgresListingRepository } from "./repositories/postgres-listing-copy-repository.js";
 import http from "node:http";
 import { resolve } from "node:path";
@@ -113,6 +115,7 @@ const app = createSuiteStudioApp({
   pipelineRepository: new PostgresPipelineRepository(pool),
   productCardRepository: new PostgresProductCardRepository(pool),
   productOnboardingRepository: new PostgresProductOnboardingRepository(pool),
+  viralVideoRepository: new PostgresViralVideoRepository(pool),
   replicaRepository: new PostgresReplicaRepository(pool),
   imageEditorApi,
   libraryRepository: new PostgresLibraryRepository(pool),
@@ -131,7 +134,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     const denied = await app.authorize(headers);
     if (denied) {
       req.resume();
-      writeResponse(res, denied);
+      await writeResponse(res, denied);
       return;
     }
   }
@@ -157,14 +160,16 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       encrypted: Boolean((req.socket as { encrypted?: boolean }).encrypted),
     });
   }
-  writeResponse(res, response);
+  await writeResponse(res, response);
 }
 
-function writeResponse(res: http.ServerResponse, response: AppResponse) {
+async function writeResponse(res: http.ServerResponse, response: AppResponse) {
   res.statusCode = response.status;
   for (const [name, value] of Object.entries(response.headers ?? {})) res.setHeader(name, value);
   if (response.headers?.location) {
     res.end();
+  } else if (response.stream) {
+    await pipeline(response.stream, res);
   } else if (response.raw) {
     res.setHeader("content-type", response.headers?.["content-type"] ?? "application/octet-stream");
     res.setHeader("cache-control", response.headers?.["cache-control"] ?? "private, max-age=60");

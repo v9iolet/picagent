@@ -8,7 +8,7 @@ export interface ApiImage {
   currentBaseVersionId: string | null; createdAt: string; originalPreviewUrl: string; thumbnailPreviewUrl: string;
 }
 export interface ApiSuite {
-  id: string; name: string; status: "draft" | "in_progress"; origin?: "suite_studio" | "canvas" | "replica" | "aplus";
+  id: string; name: string; status: "draft" | "in_progress"; origin?: "suite_studio" | "canvas" | "replica" | "aplus" | "viral_video";
   styleOverride?: string | null; styleOverrideUpdatedAt?: string | null;
   coverPreviewUrl?: string | null; inputImageCount?: number; taskCount?: number; isDemo?: boolean;
   createdAt: string; updatedAt: string; inputImages: ApiImage[];

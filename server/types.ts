@@ -12,7 +12,7 @@ import type {
 import type { PromptStage } from "./prompt-library.js";
 
 export type SuiteStatus = "draft" | "in_progress";
-export type SuiteOrigin = "suite_studio" | "canvas" | "replica" | "aplus";
+export type SuiteOrigin = "suite_studio" | "canvas" | "replica" | "aplus" | "viral_video";
 
 export interface Suite {
   id: string;
@@ -106,6 +106,8 @@ export interface PlatformRepository {
 
 export interface StorageObject { key: string; bytes: Buffer; contentType: string }
 export interface StorageAdapter {
+  stat?(key: string): Promise<{ size: number; contentType: string } | null>;
+  getRange?(key: string, start: number, end: number): Promise<import("node:stream").Readable>;
   put(object: StorageObject): Promise<void>;
   get(key: string): Promise<StorageObject | null>;
   previewUrl(key: string): Promise<string>;
@@ -336,7 +338,7 @@ export interface PlanSnapshot {
 }
 
 export type SuitePipelineStatus = "running" | "waiting_base_refine_decision" | "waiting_human_input" | "completed" | "partial_failed" | "failed";
-export type SuitePipelinePhase = "base_refining" | "structure_planning" | "category_prompting" | "image_generating" | "replica_analyzing" | "aplus_planning" | "awaiting_confirmation" | "done";
+export type SuitePipelinePhase = "base_refining" | "structure_planning" | "category_prompting" | "image_generating" | "replica_analyzing" | "aplus_planning" | "viral_scripting" | "video_generating" | "awaiting_confirmation" | "done";
 export interface SuitePipelineRun {
   id: string;
   suiteId: string;

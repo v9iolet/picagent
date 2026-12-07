@@ -1,6 +1,7 @@
+-- On startup, 055 validates the expanded origin, phase and template stage constraints.
 ALTER TABLE suite_workbench.suites
   DROP CONSTRAINT IF EXISTS suites_origin_check,
-  ADD CONSTRAINT suites_origin_check CHECK (origin IN ('suite_studio', 'canvas', 'replica', 'aplus'));
+  ADD CONSTRAINT suites_origin_check CHECK (origin IN ('suite_studio', 'canvas', 'replica', 'aplus')) NOT VALID;
 
 ALTER TABLE suite_workbench.suite_tasks
   DROP CONSTRAINT IF EXISTS suite_tasks_origin_kind_check,
@@ -19,7 +20,7 @@ ALTER TABLE suite_workbench.suite_pipeline_runs
   ADD CONSTRAINT suite_pipeline_runs_current_phase_check CHECK (current_phase IN (
     'base_refining', 'structure_planning', 'category_prompting', 'image_generating',
     'replica_analyzing', 'aplus_planning', 'awaiting_confirmation', 'done'
-  ));
+  )) NOT VALID;
 
 ALTER TABLE prompt_library.prompt_templates
   DROP CONSTRAINT IF EXISTS prompt_templates_stage_check,
@@ -27,7 +28,7 @@ ALTER TABLE prompt_library.prompt_templates
     'base_refine', 'plan', 'structure_plan', 'category_prompt', 'task_image', 'reverse_prompt',
     'listing_copy', 'replica_prompt', 'product_onboarding', 'aplus_plan', 'aplus_module_rule',
     'aplus_image', 'aplus_ai_write'
-  ));
+  )) NOT VALID;
 
 ALTER TABLE prompt_library.prompt_template_versions
   DROP CONSTRAINT IF EXISTS prompt_template_versions_stage_check,
@@ -35,7 +36,7 @@ ALTER TABLE prompt_library.prompt_template_versions
     'base_refine', 'plan', 'structure_plan', 'category_prompt', 'task_image', 'reverse_prompt',
     'listing_copy', 'replica_prompt', 'product_onboarding', 'aplus_plan', 'aplus_module_rule',
     'aplus_image', 'aplus_ai_write'
-  ));
+  )) NOT VALID;
 
 ALTER TABLE suite_workbench.platform_profiles
   ADD COLUMN IF NOT EXISTS detail_size_presets jsonb;

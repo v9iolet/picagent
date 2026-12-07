@@ -1,3 +1,4 @@
+import { canvasExcludedBatch } from "../../shared/canvas-origin.js";
 import { previewStorageObject } from "../http/binary-response.js";
 import { taskVersionView } from "../suite-views.js";
 import { fail, errorMessages } from "../api-errors.js";
@@ -50,7 +51,7 @@ async function withTimeout<T>(promise: Promise<T>, milliseconds: number, code: s
   }
 }
 
-export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveImage }: StudioServices) {
+export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveImage, viralVideoRepository }: StudioServices) {
   const uploadIdempotency = new Map<string, InputImage>();
   const upload = async (suiteId: string, file: UploadFile): Promise<AppResponse> => {
     const suite = await deps.repository.getSuite(suiteId);
@@ -123,10 +124,17 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
     return ok(await deps.repository.createSuite(name, idempotencyKey, origin), 201);
   });
 
+  router.get("/api/suites/:suiteId/video-cover", async ({ params }) => {
+    const suite = await deps.repository.getSuite(params.suiteId);
+    if (suite?.origin !== "viral_video") return fail("INVALID_SUITE_ID", 404);
+    const { coverKey } = await viralVideoRepository.getFeedSummary(suite.id);
+    return coverKey ? previewStorageObject(deps.storage, coverKey) : fail("OBJECT_NOT_FOUND", 404);
+  });
+
   router.get("/api/suites", async ({ query }) => {
     const canvasOnly = query.get("view") === "canvas";
     const suites = await deps.repository.listSuites();
-    const visibleSuites = canvasOnly ? suites.filter(({ origin }) => origin !== "replica" && origin !== "aplus") : suites;
+    const visibleSuites = canvasOnly ? suites.filter(({ origin }) => !canvasExcludedBatch(origin)) : suites;
     const enriched = await Promise.all(visibleSuites.map(async (suite) => {
       const [inputImages, tasks] = await Promise.all([
         deps.repository.getInputImages(suite.id),

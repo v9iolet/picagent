@@ -1,3 +1,4 @@
+import { canvasExcludedBatch } from "../../shared/canvas-origin.js";
 import { useEffect, useState } from "react";
 import { suiteApi, type ApiSuite } from "../api/client";
 import { AppShell } from "../components/AppShell";
@@ -15,7 +16,7 @@ export function CanvasListPage({ navigate }: { navigate: (to: string) => void })
   useEffect(() => {
     let active = true;
     suiteApi.listCanvases()
-      .then((items) => { if (active) setCanvases(items.filter((item) => item.origin !== "replica" && item.origin !== "aplus")); })
+      .then((items) => { if (active) setCanvases(items.filter((item) => !canvasExcludedBatch(item.origin))); })
       .catch(() => { if (active) setLoadError(true); });
     return () => { active = false; };
   }, [loadVersion]);

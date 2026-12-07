@@ -11,7 +11,8 @@ export class MemorySuiteRepository implements SuiteRepository {
   private versions = new Map<string, BaseImageVersion>();
 
   async createSuite(name: string, idempotencyKey?: string, origin: SuiteOrigin = "suite_studio") {
-    const key = idempotencyKey ? JSON.stringify([origin === "aplus", idempotencyKey]) : undefined;
+    const scope = origin === "aplus" || origin === "viral_video" ? origin : "suite";
+    const key = idempotencyKey ? JSON.stringify([scope, idempotencyKey]) : undefined;
     const existingId = key ? this.suiteIdempotency.get(key) : undefined;
     const existing = existingId ? this.suites.get(existingId) : undefined;
     if (existing) return existing;
@@ -24,7 +25,7 @@ export class MemorySuiteRepository implements SuiteRepository {
   async listSuites() { return [...this.suites.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)); }
   async getSuite(id: string) { return this.suites.get(id) ?? null; }
   async findAplusSuiteByIdempotencyKey(key: string) {
-    const id = this.suiteIdempotency.get(JSON.stringify([true, key]));
+    const id = this.suiteIdempotency.get(JSON.stringify(["aplus", key]));
     return id ? this.getSuite(id) : null;
   }
   async renameSuite(suiteId: string, name: string) {

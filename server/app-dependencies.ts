@@ -1,3 +1,4 @@
+import type { ViralVideoRepository } from "./repositories/viral-video-repository.js";
 import type { AuthService } from "./auth/auth-service.js";
 import type { RequestHeaders, TrustProxy } from "./auth/request-meta.js";
 import type { ListingRepository } from "./listing-copy.js";
@@ -39,6 +40,7 @@ export interface StudioDependencies {
   pipelineRepository?: PipelineRepository;
   productCardRepository?: ProductCardRepository;
   productOnboardingRepository?: ProductOnboardingRepository;
+  viralVideoRepository?: ViralVideoRepository;
   replicaRepository?: ReplicaRepository;
   ragClient?: RagClient;
   llmClient?: LlmClient;

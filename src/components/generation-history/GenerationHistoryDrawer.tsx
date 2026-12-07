@@ -300,7 +300,7 @@ export function GenerationHistoryDrawer({
                         <span className="gh-item-meta">
                           {isCurrent && <span className="gh-current-badge">当前</span>}
                           {meta}
-                          <span className="gh-meta-count">{count} 张</span>
+                          <span className="gh-meta-count">{item.suite.origin === "viral_video" ? `已完成 ${item.completedCount ?? 0}/${count} 条` : `${count} 张`}</span>
                           {timeLabel && <time dateTime={item.suite.createdAt}>{timeLabel}</time>}
                         </span>
                       </span>
