@@ -1,12 +1,11 @@
 import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
 import { randomUUID } from "node:crypto";
 import type { Dispatcher } from "undici";
 import { providerBaseUrl } from "../model-settings.js";
 import { logObservation } from "../observability.js";
 import { failModelArchive, finishModelArchive, startModelArchive } from "../prompt-archive.js";
 import type { VideoChannel, VideoDownloadRequest, VideoDownloadResult, VideoProvider, VideoQueryRequest, VideoQueryResult, VideoSubmitRequest, VideoSubmitResult } from "../types.js";
-import { isPublicAddress } from "./public-url-network.js";
+import { canConnect } from "./public-url-network.js";
 import { parseProviderJson } from "./provider-json.js";
 import { downloadProviderVideo } from "./video-download.js";
 import { buildVideoSubmitBody, VideoProviderError } from "./video-protocol.js";
@@ -29,12 +28,29 @@ function object(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? value as Record<string, unknown> : {};
 }
 
+const knownErrorPattern = new RegExp(`\\b(${[...messages.keys()].join("|")})\\b`, "i");
+const internalErrorCodes = new Set([
+  "INVALID_VIDEO_RESPONSE", "UNSAFE_VIDEO_URL", "VIDEO_REFERENCE_LIMIT_EXCEEDED",
+  "INVALID_VIDEO_REFERENCE", "INVALID_VIDEO_OPTIONS", "INVALID_VIDEO_PROMPT", "PUBLIC_MEDIA_URL_REQUIRED",
+  "VIDEO_PROMPT_TOO_LONG", "VIDEO_DOWNLOAD_FAILED", "VIDEO_DOWNLOAD_TOO_LARGE",
+  "VIDEO_REDIRECT_LIMIT_EXCEEDED", "VIDEO_PROVIDER_TIMEOUT",
+]);
+
+function observableCode(code: string) {
+  if (internalErrorCodes.has(code)) return code;
+  const normalized = code.toLowerCase();
+  return messages.has(normalized) ? normalized : "VIDEO_PROVIDER_FAILED";
+}
+
 function upstreamError(data: Record<string, unknown>) {
   const error = object(data.error);
-  const reason = [error.message, data.error, data.failure_reason, data.failed_reason, data.fail_reason, data.reason, data.message].find(v => typeof v === "string");
-  const prefix = typeof reason === "string" ? reason.trim().match(/^\[?([a-z][a-z0-9_]+)\b/i)?.[1] : undefined;
-  const errorCode = typeof error.code === "string" && error.code ? error.code : prefix ?? "VIDEO_PROVIDER_FAILED";
-  return { errorCode, errorMessage: messages.get(errorCode) ?? "上游视频任务失败，请稍后重试" };
+  const reasons = [error.message, data.error, data.failure_reason, data.failed_reason, data.fail_reason, data.reason, data.message]
+    .filter((value): value is string => typeof value === "string");
+  const explicit = typeof error.code === "string" ? error.code.trim() : "";
+  const known = messages.has(explicit.toLowerCase()) ? explicit : reasons.join(" ").match(knownErrorPattern)?.[1];
+  const prefix = reasons[0]?.trim().match(/^\[?([a-z][a-z0-9_]*_[a-z0-9_]+)\]?(?:\s*:|$)/i)?.[1];
+  const errorCode = known?.toLowerCase() || explicit || prefix || "VIDEO_PROVIDER_FAILED";
+  return { errorCode, errorMessage: messages.get(errorCode.toLowerCase()) ?? "上游视频任务失败，请稍后重试" };
 }
 
 function invalidResponse() {
@@ -52,7 +68,7 @@ function taskEndpoint(request: VideoQueryRequest) {
 
 function parseStatus(data: Record<string, unknown>): VideoQueryResult {
   const status = String(data.status).toLowerCase();
-  const progress = typeof data.progress === "number" ? { progress: data.progress } : {};
+  const progress = typeof data.progress === "number" && Number.isFinite(data.progress) ? { progress: data.progress } : {};
   if (["queued", "in_progress", "processing", "running", "submitted"].includes(status)) return { status: "pending", ...progress };
   if (["failed", "cancelled", "canceled"].includes(status)) return { status: "failed", ...progress, ...upstreamError(data) };
   if (!["completed", "succeeded"].includes(status)) throw invalidResponse();
@@ -83,15 +99,17 @@ async function observe<T extends Result>(flow: string, channel: VideoChannel, in
     const status = "status" in result ? result.status : "rawStatus" in result ? safeLabel(result.rawStatus, channel.apiKey) : "completed";
     const failureCode = "errorCode" in result && result.errorCode ? result.errorCode : undefined;
     const output = { ...fields, status, durationMs: Date.now() - started,
-      ...(failureCode ? { errorCode: messages.has(failureCode) ? failureCode : "VIDEO_PROVIDER_FAILED" } : {}) };
+      ...(failureCode ? { errorCode: observableCode(failureCode) } : {}) };
     const files = "bytes" in result ? [{ label: "video", mimeType: result.mimeType, bytes: result.bytes,
       filename: result.mimeType === "video/mp4" ? "video.mp4" : "video.mov" }] : [];
     // An archive write failure must not turn an accepted paid submission into a retry.
     await finishModelArchive(archive, output, files).catch(() => logObservation("video.archive_failed", fields));
     logObservation("video.provider", output);
     return result;
-  } catch (error) {
-    const code = error instanceof VideoProviderError ? safeLabel(error.code, channel.apiKey) : "VIDEO_PROVIDER_FAILED";
+  } catch (cause) {
+    const error = cause instanceof Error && cause.name === "TimeoutError"
+      ? new VideoProviderError("VIDEO_PROVIDER_TIMEOUT", "视频服务请求超时，请稍后重试") : cause;
+    const code = error instanceof VideoProviderError ? observableCode(error.code) : "VIDEO_PROVIDER_FAILED";
     const output = { ...fields, status: "failed", errorCode: code, durationMs: Date.now() - started };
     await failModelArchive(archive, new Error(code), output).catch(() => logObservation("video.archive_failed", fields));
     logObservation("video.provider", output);
@@ -104,6 +122,7 @@ export class VibeApiVideoProvider implements VideoProvider {
     private readonly fetcher = fetch,
     private readonly downloadDispatcher?: Dispatcher,
     private readonly resolveReferenceHost = (host: string) => lookup(host, { all: true }),
+    private readonly downloadTimeoutMs?: number,
   ) {}
 
   private async json(channel: VideoChannel, url: string, body?: ReturnType<typeof buildVideoSubmitBody>) {
@@ -131,9 +150,9 @@ export class VibeApiVideoProvider implements VideoProvider {
       // The gateway fetches these links from its own network. Reject private answers visible here as well.
       const hosts = new Set([...request.images, ...request.videos].filter(raw => !raw.startsWith("data:"))
         .map(raw => new URL(raw).hostname.replace(/^\[|\]$/g, "")));
-      await Promise.all([...hosts].filter(host => !isIP(host)).map(async host => {
+      await Promise.all([...hosts].map(async host => {
         const addresses = await this.resolveReferenceHost(host);
-        if (!addresses.length || !addresses.every(({ address }) => isPublicAddress(address))) {
+        if (!canConnect(host, addresses)) {
           throw new VideoProviderError("UNSAFE_VIDEO_URL", "参考素材主机解析到不安全的地址");
         }
       }));
@@ -149,6 +168,6 @@ export class VibeApiVideoProvider implements VideoProvider {
 
   downloadVideo(request: VideoDownloadRequest) {
     return observe("download", request.channel, {}, () =>
-      downloadProviderVideo(request, new URL(taskEndpoint(request) + "/content"), this.fetcher, this.downloadDispatcher));
+      downloadProviderVideo(request, new URL(taskEndpoint(request) + "/content"), this.fetcher, this.downloadDispatcher, this.downloadTimeoutMs));
   }
 }

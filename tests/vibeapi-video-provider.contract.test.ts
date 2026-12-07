@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { createServer, type RequestListener } from "node:http";
 import { once } from "node:events";
-import { tmpdir } from "node:os";
+import dns from "node:dns";
+import net from "node:net";
+import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { afterEach, test, type TestContext } from "node:test";
@@ -19,7 +21,7 @@ afterEach(() => {
   if (previousDir === undefined) delete process.env.MODEL_ARCHIVE_DIR; else process.env.MODEL_ARCHIVE_DIR = previousDir;
 });
 
-async function fixture(t: TestContext, handler: RequestListener) {
+async function fixture(t: TestContext, handler: RequestListener, downloadTimeoutMs?: number) {
   process.env.MODEL_ARCHIVE_MODE = "off";
   const server = createServer(handler);
   server.listen(0, "127.0.0.1");
@@ -37,7 +39,7 @@ async function fixture(t: TestContext, handler: RequestListener) {
   return { provider: new VibeApiVideoProvider(fetcher, agent, async host => {
     assert.equal(host, "cdn.test");
     return [{ address: "1.1.1.1", family: 4 }];
-  }), channel, port, task: { channel, providerTaskId: "task/id" } };
+  }, downloadTimeoutMs), fetcher, channel, port, task: { channel, providerTaskId: "task/id" } };
 }
 
 test("submit and poll using the gateway wire protocol, normalize all states and failures", async t => {
@@ -112,7 +114,7 @@ test("content auth, CDN redirect and direct URL, private redirects and invalid c
   assert.equal((await provider.downloadVideo({ ...task, downloadUrl: location })).mimeType, "video/quicktime");
   location = content;
   await assert.rejects(provider.downloadVideo(task), { code: "VIDEO_REDIRECT_LIMIT_EXCEEDED" });
-  for (const host of ["127.0.0.1", "10.0.0.5", "192.168.0.1", "169.254.0.1", "0.0.0.0", "100.64.0.2", "[::1]", "localhost", "user:pass@cdn.test"]) {
+  for (const host of ["127.0.0.1", "10.0.0.5", "192.168.0.1", "169.254.0.1", "0.0.0.0", "100.64.0.2", "[::1]", "[::ffff:127.0.0.1]", "198.18.0.125", "1.1.1.1", "localhost", "user:pass@cdn.test"]) {
     location = `http://${host}/video`;
     await assert.rejects(provider.downloadVideo(task), { code: "UNSAFE_VIDEO_URL" });
   }
@@ -202,4 +204,111 @@ test("private reference DNS is rejected before POST and HTTP failures keep their
     aspectRatio: "9:16", images: ["https://cdn.test/image"], videos: [] }), { code: "UNSAFE_VIDEO_URL" });
   await assert.rejects(provider.queryTask(task), { code: "input_format_unsupported", message: /格式不受支持/ });
   assert.equal(submissions, 1);
+});
+
+test("classifies free text, explicit codes and delimited prefixes without archiving unknown codes", async t => {
+  let status = 200;
+  let error: unknown;
+  const { task, provider } = await fixture(t, (_req, res) => res.writeHead(status).end(JSON.stringify({ status: "failed", error })));
+  for (const message of ["Invalid API key", "Rate limit exceeded", "Task: prefixed_input_download_failed_suffix", "Unknown_error without delimiter"]) {
+    error = { message };
+    assert.equal((await provider.queryTask(task)).errorCode, "VIDEO_PROVIDER_FAILED");
+  }
+  for (error of [{ message: "Task failed: INPUT_DOWNLOAD_FAILED" }, { code: "InPuT_Download_Failed" },
+    { code: "generic", message: "Task failed: [Input_Download_Failed]" }]) {
+    const result = await provider.queryTask(task);
+    assert.equal(result.errorCode, "input_download_failed");
+    assert.match(result.errorMessage!, /参考素材下载失败/);
+  }
+  process.env.MODEL_ARCHIVE_MODE = "metadata";
+  const dir = process.env.MODEL_ARCHIVE_DIR = await mkdtemp(join(tmpdir(), "video-unknown-error-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const logs: string[] = [];
+  const write = process.stdout.write.bind(process.stdout);
+  t.mock.method(process.stdout, "write", (chunk: string | Buffer, ...args: unknown[]) => {
+    if (typeof chunk === "string" && chunk.includes('"event":"video.provider"')) { logs.push(chunk); return true; }
+    return Reflect.apply(write, process.stdout, [chunk, ...args]);
+  });
+  const unknown = "tenant_specific_secret";
+  error = { message: `[${unknown}]: details` };
+  assert.equal((await provider.queryTask(task)).errorCode, unknown);
+  status = 400;
+  await assert.rejects(provider.queryTask(task), { code: unknown });
+  const paths = await readdir(dir, { recursive: true });
+  const archives = await Promise.all(paths.filter(p => p.endsWith(".json")).map(p => readFile(join(dir, p), "utf8")));
+  assert.equal(archives.length, 4);
+  assert.deepEqual(logs.map(log => JSON.parse(log).errorCode), ["VIDEO_PROVIDER_FAILED", "VIDEO_PROVIDER_FAILED"]);
+  assert.ok(![...logs, ...archives].join("").includes(unknown));
+});
+
+test("separate deadlines for submit, poll and download, with a configurable streaming timeout", async t => {
+  const timeout = t.mock.method(AbortSignal, "timeout");
+  const { task, provider, channel } = await fixture(t, (req, res) => {
+    if (req.method === "POST") res.end('{"id":"task/id"}');
+    else if (!req.url?.endsWith("/content")) res.end('{"status":"running","progress":1e999}');
+    else res.end(bytes);
+  });
+  await provider.submitTask({ channel, prompt: "test", durationSeconds: 5, resolution: "768P", aspectRatio: "9:16", images: [], videos: [] });
+  assert.deepEqual(await provider.queryTask(task), { status: "pending" });
+  await provider.downloadVideo(task);
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments[0]), [30000, 30000, 180000]);
+  const slow = await fixture(t, (_req, res) => res.write(bytes), 100);
+  await assert.rejects(slow.provider.downloadVideo(slow.task), { code: "VIDEO_PROVIDER_TIMEOUT" });
+  assert.equal(timeout.mock.calls.at(-1)?.arguments[0], 100);
+});
+
+test("reference preflight accepts detected TUN pool answers and rejects local endpoints and unconfigured pools", async t => {
+  let posts = 0;
+  const { channel, fetcher } = await fixture(t, (_req, res) => { posts++; res.end('{"id":"task"}'); });
+  let address = "198.18.0.125";
+  let dnsServers = ["198.18.0.1:53"];
+  t.mock.method(dns, "getServers", () => dnsServers);
+  t.mock.method(os, "networkInterfaces", () => ({}));
+  const provider = new VibeApiVideoProvider(fetcher, undefined, async () => [{ address, family: 4 }]);
+  const request = { channel, prompt: "test", durationSeconds: 5, resolution: "768P", aspectRatio: "9:16",
+    images: ["https://cdn.test/image"], videos: [] };
+  assert.equal((await provider.submitTask(request)).providerTaskId, "task");
+  for (address of ["198.18.0.1", "198.18.0.0", "198.19.255.255", "10.0.0.1"]) {
+    await assert.rejects(provider.submitTask(request), { code: "UNSAFE_VIDEO_URL" });
+  }
+  address = "198.18.0.125";
+  dnsServers = ["8.8.8.8"];
+  await assert.rejects(provider.submitTask(request), { code: "UNSAFE_VIDEO_URL" });
+  assert.equal(posts, 1);
+});
+
+test("failed stream cleanup preserves the intended rejection", async t => {
+  const { task } = await fixture(t, () => assert.fail("unexpected HTTP request"));
+  const response = new Response(new ReadableStream({ cancel() { throw new Error("cleanup failed"); } }),
+    { headers: { "content-length": String(120 * 1024 * 1024 + 1) } });
+  const provider = new VibeApiVideoProvider(async () => response);
+  await assert.rejects(provider.downloadVideo(task), { code: "VIDEO_DOWNLOAD_TOO_LARGE" });
+});
+
+test("video download socket accepts a detected TUN mapping but rejects the DNS endpoint itself", async t => {
+  const { task } = await fixture(t, (_req, res) => res.end(bytes));
+  const connect = net.connect;
+  // Route only accepted DNS answers to the loopback fixture.
+  t.mock.method(net, "connect", options => {
+    assert.equal(options.host, "gateway.test");
+    return connect({ ...options, lookup(host, flags, callback) {
+      options.lookup(host, flags, error => {
+        if (error) return callback(error);
+        if (flags.all) callback(null, [{ address: "127.0.0.1", family: 4 }]);
+        else callback(null, "127.0.0.1", 4);
+      });
+    } });
+  });
+  for (const address of ["198.18.0.125", "198.18.0.1"]) {
+    const dispatcher = createPublicUrlDispatcher((_host, cb) => cb(null, [{ address, family: 4 }]), {
+      getDnsServers: () => ["198.18.0.1:53"], getNetworkInterfaces: () => ({}),
+    });
+    try {
+      const pending = new VibeApiVideoProvider(fetch, dispatcher).downloadVideo(task);
+      if (address === "198.18.0.125") assert.deepEqual((await pending).bytes, bytes);
+      else await assert.rejects(pending, { code: "UNSAFE_VIDEO_URL" });
+    } finally {
+      await dispatcher.close();
+    }
+  }
 });

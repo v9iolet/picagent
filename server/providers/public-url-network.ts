@@ -1,4 +1,6 @@
 import dns from "node:dns";
+import { isIP } from "node:net";
+import os from "node:os";
 import ipaddr from "ipaddr.js";
 import { Agent } from "undici";
 
@@ -10,11 +12,40 @@ export function isPublicAddress(address: string) {
   return ip.range() === "unicast" && (ip.kind() === "ipv4" || ip.match(globalUnicastV6));
 }
 
-export function createPublicUrlDispatcher(dnsLookup: LookupAddresses = (host, callback) => dns.lookup(host, { all: true }, callback)) {
-  return createValidatedDispatcher(dnsLookup, (_, addresses) => addresses.length > 0 && addresses.every(({ address }) => isPublicAddress(address)));
+const fakeIpRange = ipaddr.IPv4.parseCIDR("198.18.0.0/15");
+const systemNetwork = { getDnsServers: () => dns.getServers(), getNetworkInterfaces: () => os.networkInterfaces() };
+
+function isFakeIp(address: string) {
+  return isIP(address) === 4 && ipaddr.IPv4.parse(address).match(fakeIpRange);
 }
 
-export function createValidatedDispatcher(dnsLookup: LookupAddresses, validate: (host: string, addresses: dns.LookupAddress[]) => boolean) {
+function dnsServerAddress(server: string) {
+  // Node accepts IPv4:port and [IPv6]:port, as well as bare addresses.
+  return server.match(/^\[([^\]]+)\](?::\d+)?$/)?.[1] ?? server.replace(/^(\d+(?:\.\d+){3}):\d+$/, "$1");
+}
+
+export interface LocalNetwork {
+  getDnsServers: typeof dns.getServers;
+  getNetworkInterfaces: typeof os.networkInterfaces;
+}
+
+export function canConnect(hostname: string, addresses: dns.LookupAddress[], network: LocalNetwork = systemNetwork) {
+  if (!addresses.length) return false;
+  const restricted = addresses.filter(({ address }) => !isPublicAddress(address));
+  if (!restricted.length) return true;
+  if (isIP(hostname) || restricted.some(({ address }) =>
+    !isFakeIp(address) || address === "198.18.0.0" || address === "198.19.255.255"
+  )) return false;
+
+  // The exception requires a local TUN/DNS address in the benchmark range.
+  const localAddresses = [
+    ...network.getDnsServers().map(dnsServerAddress),
+    ...Object.values(network.getNetworkInterfaces()).flatMap((entries) => entries?.map(({ address }) => address) ?? []),
+  ].map((address) => ipaddr.process(address).toString());
+  return localAddresses.some(isFakeIp) && addresses.every(({ address }) => !localAddresses.includes(ipaddr.process(address).toString()));
+}
+
+export function createPublicUrlDispatcher(dnsLookup: LookupAddresses = (host, callback) => dns.lookup(host, { all: true }, callback), network: LocalNetwork = systemNetwork) {
   // Validate the answers used by the socket itself, so no second lookup can change the destination.
   return new Agent({
     connect: {
@@ -23,7 +54,7 @@ export function createValidatedDispatcher(dnsLookup: LookupAddresses, validate: 
           if (error) return callback(error, []);
           let allowed: boolean;
           try {
-            allowed = validate(hostname, addresses);
+            allowed = canConnect(hostname, addresses, network);
           } catch {
             return callback(new Error("INVALID_PROVIDER_RESPONSE"), []);
           }

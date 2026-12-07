@@ -1,50 +1,17 @@
 import dns from "node:dns";
 import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
-import ipaddr from "ipaddr.js";
-import { createValidatedDispatcher, isPublicAddress, type LookupAddresses } from "./public-url-network.js";
+import { createPublicUrlDispatcher, type LocalNetwork, isPublicAddress, type LookupAddresses } from "./public-url-network.js";
 
 const maxBytes = 32 * 1024 * 1024;
-const fakeIpRange = ipaddr.IPv4.parseCIDR("198.18.0.0/15");
 const invalidResponse = () => new Error("INVALID_PROVIDER_RESPONSE");
-
-function isFakeIp(address: string) {
-  return isIP(address) === 4 && ipaddr.IPv4.parse(address).match(fakeIpRange);
-}
-
-function dnsServerAddress(server: string) {
-  // Node accepts IPv4:port and [IPv6]:port, as well as bare addresses.
-  return server.match(/^\[([^\]]+)\](?::\d+)?$/)?.[1] ?? server.replace(/^(\d+(?:\.\d+){3}):\d+$/, "$1");
-}
-
-interface ImageUrlNetwork {
-  dnsLookup: LookupAddresses;
-  getDnsServers: typeof dns.getServers;
-  getNetworkInterfaces: typeof networkInterfaces;
-}
-
-function canConnect(hostname: string, addresses: dns.LookupAddress[], network: Pick<ImageUrlNetwork, "getDnsServers" | "getNetworkInterfaces">) {
-  if (!addresses.length) return false;
-  const restricted = addresses.filter(({ address }) => !isPublicAddress(address));
-  if (!restricted.length) return true;
-  if (isIP(hostname) || restricted.some(({ address }) =>
-    !isFakeIp(address) || address === "198.18.0.0" || address === "198.19.255.255"
-  )) return false;
-
-  // The exception requires a local TUN/DNS address in the benchmark range.
-  const localAddresses = [
-    ...network.getDnsServers().map(dnsServerAddress),
-    ...Object.values(network.getNetworkInterfaces()).flatMap((entries) => entries?.map(({ address }) => address) ?? []),
-  ].map((address) => ipaddr.process(address).toString());
-  return localAddresses.some(isFakeIp) && addresses.every(({ address }) => !localAddresses.includes(ipaddr.process(address).toString()));
-}
 
 export function createImageUrlDispatcher({
   dnsLookup = (hostname, callback) => dns.lookup(hostname, { all: true }, callback),
   getDnsServers = dns.getServers,
   getNetworkInterfaces = networkInterfaces,
-}: Partial<ImageUrlNetwork> = {}) {
-  return createValidatedDispatcher(dnsLookup, (hostname, addresses) => canConnect(hostname, addresses, { getDnsServers, getNetworkInterfaces }));
+}: Partial<LocalNetwork & { dnsLookup: LookupAddresses }> = {}) {
+  return createPublicUrlDispatcher(dnsLookup, { getDnsServers, getNetworkInterfaces });
 }
 
 const imageUrlDispatcher = createImageUrlDispatcher();

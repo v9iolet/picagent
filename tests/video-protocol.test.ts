@@ -39,3 +39,22 @@ test("reference bounds, public URLs, prompt length and integer duration checked 
   assert.deepEqual(buildVideoSubmitBody({ ...req, prompt: "ok", images: [], videos: [] }),
     { model: req.channel.model, prompt: "ok", aspect_ratio: "9:16", seconds: "5" });
 });
+
+test("two-digit placeholders and mixed native references leave email addresses intact", () => {
+  const prompt = "{{IMAGE_10}}/{{IMAGE_1}}/<Picture 2>/@Video1 mail+tag@Image42.test";
+  assert.equal(renderVideoPromptPlaceholders(prompt, "minimax-h3", 10, 1),
+    "<Picture 10>/<Picture 1>/<Picture 2>/<Video 1> mail+tag@Image42.test");
+  assert.equal(renderVideoPromptPlaceholders(prompt, "doubao-seedance-2-5", 10, 1),
+    "@Image10/@Image1/@Image2/@Video1 mail+tag@Image42.test");
+});
+
+test("reject blank prompts, unsupported Seedance resolution and channel-disallowed H3 base64", () => {
+  const seedance = request("doubao-seedance-2-0-fast");
+  for (const prompt of ["", " \t\n"]) {
+    assert.throws(() => buildVideoSubmitBody({ ...seedance, prompt }), { code: "INVALID_VIDEO_PROMPT" });
+  }
+  assert.throws(() => buildVideoSubmitBody({ ...seedance, resolution: "1080p" }), { code: "INVALID_VIDEO_OPTIONS" });
+  const h3 = request("MiniMax-H3");
+  h3.channel.videoOptions.requiresPublicMediaUrl = "all_media";
+  assert.throws(() => buildVideoSubmitBody({ ...h3, images: ["data:image/png;base64,YWJj"] }), { code: "PUBLIC_MEDIA_URL_REQUIRED" });
+});

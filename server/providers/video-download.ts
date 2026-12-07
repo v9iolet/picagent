@@ -4,13 +4,14 @@ import { createPublicUrlDispatcher } from "./public-url-network.js";
 import { publicVideoUrl, VideoProviderError } from "./video-protocol.js";
 
 const publicDispatcher = createPublicUrlDispatcher();
+const defaultDownloadTimeoutMs = 180_000;
 const maxBytes = 120 * 1024 * 1024;
 const tooLarge = () => new VideoProviderError("VIDEO_DOWNLOAD_TOO_LARGE", "成片超过 120 MiB 下载上限");
 const invalid = () => new VideoProviderError("INVALID_VIDEO_RESPONSE", "上游未返回有效的 MP4 或 MOV 视频");
 
 async function readVideo(response: Response): Promise<VideoDownloadResult> {
   if (!response.ok || Number(response.headers.get("content-length")) > maxBytes) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     throw response.ok ? tooLarge() : new VideoProviderError("VIDEO_DOWNLOAD_FAILED", "成片下载失败");
   }
   const reader = response.body?.getReader();
@@ -22,7 +23,7 @@ async function readVideo(response: Response): Promise<VideoDownloadResult> {
     if (done) break;
     length += value.byteLength;
     if (length > maxBytes) {
-      await reader.cancel();
+      await reader.cancel().catch(() => undefined);
       throw tooLarge();
     }
     chunks.push(value);
@@ -32,9 +33,9 @@ async function readVideo(response: Response): Promise<VideoDownloadResult> {
   return { bytes, mimeType: bytes.toString("latin1", 8, 12) === "qt  " ? "video/quicktime" : "video/mp4" };
 }
 
-export async function downloadProviderVideo(request: VideoDownloadRequest, content: URL, fetcher: typeof fetch, dispatcher: Dispatcher = publicDispatcher) {
+export async function downloadProviderVideo(request: VideoDownloadRequest, content: URL, fetcher: typeof fetch, dispatcher: Dispatcher = publicDispatcher, timeoutMs = defaultDownloadTimeoutMs) {
   let url = publicVideoUrl(request.downloadUrl ?? content.href, content);
-  const signal = AbortSignal.timeout(30_000);
+  const signal = AbortSignal.timeout(timeoutMs);
   for (let hop = 0; hop <= 5; hop++) {
     const headers = new Headers();
     if (url.origin === content.origin && url.pathname === content.pathname) {
@@ -48,7 +49,7 @@ export async function downloadProviderVideo(request: VideoDownloadRequest, conte
       throw error;
     });
     if (![301, 302, 303, 307, 308].includes(response.status)) return readVideo(response);
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     const location = response.headers.get("location");
     if (!location) throw invalid();
     url = publicVideoUrl(location, url);
