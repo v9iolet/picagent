@@ -171,7 +171,8 @@ export interface BaseGenerationSuccessInput {
 export interface ImageEditRequest {
   requestId?: string;
   flow?: string;
-  endpoint: "/v1/images/edits";
+  endpoint: "/v1/images/edits" | "/v1/images/generations";
+  aspectRatio?: string;
   image: Buffer;
   imageMimeType: string;
   imageFilename: string;
@@ -252,7 +253,7 @@ export interface RagClient {
 }
 export interface PlanLlmInput {
   requestId?: string; templateVersionId: string; templateBody: string; userPromptTemplate?: string; dynamicInput: Record<string, unknown>; humanInput: Record<string, unknown>;
-  chunks: RagChunk[]; inputImageIds: string[]; baseVersionIds: string[]; visionImages?: PlanVisionImage[]; platformProfile?: PlatformProfile; flow?: "plan" | "category-prompt" | "listing-copy" | "aplus-plan";
+  chunks: RagChunk[]; inputImageIds: string[]; baseVersionIds: string[]; visionImages?: PlanVisionImage[]; platformProfile?: PlatformProfile; flow?: "plan" | "category-prompt" | "listing-copy" | "aplus-plan" | "viral-video-creator";
   userPrompt?: string;
 }
 export type AplusAiWriteLlmInput = AiWriteLlmInput;

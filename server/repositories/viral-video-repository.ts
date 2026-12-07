@@ -1,4 +1,5 @@
 import type { HookRepository } from "./viral-hook-repository.js";
+import type { CreatorRecord, CreatorQuery } from "../viral-video/creator-record.js";
 type Snapshot = Record<string, unknown>;
 
 export interface ViralBatch {
@@ -66,6 +67,10 @@ export interface ViralFeedSummary {
 }
 
 export interface ViralVideoRepository extends HookRepository {
+  listCreators(query: CreatorQuery): Promise<CreatorRecord[]>;
+  getCreator(id: string): Promise<CreatorRecord | null>;
+  addCreator(record: CreatorRecord): Promise<void>;
+  deleteCreator(id: string): Promise<boolean>;
   createBatch(batch: ViralBatch, images: ViralProductImage[]): Promise<void>;
   getBatch(suiteId: string): Promise<ViralBatch | null>;
   listProductImages(suiteId: string): Promise<ViralProductImage[]>;

@@ -60,7 +60,8 @@ export class GptImageProvider implements ImageProvider {
 
   async edit(request: ImageEditRequest) {
     const protocol = detectImageProtocol(this.baseUrl, request.model);
-    const endpoint = imageEndpoint(protocol, new URL(this.baseUrl), request.model);
+    const textOnly = request.endpoint === "/v1/images/generations";
+    const endpoint = imageEndpoint(protocol, new URL(this.baseUrl), request.model, textOnly);
     const provider = PROVIDER_NAMES[protocol];
     const flow = request.flow ?? "image-edit";
     const attributes = { flow, provider, model: request.model, endpoint: endpoint.href };
@@ -68,7 +69,7 @@ export class GptImageProvider implements ImageProvider {
     const requestId = request.requestId ?? randomUUID();
     const legacyImage = { bytes: request.image, mimeType: request.imageMimeType, filename: request.imageFilename, role: "product" };
     // 非空的旧版单图仍作回退。新协议可用空的旧版 buffer 表示文生图。
-    const images = request.images?.length ? request.images
+    const images = textOnly ? [] : request.images?.length ? request.images
       : protocol === "openai-images-edits" || request.image.length ? [legacyImage] : [];
     const observation = startGeneration("image.edit", {
       prompt: request.prompt,
@@ -118,7 +119,7 @@ export class GptImageProvider implements ImageProvider {
         // 只在中转渠道明确返回 404 时尝试另一条路径，且不等待被丢弃的响应体。
         void response.body?.cancel().catch(() => undefined);
         controller.signal.throwIfAborted();
-        fallbackEndpoint = imageEndpoint("openai-images-edits", new URL(this.baseUrl), request.model);
+        fallbackEndpoint = imageEndpoint("openai-images-edits", new URL(this.baseUrl), request.model, textOnly);
         httpStatus = undefined;
         response = await post("openai-images-edits", fallbackEndpoint);
         httpStatus = response.status;

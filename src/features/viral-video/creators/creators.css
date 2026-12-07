@@ -1,0 +1,22 @@
+.creator-section, .creator-dialog form { display: grid; gap: .75rem; }
+.creator-section header, .creator-dialog header, .creator-section nav, .creator-dialog li { display: flex; align-items: center; gap: .5rem; }
+.creator-selection, .creator-manage, .creator-dialog header button, .creator-dialog li button { margin-inline-start: auto; }
+.creator-selection { padding: .3rem .6rem; background: #e8f3ed; border-radius: 1rem; }
+.creator-section button, .creator-dialog button { cursor: pointer; }
+.creator-section [aria-pressed="true"] { outline: 2px solid #227354; outline-offset: -2px; }
+.creator-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(84px,1fr)); gap: .5rem; }
+.creator-card, .creator-upload { position: relative; min-width: 0; }
+.creator-card > button:first-child { display: grid; gap: .25rem; padding: .25rem; width: 100%; }
+.creator-card img { width: 100%; aspect-ratio: 3/4; object-fit: cover; }
+.creator-card span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.creator-remove { position: absolute; top: .35rem; right: .35rem; border-radius: 50%; }
+.creator-preview { position: fixed; width: min(480px,calc(100vw - 16px)); height: min(480px,calc(100vh - 16px)); object-fit: contain; background: white; border-radius: .6rem; box-shadow: 0 8px 32px #0003; pointer-events: none; z-index: 1000; }
+.creator-fields { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.creator-fields label, .creator-section > label, .creator-dialog form > label { display: grid; gap: .25rem; }
+.creator-upload { display: grid; place-items: center; min-height: 6rem; border: 1px dashed #81988a; cursor: pointer; }
+.creator-upload input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.creator-upload:focus-within { outline: 2px solid #227354; }
+.creator-dialog { width: min(28rem,90vw); max-height: 80vh; overflow: auto; padding: 1.25rem; border: 1px solid #c5d2c9; border-radius: .75rem; }
+.creator-dialog::backdrop { background: #10271e66; }
+.creator-dialog fieldset label { display: inline-flex; align-items: center; padding: .25rem; }
+.creator-dialog ul { padding: 0; }

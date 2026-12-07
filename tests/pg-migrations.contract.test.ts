@@ -3638,3 +3638,30 @@ test("057 seeds match memory and replay preserves edits and soft deletion", { sk
     assert.equal((await repo.listHooks("all", null, 50)).length, seeds.length-1);
   });
 });
+
+test("达人种子与内存一致，重放保留预设维护结果", { skip }, async () => {
+  const { creatorSeeds } = await import("../server/viral-video/creator-seeds.js");
+  await withMigratedSchemas(async ({ pool }) => {
+    const repo = new PostgresViralVideoRepository(pool);
+    const query = { scope: "system" as const, market: null, afterId: null, afterTime: null, limit: 50 };
+    const initial = await repo.listCreators(query);
+    assert.deepEqual(initial.map(row => ({ ...row, createdAt: new Date(row.createdAt).toISOString() })), creatorSeeds);
+    for (const id of [initial[1].id, initial[0].id]) {
+      await repo.addCreator({ ...initial[0], id: id.replace(/^58/, "ff"), sourceKind: "personal_upload",
+        objectKey: "viral-creators/test/image", thumbnailObjectKey: "viral-creators/test/thumb", externalImageUrl: null });
+    }
+    const [latest] = await repo.listCreators({ ...query, scope: "mine", limit: 1 });
+    const remaining = await repo.listCreators({ ...query, scope: "mine", afterId: latest.id, afterTime: latest.createdAt });
+    assert.equal(remaining.length, 1);
+    assert.ok(latest.id > remaining[0].id);
+    await repo.deleteCreator(initial[0].id);
+    await pool.query("UPDATE suite_workbench.viral_video_creators SET name='已编辑',external_image_url=$2 WHERE id=$1",
+      [initial[1].id, "/viral-video/creators/portrait-2.svg"]);
+    await pool.query(await readFile("db/migrations/058_viral_video_creator_seeds.sql", "utf8"));
+    assert.equal(await repo.getCreator(initial[0].id), null);
+    const edited = await repo.getCreator(initial[1].id);
+    assert.equal(edited?.name, "已编辑");
+    assert.equal(edited?.externalImageUrl, "/viral-video/creators/portrait-2.webp");
+    assert.deepEqual((await repo.listCreators({ ...query, market: "japan" })).map(row => row.name), ["葵", "Alex"]);
+  });
+});

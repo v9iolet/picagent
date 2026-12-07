@@ -1,7 +1,46 @@
+import type { CreatorRecord, CreatorQuery } from "../viral-video/creator-record.js";
 import { PostgresHookRepository } from "./viral-hook-repository.js";
 import { validateBatchImages, type ViralVideoRepository, type ViralBatch, type ViralProductImage, type ViralTask, type ViralVersion, type ViralFeedSummary } from "./viral-video-repository.js";
 
+// Some worktrees already ran the SVG version of 058. Resolve its bundled URLs on read
+// so seed replay can continue to leave every existing row untouched.
+const creatorColumns = `id, source_kind AS "sourceKind", name, region_keys AS "regionKeys",
+  profile_summary AS "profileSummary", form_snapshot_json AS "formSnapshot", object_key AS "objectKey",
+  thumbnail_object_key AS "thumbnailObjectKey",
+  CASE WHEN is_builtin AND external_image_url ~ '^/viral-video/creators/portrait-[1-8][.]svg$'
+    THEN replace(external_image_url, '.svg', '.webp') ELSE external_image_url END AS "externalImageUrl",
+  is_builtin AS "isBuiltin", sort_order AS "sortOrder",
+  to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt"`;
+
 export class PostgresViralVideoRepository extends PostgresHookRepository implements ViralVideoRepository {
+
+  async listCreators({ scope, market, afterId, afterTime, limit }: CreatorQuery) {
+    const system = scope === "system";
+    const filter = system
+      ? `source_kind='system_preset' AND ($1::text IS NULL OR region_keys ? $1 OR region_keys ? 'global_other')
+         AND ($2::uuid IS NULL OR id > $2) ORDER BY id`
+      : `source_kind IN ('personal_upload','ai_generated') AND ($1::timestamptz IS NULL OR (created_at,id) < ($1,$2::uuid))
+         ORDER BY created_at DESC, id DESC`;
+    const { rows } = await this.pool.query<CreatorRecord>(`SELECT ${creatorColumns} FROM suite_workbench.viral_video_creators
+      WHERE deleted_at IS NULL AND ${filter} LIMIT $3`, [system ? market : afterTime, afterId, limit]);
+    return rows;
+  }
+  async getCreator(id: string) {
+    const result = await this.pool.query<CreatorRecord>(`SELECT ${creatorColumns} FROM suite_workbench.viral_video_creators
+      WHERE id=$1 AND deleted_at IS NULL`, [id]);
+    return result.rows[0] ?? null;
+  }
+  async addCreator(row: CreatorRecord) {
+    await this.pool.query(`INSERT INTO suite_workbench.viral_video_creators
+      (id,source_kind,name,region_keys,profile_summary,form_snapshot_json,object_key,thumbnail_object_key,external_image_url,created_at,is_builtin,sort_order)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, [row.id,row.sourceKind,row.name,JSON.stringify(row.regionKeys),
+        row.profileSummary,row.formSnapshot,row.objectKey,row.thumbnailObjectKey,row.externalImageUrl,row.createdAt,row.isBuiltin,row.sortOrder]);
+  }
+  async deleteCreator(id: string) {
+    const result = await this.pool.query(`UPDATE suite_workbench.viral_video_creators SET deleted_at=now()
+      WHERE id=$1 AND deleted_at IS NULL`, [id]);
+    return result.rowCount === 1;
+  }
 
   async createBatch(batch: ViralBatch, images: ViralProductImage[]) {
     validateBatchImages(batch, images);
