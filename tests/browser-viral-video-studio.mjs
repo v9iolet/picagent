@@ -139,7 +139,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   assert.equal(await btn("1080p").getAttribute("aria-pressed"), "true");
   assert.equal(await page.getByLabel("平台与比例").inputValue(), "taobao-1:1");
   await page.getByText(/当前视频模型需要公网 HTTPS 直链/).waitFor();
-  assert.ok(await btn("生成 5 条爆款视频（5s）").isDisabled());
+  assert.ok(await btn("生成 5 条爆款视频（8s）").isDisabled());
   await nav("/settings"); await page.getByRole("link", { name: "偏好设置" }).click(); await settingsSelect(mini);
   await nav("/create/suite"); await tool();
   await page.getByRole("checkbox", { name: "霸总反转", exact: true }).uncheck();

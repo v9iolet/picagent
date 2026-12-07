@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { createIdempotencyKey } from "../../api/http";
 import { IMAGE_UPLOAD_ACCEPT, prepareImageUpload } from "../../hooks/useImageUpload";
 import { InfoTip } from "../../components/ui/InfoTip";
-import { originals, type Draft } from "./viral-video-draft-store";
+import { originals, readDraft, type Draft } from "./viral-video-draft-store";
 
 type Images = Draft["images"];
 async function verifyStatic(file: File) {
@@ -28,9 +28,11 @@ async function verifyStatic(file: File) {
 export async function cacheOriginals(files: File[], existingCount: number): Promise<Images> {
   const checked = prepareImageUpload(files, { existingCount, maxCount: 5, maxBytes: 20 * 1024 * 1024 });
   await Promise.all(checked.map(verifyStatic));
-  const images = checked.map((file) => ({ id: createIdempotencyKey(), filename: file.name }));
-  if (!(await originals.putBlobs(new Map(images.map((image, i) => [image.id, checked[i]])))))
-    throw new Error("无法保存原图，请检查浏览器存储空间");
+  const images = checked.map((file) => ({
+    id: readDraft().imageGroup + "/" + createIdempotencyKey(),
+    filename: file.name,
+  }));
+  await originals.putBlobs(new Map(images.map((image, i) => [image.id, checked[i]])));
   return images;
 }
 

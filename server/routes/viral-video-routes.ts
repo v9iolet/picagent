@@ -79,6 +79,11 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
     }
   }));
   router.get(item, guarded(async ({ params }) => ok(await state(params.suiteId))));
+  router.get(item + "/creator-thumbnail", guarded(async ({ params }) => {
+    const { batch } = await load(params.suiteId);
+    const key = batch.creatorSnapshot?.thumbnailObjectKey ?? batch.creatorSnapshot?.objectKey;
+    return typeof key === "string" ? previewStorageObject(deps.storage, key) : fail("NOT_FOUND", 404);
+  }));
   router.get(item + "/product-images/:imageId/:kind", guarded(async ({ params: p }) => {
     await load(p.suiteId);
     const img = (await repo.listProductImages(p.suiteId)).find(i => i.id === p.imageId);

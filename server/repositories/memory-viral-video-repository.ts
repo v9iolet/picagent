@@ -87,6 +87,7 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
     }
     this.versions.set(version.id, structuredClone({
       ...version,
+      createdAt: version.createdAt ?? new Date().toISOString(),
       renderedPrompt: version.renderedPrompt ?? null,
       providerTaskId: version.providerTaskId ?? null,
       channelSnapshot: version.channelSnapshot ?? null,

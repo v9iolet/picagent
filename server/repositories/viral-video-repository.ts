@@ -72,6 +72,7 @@ export interface ViralVersion {
   resolution?: string | null;
   errorCode?: string | null;
   errorMessage?: string | null;
+  createdAt?: string;
   submittedAt?: string | null;
   completedAt?: string | null;
 }
