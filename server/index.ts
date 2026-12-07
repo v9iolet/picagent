@@ -123,6 +123,7 @@ const app = createSuiteStudioApp({
   reverseRepository: new PostgresReverseRepository(pool),
   ragClient: new PostgresRagClient(pool),
 });
+await app.resumeInFlightViralVideoTasks();
 const serveStatic = createStaticAssetHandler(resolve(process.cwd(), "dist"));
 
 async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -177,6 +178,6 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(config.port, process.env.HOST?.trim() || "127.0.0.1", () => console.log("PicAgent suite API connected to PostgreSQL and MinIO"));
-async function shutdown() { server.close(); await shutdownObservability(); await pool.end(); }
+async function shutdown() { server.close(); await app.dispose(); await shutdownObservability(); await pool.end(); }
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);

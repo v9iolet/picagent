@@ -16,6 +16,7 @@ import {
   REPLICA_REQUEST_BODY_MAX_BYTES,
   resolveRequestBodyLimit,
   VIRAL_HOOK_UPLOAD_BODY_MAX_BYTES,
+  VIRAL_BATCH_BODY_MAX_BYTES,
   SINGLE_IMAGE_UPLOAD_BODY_MAX_BYTES,
 } from "../server/request-body-limit.js";
 import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
@@ -212,6 +213,8 @@ function sendRawHttp(
 }
 
 test("resolveRequestBodyLimit scopes large limits strictly to replica, image-editor operations, and multipart upload routes", () => {
+  assert.equal(resolveRequestBodyLimit("POST", "/api/viral-video"), VIRAL_BATCH_BODY_MAX_BYTES);
+  assert.equal(resolveRequestBodyLimit("POST", "/api/viral-video/x/retry-script"), DEFAULT_REQUEST_BODY_MAX_BYTES);
   assert.equal(resolveRequestBodyLimit("POST", "/api/viral-video/hooks/upload"), VIRAL_HOOK_UPLOAD_BODY_MAX_BYTES);
   assert.equal(resolveRequestBodyLimit("POST", "/api/viral-video/hooks"), DEFAULT_REQUEST_BODY_MAX_BYTES);
   assert.equal(resolveRequestBodyLimit("POST", "/api/replicas"), REPLICA_REQUEST_BODY_MAX_BYTES);

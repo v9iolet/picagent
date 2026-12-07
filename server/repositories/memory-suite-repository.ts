@@ -10,14 +10,14 @@ export class MemorySuiteRepository implements SuiteRepository {
   private generationIdempotency = new Map<string, string>();
   private versions = new Map<string, BaseImageVersion>();
 
-  async createSuite(name: string, idempotencyKey?: string, origin: SuiteOrigin = "suite_studio") {
+  async createSuite(name: string, idempotencyKey?: string, origin: SuiteOrigin = "suite_studio", id: string = randomUUID()) {
     const scope = origin === "aplus" || origin === "viral_video" ? origin : "suite";
     const key = idempotencyKey ? JSON.stringify([scope, idempotencyKey]) : undefined;
     const existingId = key ? this.suiteIdempotency.get(key) : undefined;
     const existing = existingId ? this.suites.get(existingId) : undefined;
     if (existing) return existing;
     const now = new Date().toISOString();
-    const suite = { id: randomUUID(), name, status: "draft" as const, origin, createdAt: now, updatedAt: now };
+    const suite = { id, name, status: "draft" as const, origin, createdAt: now, updatedAt: now };
     this.suites.set(suite.id, suite);
     if (key) this.suiteIdempotency.set(key, suite.id);
     return suite;
@@ -28,9 +28,13 @@ export class MemorySuiteRepository implements SuiteRepository {
     const id = this.suiteIdempotency.get(JSON.stringify(["aplus", key]));
     return id ? this.getSuite(id) : null;
   }
-  async renameSuite(suiteId: string, name: string) {
+  async findViralSuiteByIdempotencyKey(key: string) {
+    const id = this.suiteIdempotency.get(JSON.stringify(["viral_video", key]));
+    return id ? this.getSuite(id) : null;
+  }
+  async renameSuite(suiteId: string, name: string, expectedName?: string) {
     const suite = this.suites.get(suiteId);
-    if (!suite) return null;
+    if (!suite || (expectedName !== undefined && suite.name !== expectedName)) return null;
     const updated: Suite = { ...suite, name: name.trim(), updatedAt: new Date().toISOString() };
     this.suites.set(suiteId, updated);
     return updated;

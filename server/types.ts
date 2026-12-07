@@ -50,11 +50,12 @@ export interface ResponseEnvelope<T> { data: T; requestId: string }
 export interface ErrorEnvelope { error: { code: string; message: string; missingFields?: string[]; details?: Record<string, unknown> }; requestId: string }
 
 export interface SuiteRepository {
-  createSuite(name: string, idempotencyKey?: string, origin?: SuiteOrigin): Promise<Suite>;
+  createSuite(name: string, idempotencyKey?: string, origin?: SuiteOrigin, id?: string): Promise<Suite>;
+  findViralSuiteByIdempotencyKey(key: string): Promise<Suite | null>;
   findAplusSuiteByIdempotencyKey(key: string): Promise<Suite | null>;
   listSuites(): Promise<Suite[]>;
   getSuite(id: string): Promise<Suite | null>;
-  renameSuite?(suiteId: string, name: string): Promise<Suite | null>;
+  renameSuite?(suiteId: string, name: string, expectedName?: string): Promise<Suite | null>;
   deleteSuite?(suiteId: string): Promise<{ id: string } | null>;
   updateSuiteStyleOverride(suiteId: string, styleOverride: string | null): Promise<Suite | null>;
   getInputImages(suiteId: string): Promise<InputImage[]>;
@@ -215,6 +216,7 @@ export interface VideoSubmitResult {
 }
 
 export interface VideoQueryRequest {
+  signal?: AbortSignal;
   channel: VideoChannel;
   providerTaskId: string;
 }
@@ -253,7 +255,7 @@ export interface RagClient {
 }
 export interface PlanLlmInput {
   requestId?: string; templateVersionId: string; templateBody: string; userPromptTemplate?: string; dynamicInput: Record<string, unknown>; humanInput: Record<string, unknown>;
-  chunks: RagChunk[]; inputImageIds: string[]; baseVersionIds: string[]; visionImages?: PlanVisionImage[]; platformProfile?: PlatformProfile; flow?: "plan" | "category-prompt" | "listing-copy" | "aplus-plan" | "viral-video-creator";
+  chunks: RagChunk[]; inputImageIds: string[]; baseVersionIds: string[]; visionImages?: PlanVisionImage[]; platformProfile?: PlatformProfile; flow?: "plan" | "category-prompt" | "listing-copy" | "aplus-plan" | "viral-video-creator" | "viral-video-script";
   userPrompt?: string;
 }
 export type AplusAiWriteLlmInput = AiWriteLlmInput;
