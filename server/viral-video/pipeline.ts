@@ -75,7 +75,7 @@ export function createViralPipeline(s: StudioServices) {
       if (!channel || !deps.videoProvider) throw new BatchError("VIDEO_MODEL_NOT_CONFIGURED", "任务原视频渠道不可用");
       const request = { channel, providerTaskId: v.providerTaskId!, signal };
       const provider = deps.videoProvider;
-      const wait = (ms: number) => delay(ms, undefined, { ref: false, signal });
+      const wait = (ms: number) => delay(Math.max(0, ms), undefined, { ref: false, signal });
       async function readWithRetry<T>(read: () => Promise<T>, maxAttempts: number): Promise<T> {
         for (let attempt = 1; ; attempt++) {
           signal.throwIfAborted();

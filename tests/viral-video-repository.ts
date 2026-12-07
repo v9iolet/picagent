@@ -20,7 +20,9 @@ export async function exerciseViralBatch(repo: ViralVideoRepository, suiteId: st
   await repo.addVersion({ ...version, id: randomUUID(), versionNo: 2, posterObjectKey: "cover2.png" });
   assert.deepEqual((await repo.listTasks(suiteId)).map(t => t.title), ["开箱", "测评"]);
   const versions = await repo.listVersions(task.id);
-  assert.deepEqual(versions[0], {
+  const { createdAt, ...storedVersion } = versions[0];
+  assert.ok(createdAt && Number.isFinite(Date.parse(createdAt)));
+  assert.deepEqual(storedVersion, {
     ...version, renderedPrompt: null, providerTaskId: null, channelSnapshot: null, modelId: null, videoObjectKey: null,
     mimeType: null, byteSize: null, durationSeconds: null, aspectRatio: null, resolution: null, errorCode: null,
     errorMessage: null, submittedAt: null, completedAt: null,

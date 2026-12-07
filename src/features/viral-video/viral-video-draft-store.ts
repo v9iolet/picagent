@@ -1,9 +1,11 @@
+import { createIdempotencyKey } from "../../api/http";
 import { createIdbBlobStore, createWebStorageStore } from "../../lib/draft-storage";
 import type { CreatorMarket, CreatorView } from "../../../shared/viral-video-creators";
 import type { HookView } from "../../../shared/viral-video-hooks";
 import type { SelectedProductCardSummary } from "../../components/product-card-picker/types";
 
 export interface Draft {
+  imageGroup: string;
   market: CreatorMarket;
   language: string;
   languageLocked: boolean;
@@ -25,6 +27,7 @@ export interface Draft {
 }
 export function freshDraft(): Draft {
   return {
+    imageGroup: createIdempotencyKey(),
     market: "china",
     language: "zh-Hans",
     languageLocked: false,
@@ -67,4 +70,37 @@ export function saveDraft(value: Draft) {
   storage.write(value);
   listeners.forEach((listener) => listener());
 }
-export const originals = createIdbBlobStore({ dbName: "picagent-viral-originals", storeName: "images" });
+const persistent = createIdbBlobStore({ dbName: "picagent-viral-originals", storeName: "images" });
+const memory = new Map<string, Blob>();
+export const originals = {
+  async putBlobs(blobs: Map<string, Blob>) {
+    for (const [id, blob] of blobs) memory.set(id, blob);
+    await persistent.putBlobs(blobs);
+  },
+  async getBlob(id: string) {
+    return memory.get(id) ?? (await persistent.getBlob(id));
+  },
+  async getBlobs(ids: string[]) {
+    const result = await persistent.getBlobs(ids.filter((id) => !memory.has(id)));
+    for (const id of ids) {
+      const cached = memory.get(id);
+      if (cached) result.set(id, cached);
+    }
+    return result;
+  },
+  async deleteBlob(id: string) {
+    memory.delete(id);
+    await persistent.deleteBlob(id);
+  },
+};
+export function clearDraft() {
+  const previous = readDraft();
+  const prefix = previous.imageGroup + "/";
+  memory.clear();
+  saveDraft(freshDraft());
+  // Old drafts used bare UUIDs. New keys also let us clear interrupted uploads for this draft.
+  for (const { id } of previous.images) {
+    if (!id.startsWith(prefix)) void persistent.deleteBlob(id);
+  }
+  void persistent.clearBlobs(prefix);
+}

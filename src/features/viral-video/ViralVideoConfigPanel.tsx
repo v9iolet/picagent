@@ -26,6 +26,7 @@ interface Props {
   busy: string;
   perform(label: string, action: () => Promise<void>): void;
   storageEnabled?: boolean;
+  healthRetry?: () => void;
   notice: string;
   openLibrary(): void;
   preferences(): void;
@@ -39,13 +40,16 @@ export function ViralVideoConfigPanel({
   perform,
   storageEnabled,
   notice,
+  healthRetry,
   openLibrary,
   preferences,
   submit,
 }: Props) {
   const { modelSettings, loading, error } = useModelSettings();
   const ref = modelSettings?.preferences.video;
-  const model = modelSettings?.channels.find((c) => c.id === ref?.channelId)?.models.find((m) => m.id === ref?.modelId);
+  const model = modelSettings?.channels
+    .find((c) => c.id === ref?.channelId)
+    ?.models.find((m) => m.id === ref?.modelId);
   const options = model?.videoOptions ?? defaultVideoOptions(model?.id ?? "");
   const ratios = Object.entries(VIRAL_PLATFORM_RATIOS).filter(([key]) =>
     options.aspectRatios.includes(parseViralPlatformRatio(key)!.aspectRatio),
@@ -53,13 +57,19 @@ export function ViralVideoConfigPanel({
   const platformRatio = ratios.some(([key]) => key === draft.platformRatio)
     ? draft.platformRatio
     : (ratios[0]?.[0] ?? "");
-  const durationSeconds = options.durations.includes(draft.durationSeconds)
+  const durations = options.durations.filter((n) => !/^minimax-h3/i.test(model?.id ?? "") || n <= 15);
+  const durationSeconds = durations.includes(draft.durationSeconds)
     ? draft.durationSeconds
-    : options.durations[0];
-  const resolution = options.resolutions.includes(draft.resolution) ? draft.resolution : options.resolutions[0];
-  const { market, language, sellingPoints, creationMode, viralTypes, customScript, customScriptCount } = draft;
+    : [...durations].sort((a, b) => Math.abs(a - 10) - Math.abs(b - 10))[0];
+  const resolution = options.resolutions.includes(draft.resolution)
+    ? draft.resolution
+    : options.resolutions[0];
+  const { market, language, sellingPoints, creationMode, viralTypes, customScript, customScriptCount } =
+    draft;
   const count =
-    creationMode === "custom_script" ? customScriptCount : Object.values(viralTypes).reduce((a, b) => a + b, 0);
+    creationMode === "custom_script"
+      ? customScriptCount
+      : Object.values(viralTypes).reduce((a, b) => a + b, 0);
   const form = {
     market,
     language,
@@ -80,16 +90,13 @@ export function ViralVideoConfigPanel({
     if (loading) return "正在读取模型设置…";
     if (error) return "读取模型设置失败";
     if (!model) return "请先配置默认视频模型";
+    if (!durations.length) return "当前视频模型未配置可用时长";
     if (!modelSettings?.preferences.vision) return "请先配置默认视觉模型";
     if (storageEnabled === undefined) return "正在确认公网存储配置…";
     if (!storageEnabled && options.requiresPublicMediaUrl === "all_media") {
       return "当前视频模型需要公网 HTTPS 直链，请配置公网存储。";
     }
-    if (
-      draft.hook?.videoSourceKind === "upload" &&
-      hookVideo &&
-      (!storageEnabled || !draft.hook.canPassVideoReference)
-    ) {
+    if (draft.hook?.videoSourceKind === "upload" && hookVideo && !storageEnabled) {
       return "所选钩子需要公网 HTTPS 直链，请更换钩子或配置公网存储。";
     }
     if (draft.images.length + Number(Boolean(draft.creator)) > options.maxReferenceImages) {
@@ -139,7 +146,10 @@ export function ViralVideoConfigPanel({
                 value={market}
                 onChange={(e) => {
                   const market = e.target.value as CreatorMarket;
-                  patch({ market, language: draft.languageLocked ? language : VIRAL_MARKET_DEFAULT_LANGUAGE[market] });
+                  patch({
+                    market,
+                    language: draft.languageLocked ? language : VIRAL_MARKET_DEFAULT_LANGUAGE[market],
+                  });
                 }}
               >
                 {Object.entries(VIRAL_MARKETS).map(([key, label]) => (
@@ -182,8 +192,13 @@ export function ViralVideoConfigPanel({
         <section>
           <h2>视频时长</h2>
           <div className="vv-row">
-            {options.durations.map((n) => (
-              <button key={n} aria-pressed={n === durationSeconds} onClick={() => patch({ durationSeconds: n })}>
+            {durations.map((n) => (
+              <button
+                type="button"
+                key={n}
+                aria-pressed={n === durationSeconds}
+                onClick={() => patch({ durationSeconds: n })}
+              >
                 {n}s
               </button>
             ))}
@@ -198,7 +213,12 @@ export function ViralVideoConfigPanel({
           ) : (
             <div className="vv-row">
               {options.resolutions.map((r) => (
-                <button key={r} aria-pressed={resolution === r} onClick={() => patch({ resolution: r })}>
+                <button
+                  type="button"
+                  key={r}
+                  aria-pressed={resolution === r}
+                  onClick={() => patch({ resolution: r })}
+                >
                   {r}
                 </button>
               ))}
@@ -224,7 +244,7 @@ export function ViralVideoConfigPanel({
               onChangeCard={() => setPicker(true)}
             />
           ) : (
-            <button className="pcp-trigger-btn" onClick={() => setPicker(true)}>
+            <button type="button" className="pcp-trigger-btn" onClick={() => setPicker(true)}>
               选择商品信息卡（选填）
             </button>
           )}
@@ -234,6 +254,7 @@ export function ViralVideoConfigPanel({
           {draft.card && (
             <>
               <button
+                type="button"
                 disabled={!draft.images.length}
                 onClick={() =>
                   perform("AI 帮写中…", async () => {
@@ -242,7 +263,7 @@ export function ViralVideoConfigPanel({
                       draftText: sellingPoints,
                       market,
                       language,
-                      platformRatio,
+                      platformRatio: platformRatio || undefined,
                       images: await encodeOriginals(draft.images),
                     });
                     patch({ sellingPoints: suggestion, undoText: sellingPoints });
@@ -267,12 +288,22 @@ export function ViralVideoConfigPanel({
             onChange={(e) => patch({ sellingPoints: e.target.value })}
           />
           {draft.undoText !== null && (
-            <button onClick={() => patch({ sellingPoints: draft.undoText!, undoText: null })}>撤销帮写</button>
+            <button type="button" onClick={() => patch({ sellingPoints: draft.undoText!, undoText: null })}>
+              撤销帮写
+            </button>
           )}
         </section>
         <CreationMode draft={draft} patch={patch} count={count} />
-        <HookReferenceField value={draft.hook} onChange={(hook) => patch({ hook })} onOpenLibrary={openLibrary} />
-        <CreatorSelectorSection market={market} selected={draft.creator} onChange={(creator) => patch({ creator })} />
+        <HookReferenceField
+          value={draft.hook}
+          onChange={(hook) => patch({ hook })}
+          onOpenLibrary={openLibrary}
+        />
+        <CreatorSelectorSection
+          market={market}
+          selected={draft.creator}
+          onChange={(creator) => patch({ creator })}
+        />
       </fieldset>
       <ProductCardPickerModal
         open={picker}
@@ -287,8 +318,18 @@ export function ViralVideoConfigPanel({
           </small>
         )}
         {notice && <p role="alert">{notice}</p>}
-        {reason && <p role="status">{reason}</p>}
+        {healthRetry ? (
+          <p role="alert">
+            读取公网存储配置失败{" "}
+            <button type="button" onClick={healthRetry}>
+              重新检查存储
+            </button>
+          </p>
+        ) : (
+          reason && <p role="status">{reason}</p>
+        )}
         <button
+          type="button"
           className="ss-primary"
           disabled={Boolean(reason)}
           onClick={() =>
@@ -303,7 +344,7 @@ export function ViralVideoConfigPanel({
             )
           }
         >
-          生成 {count} 条爆款视频（{durationSeconds}s）
+          生成 {count} 条爆款视频{durationSeconds ? "（" + durationSeconds + "s）" : ""}
         </button>
       </footer>
     </aside>

@@ -107,15 +107,15 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
     return this.readVersions("task_id=$1 ORDER BY version_no", [taskId]);
   }
   private async readVersions(predicate: string, values: string[]) {
-    const { rows } = await this.pool.query<Omit<ViralVersion, "submittedAt" | "completedAt"> & { submittedAt: Date | null; completedAt: Date | null }>(
+    const { rows } = await this.pool.query<Omit<ViralVersion, "createdAt" | "submittedAt" | "completedAt"> & { createdAt: Date; submittedAt: Date | null; completedAt: Date | null }>(
       `SELECT id, task_id AS "taskId", suite_id AS "suiteId", version_no AS "versionNo", status,
         video_prompt AS "videoPrompt", prompt_template_snapshot_json AS "promptTemplateSnapshot", input_snapshot_json AS "inputSnapshot",
         rendered_prompt AS "renderedPrompt", provider_task_id AS "providerTaskId", channel_snapshot_json AS "channelSnapshot", model_id AS "modelId",
         video_object_key AS "videoObjectKey", poster_object_key AS "posterObjectKey", mime_type AS "mimeType", byte_size::float8 AS "byteSize",
         duration_seconds AS "durationSeconds", aspect_ratio AS "aspectRatio", resolution, error_code AS "errorCode", error_message AS "errorMessage",
-        submitted_at AS "submittedAt", completed_at AS "completedAt"
+        created_at AS "createdAt", submitted_at AS "submittedAt", completed_at AS "completedAt"
        FROM suite_workbench.viral_video_versions WHERE ${predicate}`, values);
-    return rows.map(row => ({ ...row, submittedAt: row.submittedAt?.toISOString() ?? null, completedAt: row.completedAt?.toISOString() ?? null }));
+    return rows.map(row => ({ ...row, createdAt: row.createdAt.toISOString(), submittedAt: row.submittedAt?.toISOString() ?? null, completedAt: row.completedAt?.toISOString() ?? null }));
   }
   async addTask(task: ViralTask, db: Pick<typeof this.pool, "query"> = this.pool) {
     await db.query(`INSERT INTO suite_workbench.viral_video_tasks

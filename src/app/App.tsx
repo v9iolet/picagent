@@ -135,9 +135,9 @@ function RoutePage({ path, search, navigate }: {
   const viralRoute = canonical.match(/^\/create\/viral-video(?:\/([^/]+))?\/?$/);
   if (viralRoute) {
     const params = new URLSearchParams(search);
-    const suiteId = viralRoute[1] || params.get("suite")?.trim();
+    const suiteId = viralRoute[1] || params.get("suite")?.trim() || undefined;
     const productCardId = params.get("productCardId")?.trim();
-    return <ViralVideoStudioPage key={canonical + search} suiteId={suiteId} productCardId={productCardId} navigate={navigate} />;
+    return <ViralVideoStudioPage suiteId={suiteId} productCardId={productCardId} navigate={navigate} />;
   }
   if (reverseId) return <ReversePage planId={reverseId} navigate={navigate} />;
   const pathSuiteId = canonical.match(/^\/create\/suite\/([^/]+)\/?$/)?.[1];
