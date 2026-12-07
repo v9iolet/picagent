@@ -24,6 +24,7 @@ const QUICK_ENTRIES = [
   { key: "replica", title: "爆品图复刻", to: "/create/replica", icon: "compare" },
   { key: "aplus", title: "生成 A+", to: "/create/aplus", icon: "layers" },
   { key: "canvas", title: "生图画布", to: "/create/canvas", icon: "columns" },
+  { key: "viral-video", title: "爆款视频", to: "/create/viral-video", icon: "video" },
   { key: "products", title: "商品库", to: "/products", icon: "box" },
 ] as const;
 
@@ -353,6 +354,15 @@ export function HomeLandingView({
                           }
                         >
                           生成 A+
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() =>
+                            navigate(`/create/viral-video?productCardId=${encodeURIComponent(card.id)}`)
+                          }
+                        >
+                          生成爆款视频
                         </button>
                       </div>
                     </div>

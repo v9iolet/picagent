@@ -1,0 +1,69 @@
+.vv-layout .vv-row,
+.vv-results > header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vv-layout .vv-types {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 10px 0;
+}
+.vv-type,
+.vv-subtypes,
+.vv-batch,
+.vv-banner {
+  border: 1px solid var(--pa-border);
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--pa-surface);
+}
+.vv-type { padding: 0; }
+.vv-type label {
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.vv-type:has(input:disabled) {
+  opacity: 0.5;
+}
+.vv-type .vv-row {
+  margin: 0 10px 10px;
+}
+.vv-subtypes {
+  grid-column: 1 / -1;
+  background: var(--pa-surface-soft);
+}
+.vv-layout .vv-row > button[aria-pressed="true"],
+.vv-type:has(:checked) {
+  border-color: var(--pa-primary);
+  background: var(--pa-surface-soft);
+}
+.vv-layout textarea {
+  width: 100%;
+  resize: vertical;
+  margin: 8px 0;
+}
+.vv-switch,
+.vv-layout small + h2,
+.vv-layout .pcp-trigger-btn + h2 {
+  display: block;
+  margin-top: 12px;
+}
+.vv-results {
+  min-width: 0;
+}
+.vv-results > header {
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.vv-banner {
+  background: var(--pa-surface-soft);
+}
+.vv-batch {
+  padding: 24px;
+}

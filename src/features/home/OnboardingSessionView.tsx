@@ -626,6 +626,17 @@ export function OnboardingSessionView({
                         className="btn btn-sm"
                         onClick={() =>
                           navigate(
+                            `/create/viral-video?productCardId=${encodeURIComponent(session.productCardId!)}`,
+                          )
+                        }
+                      >
+                        生成爆款视频
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() =>
+                          navigate(
                             `/products?selected=${encodeURIComponent(session.productCardId!)}`,
                           )
                         }
