@@ -1,3 +1,4 @@
+import { PostgresReverseRepository } from "../server/repositories/postgres-reverse-repository.js";
 import { runWithRequestActor, runWithOwnerUserId } from "../server/auth/request-actor.js";
 import { createModelChannelNetwork } from "../server/providers/model-channel-network.js";
 import { exerciseAdminUsers } from "./admin-users-contract.js";
@@ -179,6 +180,36 @@ test("默认管理员已软删除时，启动认证服务并保留尚未回填�
   });
 });
 
+test("066 文案从来源方案继承归属，同键历史反推回填后仍可读", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const accounts = new PostgresAuthRepository(pool);
+    const admin = await new AuthService(accounts).ensureDefaultAdmin();
+    assert.ok(admin);
+    const reader = await accounts.createUser("reader", null, "reader@example.org", "fixture", new Date());
+    const suite = await runWithOwnerUserId(reader.id, () => new PostgresSuiteRepository(pool).createSuite("本人方案"));
+    const jobs = new PostgresListingRepository(pool);
+    const linked = listingJob(undefined, suite.id);
+    const standalone = listingJob();
+    await jobs.save(linked, null);
+    await jobs.save(standalone, null);
+
+    const plans = new PostgresReverseRepository(pool);
+    const legacy = await plans.createPlan("shared");
+    const existing = await runWithOwnerUserId(admin, () => plans.createPlan("shared"));
+    await pool.query(await readFile("db/migrations/066_studio_workspace.sql", "utf8"));
+    for (let pass = 0; pass < 2; pass++) {
+      await backfillDefaultAdminWorkspace(pool, admin);
+      await runWithOwnerUserId(admin, async () => {
+        assert.equal((await jobs.get(standalone.id))?.id, standalone.id);
+        assert.equal(await jobs.get(linked.id), null);
+        assert.equal((await plans.getPlan(legacy.plan.id))?.id, legacy.plan.id);
+        assert.equal((await plans.createPlan("shared")).plan.id, existing.plan.id);
+      });
+      assert.equal((await runWithOwnerUserId(reader.id, () => jobs.get(linked.id)))?.sourceSuiteId, suite.id);
+    }
+  });
+});
+
 test("063 将历史私有记录及渠道归属配置的管理员，保留共享素材、其他用户数据和管理员后续修改", { skip }, async (t) => {
   await withMigratedSchemas(async ({ pool, schemas }) => {
     const suites = new PostgresSuiteRepository(pool);
@@ -189,6 +220,7 @@ test("063 将历史私有记录及渠道归属配置的管理员，保留共享�
       generateCaptchaCode: () => "AB2Z", emailSender: { async send() { assert.fail("Unexpected email"); } },
     });
     const suite = await suites.createSuite("旧方案", "same-key");
+    await new PostgresListingRepository(pool).save(listingJob(undefined, suite.id), null);
     const asset = await library.createReverseReferenceAsset({
       suiteId: suite.id, title: "旧参考图", objectKey: "reference.jpg", mimeType: "image/jpeg", promptSnapshot: {},
     });
@@ -229,7 +261,7 @@ test("063 将历史私有记录及渠道归属配置的管理员，保留共享�
     assert.ok(adminId);
     await backfillDefaultAdminWorkspace(pool, adminId);
     assert.equal(adminId, (await accounts.findUserByUsername("owner"))?.id);
-    for (const table of ["suites", "product_cards", "product_onboarding_sessions", "reverse_plans",
+    for (const table of ["suites", "listing_copy_jobs", "product_cards", "product_onboarding_sessions", "reverse_plans",
       "reverse_reference_assets", "library_resource_deletions", "idempotency_keys", "image_edit_idempotency"]) {
       assert.deepEqual((await pool.query(`SELECT owner_user_id FROM suite_workbench.${table}`)).rows,
         [{ owner_user_id: adminId }], table);
@@ -4068,4 +4100,9 @@ test("管理员用户管理 HTTP 契约（真实 PostgreSQL）", { skip }, async
 
 test("商品建档与图片库 HTTP 接口按 PG 工作区隔离", { skip }, async () => {
   await withMigratedSchemas(({ pool }) => exerciseWorkspaceIsolation(pool));
+});
+
+test("创作工作台、视频素材及编辑幂等键按 PG 工作区隔离", { skip }, async () => {
+  const { exerciseStudioIsolation } = await import("./studio-isolation-fixture.js");
+  await withConcurrentMigratedSchemas(({ pool }) => exerciseStudioIsolation(pool));
 });

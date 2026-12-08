@@ -1,3 +1,5 @@
+import { seedVersions } from "./workspace-isolation-fixture.js";
+import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSuiteStudioApp, type AppResponse } from "../server/app.js";
@@ -17,11 +19,11 @@ const editorUpload = "/api/image-editor/sessions/parent/versions/source/restore-
 const credentials = { username: "admin", password: "fixture password", captchaCode: "AB2Z" };
 const anonymous = { authEnabled: true, authenticated: false, user: null };
 
-function studio(authService?: AuthService, repository = new MemorySuiteRepository()) {
+function studio(authService?: AuthService, repository = new MemorySuiteRepository(), taskRepository = new MemoryTaskRepository()) {
   const storage = new MemoryStorage();
   const editor = new ImageEditorService(new MemoryImageEditorRepository(), async () => null, storage, async () => null);
   return createSuiteStudioApp({
-    repository, storage, imageEditorApi: createImageEditorApi(editor), authService, trustProxy: "auto",
+    repository, taskRepository, storage, imageEditorApi: createImageEditorApi(editor), authService, trustProxy: "auto",
   });
 }
 
@@ -45,7 +47,9 @@ async function fixture(repository?: MemorySuiteRepository) {
     now: () => new Date(time), generateCaptchaCode: () => credentials.captchaCode,
   });
   await service.ensureDefaultAdmin();
-  const app = studio(service, repository);
+  const suites = repository ?? new MemorySuiteRepository();
+  const tasks = new MemoryTaskRepository();
+  const app = studio(service, suites, tasks);
   async function captcha() {
     const response = await app.request("GET", "/api/auth/captcha?refresh=1");
     assert.equal(response.headers?.["cache-control"], "no-store");
@@ -55,7 +59,7 @@ async function fixture(repository?: MemorySuiteRepository) {
     return dispatchJsonRequest(app.request, "POST", new URL("http://localhost/api/auth/login"), headers,
       Buffer.from(JSON.stringify({ ...credentials, ...body })), meta);
   }
-  return { app, captcha, login, advance(ms: number) { time += ms; } };
+  return { app, captcha, login, suites, tasks, advance(ms: number) { time += ms; } };
 }
 
 test("without an auth service the offline app stays signed in and business routes stay accessible", async () => {
@@ -156,7 +160,7 @@ test("login rejects invalid, replayed and expired challenges, then limits passwo
 });
 
 test("the session cookie unlocks API reads, three file uploads and the original preview until logout", async () => {
-  const { app, captcha, login } = await fixture();
+  const { app, captcha, login, suites, tasks } = await fixture();
   const peer = { remoteAddress: "203.0.113.24" };
   const result = await login({ captchaId: ` ${await captcha()} `, isSecureRequest: true }, { "X-Forwarded-Proto": "https" }, peer);
   const signedIn = data<{ authenticated: boolean; expiresAt: string; user: { id: string; username: string; role: string } }>(result);
@@ -181,7 +185,10 @@ test("the session cookie unlocks API reads, three file uploads and the original 
   const uploaded = await dispatchInputImageUpload(app, suiteUpload, bytes, uploadHeaders);
   assert.ok(uploaded);
   const { id: imageId } = data<{ id: string }>(uploaded, 201);
-  for (const path of [listingUpload, editorUpload]) {
+  const editSuite = data<{ id: string }>(await app.request("POST", "/api/suites", { headers, body: { name: "编辑" } }), 201);
+  const source = await seedVersions(editSuite.id, suites, tasks, new MemoryImageEditorRepository(), new MemoryStorage(), "fixture");
+  const ownedUpload = `/api/image-editor/sessions/${source.taskId}/versions/${source.versionId}/restore-inputs`;
+  for (const path of [listingUpload, ownedUpload]) {
     const response = await dispatchInputImageUpload(app, path, bytes, uploadHeaders);
     assert.ok(response);
     data(response, 201);

@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { defaultVideoOptions } from "../../shared/model-settings.js";
@@ -64,16 +65,20 @@ export async function requiredObject(storage: StorageAdapter, key: string) {
   return object;
 }
 
-export async function prepareBatch(s: StudioServices, payload: unknown, keys: string[]) {
-  const body = asRecord(payload);
-  const entries = body.productImages ?? body.images;
-  if (!Array.isArray(entries) || entries.length < 1 || entries.length > 5) throw new BatchError("INVALID_PRODUCT_IMAGES", "请上传 1–5 张商品原图");
+export async function resolveVideoReferences(s: StudioServices, body: Record<string, unknown>) {
   const card = await resolvePublishedProductCardSnapshot(body.productCardId, s.productCardRepository);
-  if (!card.ok) throw new BatchError("PRODUCT_CARD_NOT_AVAILABLE", "请选择已发布的商品信息卡");
+  if (!card.ok) throw new BatchError("PRODUCT_CARD_NOT_AVAILABLE", "请选择已发布的商品信息卡", workspaceOwnerId() ? card.response.status : 400);
   const repo = s.viralVideoRepository;
   const hook = isUuid(body.hookId) ? await repo.getHook(body.hookId) : null;
   const creator = isUuid(body.creatorId) ? await repo.getCreator(body.creatorId.toLowerCase()) : null;
-  if ((body.hookId != null && !hook) || (body.creatorId != null && !creator)) throw new BatchError("INVALID_REFERENCE", "所选钩子或达人不可用");
+  if ((body.hookId != null && !hook) || (body.creatorId != null && !creator)) throw new BatchError("INVALID_REFERENCE", "所选钩子或达人不可用", workspaceOwnerId() ? 404 : 400);
+  return { card, hook, creator };
+}
+
+export async function prepareBatch(s: StudioServices, payload: unknown, keys: string[], { card, hook, creator }: Awaited<ReturnType<typeof resolveVideoReferences>>) {
+  const body = asRecord(payload);
+  const entries = body.productImages ?? body.images;
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > 5) throw new BatchError("INVALID_PRODUCT_IMAGES", "请上传 1–5 张商品原图");
   const input = { productImageCount: entries.length, productCardId: card.snapshot?.cardId, sellingPoints: body.sellingPoints ?? "",
     market: body.market, language: body.language, platformRatio: body.platformRatio, durationSeconds: body.durationSeconds,
     resolution: body.resolution, creationMode: body.creationMode, needPostCopy: body.needPostCopy,

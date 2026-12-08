@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import { randomUUID } from "node:crypto";
 import { formatProductCardFacts } from "../../shared/product-card.js";
 import { VIRAL_MARKETS, VIRAL_LANGUAGES, VIRAL_PLATFORM_RATIOS } from "../../shared/viral-video.js";
@@ -7,7 +8,7 @@ import type { Router } from "../http/router.js";
 import { isUuid } from "../http/validators.js";
 import sharp from "sharp";
 import { VIRAL_ORIGINAL_MAX_BYTES } from "../request-body-limit.js";
-import { resolvePublishedProductCardSnapshot } from "../product-cards-api.js";
+import { BatchError, resolveVideoReferences } from "../viral-video/batch-input.js";
 import type { StudioServices } from "../services/studio-services.js";
 import type { PlanVisionImage } from "../types.js";
 import { renderViralPrompt } from "../viral-video/scripting.js";
@@ -46,7 +47,7 @@ async function readImages(body: Record<string, unknown>, services: StudioService
     return images;
   }
   if (!isUuid(body.suiteId) || !entries.every(isUuid) || new Set(entries).size !== entries.length) return null;
-  if (!await services.deps.repository.getSuite(body.suiteId)) return null;
+  if (!await services.deps.repository.getSuite(body.suiteId)) return workspaceOwnerId() ? fail("INVALID_SUITE_ID", 404) : null;
   const [uploads, batchImages] = await Promise.all([
     services.deps.repository.getInputImages(body.suiteId), services.viralVideoRepository.listProductImages(body.suiteId),
   ]);
@@ -54,7 +55,7 @@ async function readImages(body: Record<string, unknown>, services: StudioService
   const result: PlanVisionImage[] = [];
   for (const id of entries) {
     const key = byId.get(id);
-    if (!key) return null;
+    if (!key) return workspaceOwnerId() ? fail("INVALID_INPUT_IMAGE", 404) : null;
     let object;
     try {
       object = await services.deps.storage.get(key);
@@ -74,8 +75,15 @@ function stripPlaceholders(text: string) {
 export function registerViralVideoScriptingRoutes(router: Router, services: StudioServices) {
   router.post("/api/viral-video/ai-write", async ({ body: payload }) => {
     const body = asRecord(payload);
-    const card = await resolvePublishedProductCardSnapshot(body.productCardId, services.productCardRepository);
-    if (!card.ok || !card.snapshot) return fail("VIRAL_PRODUCT_CARD_REQUIRED", 400, "请选择已发布的商品信息卡");
+    let card;
+    try {
+      ({ card } = await resolveVideoReferences(services, body));
+    } catch (error) {
+      if (!(error instanceof BatchError)) throw error;
+      return error.code === "PRODUCT_CARD_NOT_AVAILABLE" && error.status === 400
+        ? fail("VIRAL_PRODUCT_CARD_REQUIRED", 400, "请选择已发布的商品信息卡") : fail(error.code, error.status, error.message);
+    }
+    if (!card.snapshot) return fail("VIRAL_PRODUCT_CARD_REQUIRED", 400, "请选择已发布的商品信息卡");
     const draft = body.draftText ?? "";
     if (typeof draft !== "string" || draft.length > 2000 || Array.from(draft).length > 1000) {
       return fail("VIRAL_INVALID_DRAFT_TEXT", 400, "草稿须为 1000 字以内的文本");

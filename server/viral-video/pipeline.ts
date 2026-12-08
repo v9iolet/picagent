@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { getCurrentActor, runWithOwnerUserId, runWithRequestActor } from "../auth/request-actor.js";
+import { getCurrentActor, runAsWorkspaceOwner, runWithOwnerUserId, runWithRequestActor } from "../auth/request-actor.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import sharp from "sharp";
@@ -191,7 +191,7 @@ export function createViralPipeline(s: StudioServices) {
     }
   }
   function enqueue(batch: ViralBatch, version: ViralVersion, channel: VideoChannel) {
-    queue.push(AsyncLocalStorage.bind(() => submit(batch, version, channel)));
+    queue.push(AsyncLocalStorage.bind(() => runAsWorkspaceOwner(() => submit(batch, version, channel))));
     drain();
   }
 
@@ -249,8 +249,8 @@ export function createViralPipeline(s: StudioServices) {
     }
   }
 
-  return { enqueue, sync: (v: ViralVersion, channel: VideoChannel) => attach(v, channel, true),
-    startScript: (batch: ViralBatch, run: SuitePipelineRun, channel: VideoChannel) => background(script(batch, run, channel)),
+  return { enqueue, sync: (v: ViralVersion, channel: VideoChannel) => runAsWorkspaceOwner(() => attach(v, channel, true)),
+    startScript: (batch: ViralBatch, run: SuitePipelineRun, channel: VideoChannel) => background(runAsWorkspaceOwner(() => script(batch, run, channel))),
     async resumeInFlightViralVideoTasks() {
       for (const version of await repo.listInFlightVersions(deps.repository)) {
         if (version.ownerUserId) runWithOwnerUserId(version.ownerUserId, () => attach(version));

@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import type { Pool } from "pg";
 import type { ListingRepository, ListingJob, ListingSummary } from "../listing-copy.js";
 
@@ -39,27 +40,27 @@ export class PostgresListingRepository implements ListingRepository {
         (SELECT id,ordinal,original_object_key AS "originalObjectKey",thumbnail_object_key AS "thumbnailObjectKey",mime_type AS "mimeType",width,height,sha256,original_filename AS "originalFilename" FROM ${images} WHERE job_id=j.id) i),'[]'::jsonb) AS "inputImages",
       COALESCE((SELECT jsonb_agg(to_jsonb(v) ORDER BY "versionNumber") FROM
         (SELECT id,version_number AS "versionNumber",content_json AS content,prompt_snapshot_json AS "promptSnapshot",created_at AS "createdAt" FROM ${versions} WHERE job_id=j.id) v),'[]'::jsonb) AS versions
-      FROM ${jobs} j WHERE j.id=$1`,
-      [id],
+      FROM ${jobs} j WHERE j.id=$1 AND j.owner_user_id IS NOT DISTINCT FROM $2::uuid`,
+      [id, workspaceOwnerId()],
     );
     return result.rows[0] ? normalizeListingJob(result.rows[0]) : null;
   }
   async summary(id: string) {
-    const row = (await this.pool.query<ListingSummary>(`SELECT ${summary} FROM ${jobs} j WHERE j.id=$1`, [id])).rows[0];
+    const row = (await this.pool.query<ListingSummary>(`SELECT ${summary} FROM ${jobs} j WHERE j.id=$1 AND j.owner_user_id IS NOT DISTINCT FROM $2::uuid`, [id, workspaceOwnerId()])).rows[0];
     return row ? normalizeListingSummary(row) : null;
   }
   async findLatestBySuiteId(suiteId: string) {
     const result = await this.pool.query<ListingSummary>(
-      `SELECT ${summary} FROM ${jobs} j WHERE source_suite_id=$1 AND status <> 'draft' ORDER BY updated_at DESC,id LIMIT 1`,
-      [suiteId],
+      `SELECT ${summary} FROM ${jobs} j WHERE source_suite_id=$1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid AND status <> 'draft' ORDER BY updated_at DESC,id LIMIT 1`,
+      [suiteId, workspaceOwnerId()],
     );
     return result.rows[0] ? normalizeListingSummary(result.rows[0]) : null;
   }
   async list(limit: number, offset: number) {
     return (
       await this.pool.query<ListingSummary>(
-        `SELECT ${summary} FROM ${jobs} j WHERE status <> 'draft' ORDER BY updated_at DESC,id LIMIT $1 OFFSET $2`,
-        [limit, offset],
+        `SELECT ${summary} FROM ${jobs} j WHERE owner_user_id IS NOT DISTINCT FROM $3::uuid AND status <> 'draft' ORDER BY updated_at DESC,id LIMIT $1 OFFSET $2`,
+        [limit, offset, workspaceOwnerId()],
       )
     ).rows.map(normalizeListingSummary);
   }
@@ -80,12 +81,12 @@ export class PostgresListingRepository implements ListingRepository {
       ];
       const written = previous
         ? await client.query(
-            `UPDATE ${jobs} SET platform=$2,target_market=$3,output_language=$4,input_json=$5,status=$6,error_code=$7,revision=$8,updated_at=$9 WHERE id=$1 AND revision=$10`,
-            [...args, previous.revision],
+            `UPDATE ${jobs} SET platform=$2,target_market=$3,output_language=$4,input_json=$5,status=$6,error_code=$7,revision=$8,updated_at=$9 WHERE id=$1 AND revision=$10 AND owner_user_id IS NOT DISTINCT FROM $11::uuid`,
+            [...args, previous.revision, workspaceOwnerId()],
           )
         : await client.query(
-            `INSERT INTO ${jobs} (id,platform,target_market,output_language,input_json,status,error_code,revision,updated_at,source_suite_id,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (id) DO NOTHING`,
-            [...args, job.sourceSuiteId, job.createdAt],
+            `INSERT INTO ${jobs} (id,platform,target_market,output_language,input_json,status,error_code,revision,updated_at,source_suite_id,created_at,owner_user_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (id) DO NOTHING`,
+            [...args, job.sourceSuiteId, job.createdAt, workspaceOwnerId()],
           );
       if (!written.rowCount) {
         await client.query("ROLLBACK");
@@ -129,6 +130,6 @@ export class PostgresListingRepository implements ListingRepository {
     }
   }
   async remove(id: string, revision: number) {
-    return (await this.pool.query(`DELETE FROM ${jobs} WHERE id=$1 AND revision=$2`, [id, revision])).rowCount === 1;
+    return (await this.pool.query(`DELETE FROM ${jobs} WHERE id=$1 AND revision=$2 AND owner_user_id IS NOT DISTINCT FROM $3::uuid`, [id, revision, workspaceOwnerId()])).rowCount === 1;
   }
 }

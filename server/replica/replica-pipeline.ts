@@ -1,3 +1,4 @@
+import { runAsWorkspaceOwner } from "../auth/request-actor.js";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { matchNearestAspectRatio, type ImageOptions } from "../../shared/model-settings.js";
@@ -445,9 +446,18 @@ export function createReplicaPipeline(deps: ReplicaPipelineDependencies) {
     if (!idempotencyKey?.trim()) return fail("MISSING_IDEMPOTENCY_KEY", 400);
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
 
+    const body = asRecord(payload);
+    const createdAt = now();
+    const cardResult = await resolvePublishedProductCardSnapshot(
+      body.productCardId,
+      deps.productCardRepository,
+      createdAt,
+    );
+    if (!cardResult.ok) return cardResult.response;
+    const productCardSnapshot = cardResult.snapshot;
+
     const missing = await deps.missingCreationModel?.();
     if (missing) return missing;
-    const body = asRecord(payload);
 
     // 1. Validate references (1..6, valid image, remark <= 200, unique sha256)
     if (!Array.isArray(body.references) || body.references.length === 0) {
@@ -587,15 +597,6 @@ export function createReplicaPipeline(deps: ReplicaPipelineDependencies) {
     }
     const size = rawSize;
 
-    const createdAt = now();
-    const cardResult = await resolvePublishedProductCardSnapshot(
-      body.productCardId,
-      deps.productCardRepository,
-      createdAt,
-    );
-    if (!cardResult.ok) return cardResult.response;
-    const productCardSnapshot = cardResult.snapshot;
-
     // 4. Create (or idempotently retrieve) replica suite
     const fallbackName =
       productCardSnapshot?.name?.trim() ||
@@ -706,7 +707,7 @@ export function createReplicaPipeline(deps: ReplicaPipelineDependencies) {
         updatedAt: createdAt,
         completedAt: null,
       });
-      if (!duplicate) void executePipeline(run);
+      if (!duplicate) void runAsWorkspaceOwner(() => executePipeline(run));
       return ok({ suiteId: suite.id, runId: run.id }, duplicate ? 200 : 201);
     } catch (error) {
       if (error instanceof Error && error.message === "PIPELINE_ALREADY_RUNNING") {
@@ -756,7 +757,7 @@ export function createReplicaPipeline(deps: ReplicaPipelineDependencies) {
       }
       return fail("PIPELINE_ACTION_NOT_ALLOWED", 409);
     }
-    void executePipeline(updated);
+    void runAsWorkspaceOwner(() => executePipeline(updated));
     return ok({ suiteId: suite.id, runId: updated.id, pipeline: updated }, 202);
   }
 
@@ -765,6 +766,7 @@ export function createReplicaPipeline(deps: ReplicaPipelineDependencies) {
     referenceId: string,
     kind: "thumbnail" | "original" = "thumbnail",
   ): Promise<AppResponse> {
+    if (!await deps.repository.getSuite(suiteId)) return fail("INVALID_SUITE_ID", 404);
     const ref = await replicaRepository.getReference(suiteId, referenceId);
     if (!ref) return fail("REPLICA_REFERENCE_NOT_FOUND", 404);
     const key = kind === "original" ? ref.objectKey : ref.thumbnailObjectKey;

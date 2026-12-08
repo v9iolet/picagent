@@ -194,7 +194,7 @@ test("普通用户提交套图后，后台规划、分类提示词和生图均�
   await waitPipeline(app, fixture.suite.id, ["completed"], reader);
   for (const stage of ["plan", "category", "image"]) {
     assert.deepEqual(actors.get(stage), {
-      kind: "user", role: "user", userId: session.user.id, username: session.user.username, sessionId: session.sessionId,
+      kind: "user", role: "user", userId: session.user.id, username: "", sessionId: "",
     }, stage);
   }
 });

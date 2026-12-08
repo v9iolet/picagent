@@ -1,3 +1,4 @@
+import { isUuid } from "../http/validators.js";
 import { workspaceOwnerId } from "../auth/request-actor.js";
 import type { Pool, PoolClient } from "pg";
 import type {
@@ -75,7 +76,7 @@ export class PostgresSuiteRepository implements SuiteRepository {
     try {
       await client.query("BEGIN");
       if (idempotencyKey) {
-        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`${scope}:${idempotencyKey}`]);
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [JSON.stringify([workspaceOwnerId(), scope, idempotencyKey])]);
         const existing = await client.query<{ resource_id: string }>("SELECT resource_id FROM suite_workbench.idempotency_keys WHERE scope = $1 AND key = $2 AND owner_user_id IS NOT DISTINCT FROM $3::uuid", [scope, idempotencyKey, workspaceOwnerId()]);
         if (existing.rowCount) {
           const suite = await this.getSuite(existing.rows[0].resource_id, client);
@@ -112,6 +113,7 @@ export class PostgresSuiteRepository implements SuiteRepository {
   }
 
   async getSuite(id: string, client: Pool | PoolClient = this.pool) {
+    if (!isUuid(id)) return null;
     const result = await client.query<Suite>("SELECT id, name, status, origin, style_override AS \"styleOverride\", style_override_updated_at AS \"styleOverrideUpdatedAt\", created_at AS \"createdAt\", updated_at AS \"updatedAt\" FROM suite_workbench.suites WHERE id = $1 AND deleted_at IS NULL AND owner_user_id IS NOT DISTINCT FROM $2::uuid", [id, workspaceOwnerId()]);
     return result.rows[0] ? normalizeSuite(result.rows[0]) : null;
   }
@@ -133,16 +135,16 @@ export class PostgresSuiteRepository implements SuiteRepository {
 
   async renameSuite(suiteId: string, name: string, expectedName?: string) {
     const result = await this.pool.query<Suite>(
-      "UPDATE suite_workbench.suites SET name = $2, updated_at = now() WHERE id = $1 AND ($3::text IS NULL OR name=$3) AND deleted_at IS NULL RETURNING id, name, status, origin, style_override AS \"styleOverride\", style_override_updated_at AS \"styleOverrideUpdatedAt\", created_at AS \"createdAt\", updated_at AS \"updatedAt\"",
-      [suiteId, name.trim(), expectedName],
+      "UPDATE suite_workbench.suites SET name = $2, updated_at = now() WHERE id = $1 AND ($3::text IS NULL OR name=$3) AND owner_user_id IS NOT DISTINCT FROM $4::uuid AND deleted_at IS NULL RETURNING id, name, status, origin, style_override AS \"styleOverride\", style_override_updated_at AS \"styleOverrideUpdatedAt\", created_at AS \"createdAt\", updated_at AS \"updatedAt\"",
+      [suiteId, name.trim(), expectedName, workspaceOwnerId()],
     );
     return result.rows[0] ? normalizeSuite(result.rows[0]) : null;
   }
 
   async deleteSuite(suiteId: string) {
     const result = await this.pool.query<{ id: string }>(
-      "UPDATE suite_workbench.suites SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id",
-      [suiteId],
+      "UPDATE suite_workbench.suites SET deleted_at = now(), updated_at = now() WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid AND deleted_at IS NULL RETURNING id",
+      [suiteId, workspaceOwnerId()],
     );
     return result.rows[0] ?? null;
   }
@@ -150,8 +152,8 @@ export class PostgresSuiteRepository implements SuiteRepository {
   async updateSuiteStyleOverride(suiteId: string, styleOverride: string | null) {
     const cleaned = styleOverride?.trim() ? styleOverride.trim() : null;
     const result = await this.pool.query<Suite>(
-      "UPDATE suite_workbench.suites SET style_override = $2, style_override_updated_at = CASE WHEN $2 IS NULL THEN NULL ELSE now() END, updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id, name, status, origin, style_override AS \"styleOverride\", style_override_updated_at AS \"styleOverrideUpdatedAt\", created_at AS \"createdAt\", updated_at AS \"updatedAt\"",
-      [suiteId, cleaned],
+      "UPDATE suite_workbench.suites SET style_override = $2, style_override_updated_at = CASE WHEN $2 IS NULL THEN NULL ELSE now() END, updated_at = now() WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $3::uuid AND deleted_at IS NULL RETURNING id, name, status, origin, style_override AS \"styleOverride\", style_override_updated_at AS \"styleOverrideUpdatedAt\", created_at AS \"createdAt\", updated_at AS \"updatedAt\"",
+      [suiteId, cleaned, workspaceOwnerId()],
     );
     return result.rows[0] ? normalizeSuite(result.rows[0]) : null;
   }
@@ -176,7 +178,7 @@ export class PostgresSuiteRepository implements SuiteRepository {
     try {
       await client.query("BEGIN");
       if (idempotencyKey) {
-        const existing = await client.query<{ resource_id: string }>("SELECT resource_id FROM suite_workbench.idempotency_keys WHERE scope = $1 AND key = $2", [`suite.${input.suiteId}.input-image`, idempotencyKey]);
+        const existing = await client.query<{ resource_id: string }>("SELECT resource_id FROM suite_workbench.idempotency_keys WHERE scope = $1 AND key = $2 AND owner_user_id IS NOT DISTINCT FROM $3::uuid", [`suite.${input.suiteId}.input-image`, idempotencyKey, workspaceOwnerId()]);
         if (existing.rowCount) {
           const found = await client.query<Omit<InputImage, "originalPreviewUrl" | "thumbnailPreviewUrl">>(`SELECT ${inputImageColumns} FROM suite_workbench.input_images WHERE id = $1`, [existing.rows[0].resource_id]);
           await client.query("COMMIT");
@@ -191,7 +193,7 @@ export class PostgresSuiteRepository implements SuiteRepository {
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING ${inputImageColumns}`,
       [input.id, input.suiteId, input.ordinal, input.originalObjectKey, input.thumbnailObjectKey, input.sha256, input.width, input.height, input.mimeType, input.originalFilename, input.createdAt]);
       const image = result.rows[0];
-      if (idempotencyKey) await client.query("INSERT INTO suite_workbench.idempotency_keys (scope, key, resource_id) VALUES ($1,$2,$3)", [`suite.${input.suiteId}.input-image`, idempotencyKey, image.id]);
+      if (idempotencyKey) await client.query("INSERT INTO suite_workbench.idempotency_keys (scope, key, resource_id, owner_user_id) VALUES ($1,$2,$3,$4)", [`suite.${input.suiteId}.input-image`, idempotencyKey, image.id, workspaceOwnerId()]);
       await client.query("UPDATE suite_workbench.suites SET status = 'in_progress', updated_at = $2 WHERE id = $1", [input.suiteId, input.createdAt]);
       await client.query("COMMIT");
       return withPreviewUrls(image);
