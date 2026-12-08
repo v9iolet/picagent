@@ -1,3 +1,5 @@
+import { useDraftScope, useStudioStore } from "../context/DraftBoundary";
+import { useGuestPreview, GuestPreviewEmptyState } from "../components/GuestPreviewEmptyState";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { productCardsApi } from "../api/client";
 import { createGenerationActions } from "../api/http";
@@ -8,11 +10,7 @@ import { CreateToolsNav } from "../features/create/CreateToolsNav";
 import { HookLibraryPanel } from "../features/viral-video/hooks/HookLibraryPanel";
 import { ViralVideoConfigPanel } from "../features/viral-video/ViralVideoConfigPanel";
 import {
-  clearDraft,
-  clearDraftSuiteId,
-  readDraft,
-  saveDraft,
-  subscribeDraft,
+  VideoDraftContext, createVideoDraftStore,
   type Draft,
 } from "../features/viral-video/viral-video-draft-store";
 import { ViralVideoResultPanel } from "../features/viral-video/ViralVideoResultPanel";
@@ -28,6 +26,10 @@ interface Props {
 }
 
 export default function ViralVideoStudioPage({ suiteId, productCardId, navigate }: Props) {
+  const scope = useDraftScope();
+  const store = useStudioStore("viral-video", () => createVideoDraftStore(scope));
+  const { clearDraft, clearDraftSuiteId, readDraft, saveDraft, subscribeDraft } = store;
+  const { guest, allowAction } = useGuestPreview();
   const draft = useSyncExternalStore(subscribeDraft, readDraft);
   const mounted = useRef(false);
   const results = useRef<HTMLElement>(null);
@@ -52,7 +54,7 @@ export default function ViralVideoStudioPage({ suiteId, productCardId, navigate 
     document.title = "爆款视频 · PicAgent";
     const abort = new AbortController();
     setHealthError("");
-    viralVideoApi
+    if (!guest) viralVideoApi
       .health(abort.signal)
       .then((result) => setPublicStorage(result.publicMediaStorageEnabled))
       .catch((err) => {
@@ -118,7 +120,7 @@ export default function ViralVideoStudioPage({ suiteId, productCardId, navigate 
     navigate(root);
   }
   return (
-    <AppShell
+    <VideoDraftContext.Provider value={store}><AppShell
       activeNav="create"
       navigate={navigate}
       crumbs={[{ label: "创建", to: "/create/suite" }, { label: "爆款视频" }]}
@@ -173,10 +175,10 @@ export default function ViralVideoStudioPage({ suiteId, productCardId, navigate 
             reset={reset}
             onDeleted={handleDeleted}
             select={(id) => navigate(root + "/" + id)}
-            library={<HookLibraryPanel value={draft.hook} onChange={(hook) => patch({ hook })} />}
+            library={guest ? <><button onClick={() => allowAction(navigate)}>管理/新增钩子</button><GuestPreviewEmptyState name="开头钩子库" description="管理并复用自己的视频开场素材。" /></> : <HookLibraryPanel value={draft.hook} onChange={(hook) => patch({ hook })} />}
           />
         </main>
       </div>
-    </AppShell>
+    </AppShell></VideoDraftContext.Provider>
   );
 }

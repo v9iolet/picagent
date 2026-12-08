@@ -1,3 +1,4 @@
+import { useGuestPreview, GuestPreviewEmptyState } from "../components/GuestPreviewEmptyState";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { Modal } from "../components/ui/Modal";
 import { useToast } from "../components/ui/ToastProvider";
@@ -41,6 +42,7 @@ export function ProductLibraryPage({
   initialSelectedId?: string;
   navigate: (to: string, options?: { replace?: boolean }) => void;
 }) {
+  const { guest, allowAction } = useGuestPreview();
   const [statusFilter, setStatusFilter] = useState<ProductStatusFilter>("published");
   const [keywordInput, setKeywordInput] = useState("");
   const [submittedKeyword, setSubmittedKeyword] = useState("");
@@ -48,7 +50,7 @@ export function ProductLibraryPage({
   const [total, setTotal] = useState(0);
   const [statusCounts, setStatusCounts] = useState({ published: 0, archived: 0, all: 0 });
   const [items, setItems] = useState<ApiProductCardSummary[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!guest);
   const [reloadTick, setReloadTick] = useState(0);
 
   const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId ?? null);
@@ -109,6 +111,7 @@ export function ProductLibraryPage({
 
   // Fetch counts for left status rail
   useEffect(() => {
+    if (guest) return;
     let active = true;
     const seq = ++countsSequence.current;
     void Promise.all([
@@ -131,6 +134,7 @@ export function ProductLibraryPage({
 
   // Fetch product cards list
   useEffect(() => {
+    if (guest) return;
     let active = true;
     const sequence = ++listSequence.current;
     setLoading(true);
@@ -239,7 +243,7 @@ export function ProductLibraryPage({
     setCreateFields(emptyProductCardFields());
     setCreateImages([]);
     setCreateError("");
-    setCreateOpen(true);
+    if (allowAction(navigate)) setCreateOpen(true);
   };
 
   const handleCreateSubmit = async () => {
@@ -446,7 +450,7 @@ export function ProductLibraryPage({
 
           <div className="product-library-results">
             <div className="product-card-grid">
-              {loading ? (
+              {guest ? <GuestPreviewEmptyState variant="page" name="商品库" description="管理商品信息卡，或选择在用商品开始创作。" /> : loading ? (
                 <div className="style-library-loading">正在加载商品信息卡…</div>
               ) : items.length > 0 ? (
                 items.map((item) => {

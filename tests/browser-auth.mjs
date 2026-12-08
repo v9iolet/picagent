@@ -1,3 +1,5 @@
+import { MemoryPlatformRepository } from "../server/repositories/memory-platform-repository.js";
+import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
 import { createRoleSessions } from "./role-sessions-fixture.js";
 import { MemoryModelSettingsRepository, ModelSettings } from "../server/model-settings.js";
 import assert from "node:assert/strict";
@@ -51,7 +53,7 @@ async function fixture(t, deps = {}) {
             const bytes = Buffer.concat(chunks);
             const upload = req.method === "POST" && await dispatchInputImageUpload(api, url.pathname, bytes, req.headers);
             const result = upload || await dispatchJsonRequest(api.request, req.method, url, req.headers, bytes);
-            calls.push({ path: url.pathname, status: result.status });
+            calls.push({ path: url.pathname, query: url.search, status: result.status });
             res.writeHead(result.status, { "content-type": "application/json", ...result.headers });
             res.end(result.raw ?? JSON.stringify(result.body));
           } catch (error) { next(error); }
@@ -521,4 +523,193 @@ test("管理员从左侧用户管理完成开户、筛选、改密、禁用启�
   await btn(page, "已删除归档").click();
   await row.waitFor();
   assert.equal(await row.getByRole("button").count(), 0);
+});
+
+test("访客预览仅访问公开接口，五个入口刷新、登录认领与换号恢复草稿", async t => {
+  const roles = await createRoleSessions();
+  const repository = new MemorySuiteRepository();
+  const storage = new MemoryStorage();
+  const { page, url, calls } = await fixture(t, {
+    repository, storage,
+    platformRepository: new MemoryPlatformRepository([{ code: "amazon", name: "Amazon", marketScope: "overseas", sortOrder: 1, mainImageBackground: "pure_white_required" }]),
+    authService: roles.service, viralVideoRepository: new MemoryViralVideoRepository(),
+    modelSettings: new ModelSettings(new MemoryModelSettingsRepository()),
+  });
+  const errors = [];
+  const writes = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("request", req => {
+    const path = new URL(req.url()).pathname;
+    if (path.startsWith("/api/") && !path.startsWith("/api/auth/") && req.method() !== "GET") writes.push(path);
+  });
+  const goto = path => page.goto(new URL(path, url).href);
+  for (const path of ["/products", "/assets", "/style-library", "/settings", "/settings/preferences", "/create/canvas"]) {
+    await goto(path);
+    await page.locator(".guest-preview-page").waitFor();
+    assert.equal(await page.locator(".guest-preview a").first().getAttribute("href"), "/login?next=" + encodeURIComponent(path));
+  }
+  const inputs = [
+    ["/", "新品商品信息输入", "选择供应商参考图", "开始建档"],
+    ["/create/suite", "商品卖点与生成要求", "上传商品原图", /一键生成套图/],
+    ["/create/aplus", "商品卖点与生成要求", "上传商品原图", "生成策划方案"],
+    ["/create/replica", "统一复刻要求", "上传参考图", /一键复刻/],
+    ["/create/viral-video", /商品卖点 & 视频要求/, "上传商品原图", /生成 .* 条爆款视频/],
+  ];
+  const image = page.getByRole("img", { name: "gan65-product.jpg", exact: true });
+  for (const [path, label, upload, action] of inputs) {
+    await goto(path);
+    if (path === "/create/viral-video") {
+      await page.getByRole("button", { name: "陈默", exact: true }).click();
+      await page.getByRole("button", { name: "我的达人", exact: true }).click();
+      await page.getByText("登录后查看我的达人").waitFor();
+    }
+    if (path === "/create/suite") {
+      await page.getByLabel("分辨率", { exact: true }).selectOption("2K");
+      await page.getByLabel("比例", { exact: true }).selectOption("3:4");
+      await page.getByRole("button", { name: "生成记录", exact: true }).click();
+      await page.getByText("登录后查看生成记录").waitFor();
+      await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
+      await page.getByRole("button", { name: /选择商品信息卡/ }).click();
+      await page.getByText("登录后查看商品信息卡").waitFor();
+      await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
+    }
+    await page.getByLabel(label).fill("测试草稿 " + path);
+    await page.getByLabel(upload, { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+    await image.waitFor();
+    if (path === "/create/suite") {
+      const tight = "gan65-product-tight.jpg";
+      await page.getByLabel(upload, { exact: true }).setInputFiles("public/assets/" + tight);
+      const thumbnails = page.locator(".ss-thumb");
+      await thumbnails.filter({ has: page.getByAltText(tight, { exact: true }) })
+        .dragTo(thumbnails.filter({ has: image }));
+      await page.waitForFunction(name => document.querySelector(".ss-thumb img")?.alt === name, tight);
+    }
+    if (path === "/") {
+      await page.getByLabel("上传 .txt 文本附件").setInputFiles({ name: "资料.txt", mimeType: "text/plain", buffer: Buffer.from("规格") });
+      await page.getByLabel("移除文本附件 资料.txt").waitFor();
+    }
+    await page.getByRole("button", { name: action, exact: true }).click();
+    await page.waitForURL(new URL("/login?next=" + encodeURIComponent(path) + "&reason=action", url).href);
+    await goto(path);
+    assert.equal(await page.getByLabel(label).inputValue(), "测试草稿 " + path);
+    await image.waitFor();
+  }
+  assert.ok(calls.every(call => call.status !== 401 && ["/api/auth/session", "/api/auth/captcha", "/api/platforms", "/api/viral-video/creators"].includes(call.path)), JSON.stringify(calls));
+  assert.ok(calls.filter(call => call.path === "/api/viral-video/creators").every(call => new URLSearchParams(call.query).get("scope") === "system"));
+  for (const path of ["/?session=id", "/create/suite/id", "/create/canvas/id", "/create/viral-video/id",
+    "/reverse/id", "/suites/id/board", "/create/aplus?productCardId=id#detail", "/products?selected=id", "/templates", "/admin/users"]) {
+    await goto(path);
+    await page.waitForURL(new URL("/login?next=" + encodeURIComponent(path), url).href);
+  }
+
+  await goto("/login?next=%2F&reason=action");
+  await page.locator('[name="username"]').fill("reader");
+  await page.locator('[name="password"]').fill("fixture-password");
+  await page.locator('[name="captchaCode"]').fill("AB2Z");
+  await page.getByRole("button", { name: "登录工作台" }).click();
+  await page.waitForURL(url);
+  await page.getByLabel("移除文本附件 资料.txt").waitFor();
+  let currentAccount = "reader";
+  for (const account of ["reader", "admin", "reader"]) {
+    const hasDraft = account === "reader";
+    if (account !== currentAccount) {
+      await page.getByRole("button", { name: currentAccount, exact: true }).click();
+      await page.getByRole("button", { name: "退出登录" }).click();
+      await page.getByText("预览模式", { exact: true }).waitFor();
+      assert.equal(await page.getByLabel(/商品卖点 & 视频要求/).inputValue(), "");
+      await goto("/login");
+      await page.locator('[name="username"]').fill(account);
+      await page.locator('[name="password"]').fill("fixture-password");
+      await page.locator('[name="captchaCode"]').fill("AB2Z");
+      await page.getByRole("button", { name: "登录工作台" }).click();
+      await page.waitForURL(url);
+      currentAccount = account;
+    }
+    for (const [path, label] of inputs) {
+      await goto(path);
+      assert.equal(await page.getByLabel(label).inputValue(), hasDraft ? "测试草稿 " + path : "");
+      if (hasDraft && path === "/create/suite") {
+        assert.equal(await page.getByLabel("分辨率", { exact: true }).inputValue(), "2K");
+        assert.equal(await page.getByLabel("比例", { exact: true }).inputValue(), "3:4");
+      }
+      if (hasDraft) await image.waitFor();
+      else assert.equal(await image.count(), 0);
+    }
+  }
+  assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(key => key.endsWith(":guest"))), []);
+  const blobKeys = await page.evaluate(() => new Promise((resolve, reject) => {
+    const db = indexedDB.open("picagent-drafts");
+    db.onerror = () => reject(db.error);
+    db.onsuccess = () => {
+      const keys = db.result.transaction("blobs").objectStore("blobs").getAllKeys();
+      keys.onsuccess = () => { db.result.close(); resolve(keys.result); };
+    };
+  }));
+  assert.equal(blobKeys.length, 7, JSON.stringify(blobKeys));
+  assert.ok(blobKeys.every(key => key.startsWith("user:")));
+  assert.deepEqual(writes, []);
+  assert.deepEqual(await repository.listSuites(), []);
+  assert.deepEqual(storage.keys(), []);
+  assert.equal(await page.getByRole("button", { name: "陈默", exact: true }).getAttribute("aria-pressed"), "true");
+  // No model is configured for reader yet. Keep both the text and original
+  // without opening an upload suite until the user explicitly retries.
+  await goto("/create/suite");
+  await image.waitFor();
+  await page.getByRole("button", { name: /一键生成套图/ }).click();
+  assert.deepEqual(writes, []);
+  await image.waitFor();
+  const reference = { channelId: "test", modelId: "offline" };
+  await page.route("**/api/model-settings", route => route.fulfill({ json: {
+    data: { channels: [], preferences: { image: reference, vision: reference, video: null } },
+  } }));
+  for (const [path, action, endpoint] of [
+    ["/create/suite", /一键生成套图/, "/api/suites/one-click-generate"],
+    ["/create/aplus", "生成策划方案", "/api/aplus"],
+  ]) {
+    const start = calls.length;
+    await goto(path);
+    await image.waitFor();
+    const generated = page.waitForRequest(req => req.method() === "POST" && new URL(req.url()).pathname === endpoint);
+    await page.getByRole("button", { name: action }).click();
+    const payload = (await generated).postDataJSON();
+    assert.ok(payload.suiteId);
+    const originals = await repository.getInputImages(payload.suiteId);
+    assert.deepEqual(originals.map(img => img.originalFilename), path === "/create/suite"
+      ? ["gan65-product-tight.jpg", "gan65-product.jpg"] : ["gan65-product.jpg"]);
+    assert.ok(calls.slice(start).some(call => call.path === "/api/suites/" + payload.suiteId + "/input-images" && call.status === 201));
+    assert.ok(!await page.evaluate(() => Object.keys(localStorage).some(key => key.includes(":pending-originals:user:") && key.startsWith("picagent:" + (location.pathname.includes("aplus") ? "aplus" : "suite-studio")))));
+  }
+  assert.deepEqual(errors, []);
+});
+
+test("草稿认领在浏览器中断后只恢复到原账号，保留后续访客附件", async t => {
+  const { page, url } = await fixture(t);
+  await page.goto(url);
+  const result = await page.evaluate(async () => {
+    const { scopedStorage, scopedBlobs, claimGuestDraft } = await import("/src/lib/draft-scope.ts");
+    const key = "picagent:home:message";
+    const guest = scopedStorage("guest");
+    const guestFiles = scopedBlobs("guest", "home");
+    guest.setItem(key, "第一份草稿");
+    await guestFiles.putBlob("first", new Blob(["first"]));
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) {
+      if (k === key + ":user:a") throw new DOMException("模拟写入失败", "QuotaExceededError");
+      return original.call(this, k, v);
+    };
+    let error;
+    try { await claimGuestDraft("home", "user:a"); }
+    catch (e) { error = e.name; }
+    finally { Storage.prototype.setItem = original; }
+
+    guest.setItem(key, "新的访客输入");
+    await guestFiles.putBlob("second", new Blob(["second"]));
+    await claimGuestDraft("home", "user:b");
+    return {
+      error, a: scopedStorage("user:a").getItem(key), b: scopedStorage("user:b").getItem(key),
+      guest: guest.getItem(key), first: await (await scopedBlobs("user:a", "home").getBlob("first"))?.text(),
+      second: await (await guestFiles.getBlob("second"))?.text(),
+    };
+  });
+  assert.deepEqual(result, { error: "QuotaExceededError", a: "第一份草稿", b: null, guest: "新的访客输入", first: "first", second: "second" });
 });

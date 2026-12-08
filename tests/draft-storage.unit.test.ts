@@ -153,3 +153,22 @@ test("IndexedDB 缺失或打开失败时安全降级，临时失败后可重试"
   await unavailable.clearBlobs();
   await unavailable.pruneBlobs(new Set());
 });
+
+test("草稿键区分访客、离线与每个账号，删除只影响当前分区", async t => {
+  const { draftScope, scopedStorage } = await import("../src/lib/draft-scope");
+  const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { value: memoryStorage(), configurable: true });
+  t.after(() => {
+    if (before) Object.defineProperty(globalThis, "localStorage", before);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+  const scopes = [
+    draftScope({ authEnabled: false, user: null }),
+    draftScope({ authEnabled: true, user: null }),
+    ...["a", "b"].map(id => draftScope({ authEnabled: true, user: { id } })),
+  ];
+  assert.deepEqual(scopes, ["offline", "guest", "user:a", "user:b"]);
+  for (const scope of scopes) scopedStorage(scope).setItem("draft", scope);
+  scopedStorage("guest").removeItem("draft");
+  assert.deepEqual(scopes.map(scope => scopedStorage(scope).getItem("draft")), ["offline", null, "user:a", "user:b"]);
+});

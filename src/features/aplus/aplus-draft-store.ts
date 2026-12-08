@@ -1,4 +1,4 @@
-import { createWebStorageStore } from "../../lib/draft-storage";
+import { createWebStorageStore, type StorageLike } from "../../lib/draft-storage";
 import type { AplusDraft, AplusStudioState } from "./aplus-studio";
 
 const STORAGE_KEY = "picagent:aplus:workspace-v1";
@@ -9,40 +9,43 @@ interface AplusWorkspace {
   draft: AplusDraft;
 }
 
-let workspace: AplusWorkspace | null = null;
-let batch: AplusStudioState | null = null;
+export function createAplusWorkspace(storage: StorageLike) {
+  let workspace: AplusWorkspace | null = null;
+  let batch: AplusStudioState | null = null;
 
-const workspaceStorage = createWebStorageStore<AplusWorkspace>({
-  storage: "sessionStorage",
-  key: STORAGE_KEY,
-  decode(raw) {
-    const saved = raw as Partial<AplusWorkspace> | null;
-    return typeof saved?.routeKey === "string" && saved.draft?.config && Array.isArray(saved.draft.images)
-      ? saved as AplusWorkspace
-      : null;
-  },
-});
+  const workspaceStorage = createWebStorageStore<AplusWorkspace>({
+    storage,
+    key: STORAGE_KEY,
+    decode(raw) {
+      const saved = raw as Partial<AplusWorkspace> | null;
+      return typeof saved?.routeKey === "string" && saved.draft?.config && Array.isArray(saved.draft.images)
+        ? saved as AplusWorkspace
+        : null;
+    },
+  });
 
-export function readAplusWorkspace(): AplusWorkspace | null {
-  workspace ??= workspaceStorage.read();
-  return workspace;
-}
+  function readAplusWorkspace(): AplusWorkspace | null {
+    workspace ??= workspaceStorage.read();
+    return workspace;
+  }
 
-export function saveAplusWorkspace(value: AplusWorkspace) {
-  workspace = value;
-  workspaceStorage.write(value);
-}
+  function saveAplusWorkspace(value: AplusWorkspace) {
+    workspace = value;
+    workspaceStorage.write(value);
+  }
 
-export function readAplusBatch(suiteId: string | undefined) {
-  return batch?.suite.id === suiteId ? batch : null;
-}
+  function readAplusBatch(suiteId: string | undefined) {
+    return batch?.suite.id === suiteId ? batch : null;
+  }
 
-export function saveAplusBatch(state: AplusStudioState | null) {
-  batch = state;
-}
+  function saveAplusBatch(state: AplusStudioState | null) {
+    batch = state;
+  }
 
-export function clearAplusWorkspace() {
-  workspace = null;
-  batch = null;
-  workspaceStorage.remove();
+  function clearAplusWorkspace() {
+    workspace = null;
+    batch = null;
+    workspaceStorage.remove();
+  }
+  return { readAplusWorkspace, saveAplusWorkspace, readAplusBatch, saveAplusBatch, clearAplusWorkspace };
 }

@@ -17,3 +17,8 @@ body:has(.pa-route-state) { min-width: 0; overflow: auto; }
   background: white;
   cursor: pointer;
 }
+
+.guest-preview { padding: 1rem; text-align: center; }
+.guest-preview-page { padding-block: 3rem; }
+.guest-preview p { margin-block: .5rem 1rem; }
+.guest-preview a + a { margin-inline-start: 1rem; }

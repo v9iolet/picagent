@@ -1,3 +1,4 @@
+import { useOptionalAuth } from "./AuthContext";
 import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { ApiPlatformProfile } from "../api/types";
 import { createConfigCache } from "./app-config-cache";
@@ -21,9 +22,9 @@ export function useAppConfig() {
   return config;
 }
 
-function useConfigSnapshot<T>(cache: ReturnType<typeof createConfigCache<T>>) {
+function useConfigSnapshot<T>(cache: ReturnType<typeof createConfigCache<T>>, enabled = true) {
   const snapshot = useSyncExternalStore(cache.subscribe, cache.getSnapshot);
-  useEffect(() => { void cache.load(); }, [cache]);
+  useEffect(() => { if (enabled) void cache.load(); }, [cache, enabled]);
   return snapshot;
 }
 
@@ -36,7 +37,8 @@ export function usePlatforms() {
 }
 
 export function useModelSettings() {
+  const auth = useOptionalAuth();
   const config = useAppConfig();
-  const { data, loading, error } = useConfigSnapshot(config.modelSettings);
+  const { data, loading, error } = useConfigSnapshot(config.modelSettings, !auth?.authEnabled || auth.authenticated);
   return { modelSettings: data, loading, error, refreshModelSettings: config.refreshModelSettings };
 }

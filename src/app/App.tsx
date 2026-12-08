@@ -1,3 +1,4 @@
+import { DraftBoundary, DraftStoresProvider } from "../context/DraftBoundary";
 import { AppShell } from "../components/AppShell";
 import { authLink, isAdminPath, isAuthPath, isPreviewPath } from "../context/auth-navigation";
 import { ToastProvider } from "../components/ui/ToastProvider";
@@ -25,6 +26,13 @@ const readLocation = () => ({ path: window.location.pathname, search: window.loc
 
 export function App() {
   return <AuthProvider><ToastProvider><GuardedApp /></ToastProvider></AuthProvider>;
+}
+
+function draftAreaForPath(path: string) {
+  if (path === "/") return "home";
+  const tool = path.split("/")[1] === "create" ? path.split("/")[2] : "";
+  if (tool === "suite" || tool === "replica") return tool + "-studio";
+  return tool === "aplus" || tool === "viral-video" ? tool : "";
 }
 
 function GuardedApp() {
@@ -81,11 +89,16 @@ function GuardedApp() {
       </section>
     </AppShell>
   );
+  const area = draftAreaForPath(path);
   return <Suspense fallback={loading}>
     {auth.authEnabled && onAuthPage
       ? <LoginPage key={path} path={path} reason={new URLSearchParams(search).get("reason")} nextPath={nextPath} navigate={navigate} />
       : <AppConfigProvider key={auth.user?.id ?? (auth.authEnabled ? "guest" : "offline")}>
-          <RoutePage path={path} search={search} navigate={navigate} />
+          <DraftStoresProvider>
+            <DraftBoundary key={area} area={area}>
+              <RoutePage path={path} search={search} navigate={navigate} />
+            </DraftBoundary>
+          </DraftStoresProvider>
         </AppConfigProvider>}
   </Suspense>;
 }

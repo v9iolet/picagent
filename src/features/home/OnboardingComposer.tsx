@@ -52,6 +52,7 @@ export interface OnboardingComposerProps {
   placeholder: string;
   submitLabel: string;
   sendingLabel?: string;
+  guestPreview?: boolean;
   ariaLabel?: string;
 }
 
@@ -68,6 +69,7 @@ export function OnboardingComposer({
   onSubmit,
   placeholder,
   submitLabel,
+  guestPreview = false,
   sendingLabel = "提取中…",
   ariaLabel = "商品建档输入框",
 }: OnboardingComposerProps) {
@@ -149,7 +151,12 @@ export function OnboardingComposer({
     messageTooLong || charCount >= Math.ceil(PRODUCT_ONBOARDING_MAX_MESSAGE_CHARS * 0.85);
   const hasPayload =
     message.trim().length > 0 || pendingImages.length > 0 || pendingTxtFiles.length > 0;
-  const canSubmit = hasPayload && !messageTooLong && !tooManyImages && !sending;
+  const [readingFiles, setReadingFiles] = useState(0);
+  async function readFiles(work: Promise<void>) {
+    setReadingFiles(count => count + 1);
+    try { await work; } finally { setReadingFiles(count => count - 1); }
+  }
+  const canSubmit = !readingFiles && !sending && (guestPreview || (hasPayload && !messageTooLong && !tooManyImages));
 
   const mergeAddedImages = (
     added: ProductCardSupplierImageDraft[],
@@ -291,7 +298,7 @@ export function OnboardingComposer({
     setDragging(false);
     if (sendingRef.current) return;
     const dropped = Array.from(event.dataTransfer.files);
-    await handleMixedFiles(dropped);
+    await readFiles(handleMixedFiles(dropped));
   };
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
@@ -309,7 +316,7 @@ export function OnboardingComposer({
     }
     if (clipboardFiles.length === 0) return;
     event.preventDefault();
-    void handleMixedFiles(clipboardFiles);
+    void readFiles(handleMixedFiles(clipboardFiles));
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -442,7 +449,7 @@ export function OnboardingComposer({
             accept="image/jpeg,image/png,image/webp"
             multiple
             disabled={sending || remainingImageSlots <= 0}
-            onChange={(event) => void handleImageFiles(event.target.files)}
+            onChange={(event) => void readFiles(handleImageFiles(event.target.files))}
           />
           <input
             ref={txtInputRef}
@@ -452,7 +459,7 @@ export function OnboardingComposer({
             accept=".txt,text/plain"
             multiple
             disabled={sending || remainingTxtSlots <= 0}
-            onChange={(event) => void handleTxtFiles(event.target.files)}
+            onChange={(event) => void readFiles(handleTxtFiles(event.target.files))}
           />
 
           <button

@@ -1,3 +1,4 @@
+import { useGuestPreview } from "../../components/GuestPreviewEmptyState";
 import { ModelSettingsMessage } from "../../pages/shared";
 import { useOptionalAuth } from "../../context/AuthContext";
 import { useState } from "react";
@@ -20,7 +21,7 @@ import { CreatorSelectorSection } from "./creators/CreatorSelectorSection";
 import { HookReferenceField } from "./hooks/HookReferenceField";
 import { CreationMode } from "./CreationMode";
 import { cacheOriginals, encodeOriginals, ProductOriginals } from "./ProductOriginals";
-import type { Draft } from "./viral-video-draft-store";
+import { useVideoDraftStore, type Draft } from "./viral-video-draft-store";
 
 interface Props {
   draft: Draft;
@@ -47,13 +48,16 @@ export function ViralVideoConfigPanel({
   preferences,
   submit,
 }: Props) {
+  const { guest, allowAction } = useGuestPreview();
+  const store = useVideoDraftStore();
   const auth = useOptionalAuth();
   const { modelSettings, loading, error } = useModelSettings();
   const ref = modelSettings?.preferences.video;
   const model = modelSettings?.channels
     .find((c) => c.id === ref?.channelId)
     ?.models.find((m) => m.id === ref?.modelId);
-  const options = model?.videoOptions ?? defaultVideoOptions(model?.id ?? "");
+  const options = model ? model.videoOptions ?? defaultVideoOptions(model.id)
+    : { ...defaultVideoOptions(""), resolutions: ["720p", "1080p"] };
   const ratios = Object.entries(VIRAL_PLATFORM_RATIOS).filter(([key]) =>
     options.aspectRatios.includes(parseViralPlatformRatio(key)!.aspectRatio),
   );
@@ -90,6 +94,7 @@ export function ViralVideoConfigPanel({
   const hookVideo = Boolean(draft.hook?.videoPreviewUrl);
   function submitReason() {
     if (busy) return busy;
+    if (guest) return "";
     if (loading) return "正在读取模型设置…";
     if (error) return "读取模型设置失败";
     if (!model) return "请先配置默认视频模型";
@@ -115,7 +120,7 @@ export function ViralVideoConfigPanel({
     <aside className="ss-panel" aria-label="爆款视频配置">
       <fieldset className="ss-scroll" disabled={Boolean(busy)}>
         <h1>爆款视频</h1>
-        {!auth?.authEnabled && !loading && !model && (
+        {(!auth?.authEnabled || auth.authenticated) && !loading && !model && (
           <p className="vv-banner">
             请先配置默认视频模型。{" "}
             <a
@@ -135,7 +140,7 @@ export function ViralVideoConfigPanel({
           change={(images) => patch({ images })}
           upload={(files) =>
             perform("正在上传原图…", async () =>
-              patch({ images: [...draft.images, ...(await cacheOriginals(files, draft.images.length))] }),
+              patch({ images: [...draft.images, ...(await cacheOriginals(store, files, draft.images.length))] }),
             )
           }
         />
@@ -254,20 +259,20 @@ export function ViralVideoConfigPanel({
           <h2>
             <label htmlFor="vv-selling">{title}</label>
           </h2>
-          {draft.card && (
+          {(draft.card || guest) && (
             <>
               <button
                 type="button"
-                disabled={!draft.images.length}
+                disabled={!guest && !draft.images.length}
                 onClick={() =>
-                  perform("AI 帮写中…", async () => {
+                  allowAction() && perform("AI 帮写中…", async () => {
                     const { suggestion } = await viralVideoApi.aiWrite({
                       productCardId: draft.card!.cardId,
                       draftText: sellingPoints,
                       market,
                       language,
                       platformRatio: platformRatio || undefined,
-                      images: await encodeOriginals(draft.images),
+                      images: await encodeOriginals(store, draft.images),
                     });
                     patch({ sellingPoints: suggestion, undoText: sellingPoints });
                   })
@@ -336,13 +341,13 @@ export function ViralVideoConfigPanel({
           className="ss-primary"
           disabled={Boolean(reason)}
           onClick={() =>
-            perform("正在提交…", async () =>
+            allowAction() && perform("正在提交…", async () =>
               submit({
                 ...form,
                 needPostCopy: draft.needPostCopy,
                 hookId: draft.hook?.id,
                 creatorId: draft.creator?.id,
-                images: await encodeOriginals(draft.images),
+                images: await encodeOriginals(store, draft.images),
               }),
             )
           }

@@ -1,3 +1,4 @@
+import { useGuestPreview, GuestPreviewEmptyState } from "../../../components/GuestPreviewEmptyState";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { VIRAL_CREATOR_ATTRIBUTES, VIRAL_MARKETS } from "../../../../shared/viral-video";
@@ -92,6 +93,7 @@ export interface CreatorSelectorProps {
   onChange: (creator: CreatorView | null) => void;
 }
 export function CreatorSelectorSection({ market, selected, onChange }: CreatorSelectorProps) {
+  const { guest, allowAction } = useGuestPreview();
   const [tab, setTab] = useState<"library" | "generate">("library");
   const [scope, setScope] = useState<"system" | "mine">("system");
   const [manage, setManage] = useState(false);
@@ -110,7 +112,7 @@ export function CreatorSelectorSection({ market, selected, onChange }: CreatorSe
   const count = [...(form.appearanceDetail ?? "")].length;
 
   useEffect(() => {
-    if (tab !== "library") return;
+    if (tab !== "library" || (guest && scope === "mine")) return;
     const controller = new AbortController();
     setLoading(true);
 
@@ -123,6 +125,7 @@ export function CreatorSelectorSection({ market, selected, onChange }: CreatorSe
   }, [tab, listKey, scope, listMarket, revision]);
 
   async function run(action: string, task: () => Promise<void>) {
+    if (!allowAction()) return false;
     setBusy(action);
     setError("");
     try { await task(); return true; }
@@ -154,7 +157,7 @@ export function CreatorSelectorSection({ market, selected, onChange }: CreatorSe
     {tab === "library" ? <nav aria-label="达人库分类">
       <button type="button" aria-pressed={scope === "system"} onClick={() => setScope("system")}>系统推荐</button>
       <button type="button" aria-pressed={scope === "mine"} onClick={() => setScope("mine")}>我的达人</button>
-      <button className="creator-manage" type="button" onClick={() => showManager(true)}>管理预设</button>
+      <button className="creator-manage" type="button" onClick={() => allowAction() && showManager(true)}>管理预设</button>
     </nav> : <>
       <div className="creator-fields">{(Object.keys(labels) as (keyof typeof labels)[]).map(key =>
         <label key={key}>{labels[key]}<select value={form[key]} onChange={e => setForm({ ...form, [key]: e.target.value })}>
@@ -172,8 +175,9 @@ export function CreatorSelectorSection({ market, selected, onChange }: CreatorSe
     </>}
     {tab === "library" && loading && <small role="status">正在加载达人…</small>}
     <div className="creator-grid">
+      {guest && tab === "library" && scope === "mine" && <GuestPreviewEmptyState name="我的达人" description="上传或管理自己的出镜达人。" />}
       {tab === "library" && scope === "mine" && <label className="creator-upload">{busy === "upload" ? "正在上传…" : "+ 上传达人"}
-        <input type="file" accept={accept} disabled={!!busy} onChange={event => {
+        <input type="file" accept={accept} onClick={event => { if (!allowAction()) event.preventDefault(); }} disabled={!!busy} onChange={event => {
           const file = event.target.files?.[0];
           event.target.value = "";
           if (file) void run("upload", async () => { await uploadCreator(file); refresh(n => n + 1); });

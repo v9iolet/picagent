@@ -1,3 +1,4 @@
+import { useGuestPreview } from "../../components/GuestPreviewEmptyState";
 import { useId, useState, type DragEvent } from "react";
 import type { ImageOptions } from "../../../shared/model-settings";
 import { ProductCardPickerModal } from "../../components/product-card-picker/ProductCardPickerModal";
@@ -60,6 +61,8 @@ export function ReplicaConfigPanel({
   onUpdateConfig,
   onSubmit,
 }: ReplicaConfigPanelProps) {
+  const { guest } = useGuestPreview();
+  const readingImages = [...references, ...products].some(item => item.status === "reading");
   const [refDragging, setRefDragging] = useState(false);
   const [productDragging, setProductDragging] = useState(false);
   const [dragRefIndex, setDragRefIndex] = useState<number | null>(null);
@@ -537,7 +540,7 @@ export function ReplicaConfigPanel({
         <button
           type="button"
           className="ss-primary"
-          disabled={!submitState.canSubmit}
+          disabled={guest ? readingImages || submitting : !submitState.canSubmit}
           onClick={onSubmit}
         >
           {submitState.buttonLabel}

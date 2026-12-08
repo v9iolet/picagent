@@ -17,7 +17,7 @@ import { MemoryStorage } from "../server/storage/memory-storage.js";
 import { DETAIL_CATEGORIES } from "../shared/suite-categories.js";
 
 const PHOTO_PATH = "public/assets/gan65-product.jpg";
-const LAST_SUITE_STORAGE_KEY = "picagent:suite-studio:last-suite-id";
+const LAST_SUITE_STORAGE_KEY = "picagent:suite-studio:last-suite-id:offline";
 
 async function offlineProgressFixture(t, { imageGate, copyGate, providerEdit, imageRetryDelayMs = 0, interceptApi } = {}) {
   const sample = await readFile(PHOTO_PATH);
@@ -307,11 +307,11 @@ test("商品套图：切到生图画布再切回自动恢复记录、展示多�
     await page.waitForTimeout(3200);
     assert.equal(pollCount(), afterTerminal, "套图与文案均终态后不得继续轮询");
 
-    // 点击「＋ 新建套图」清除 sessionStorage 并回到空白 /create/suite
+    // 点击「＋ 新建套图」清除 localStorage 并回到空白 /create/suite
     await page.getByRole("button", { name: "＋ 新建套图", exact: true }).click();
     await page.waitForURL(url + "create/suite");
     assert.equal(
-      await page.evaluate((key) => window.sessionStorage.getItem(key), LAST_SUITE_STORAGE_KEY),
+      await page.evaluate((key) => window.localStorage.getItem(key), LAST_SUITE_STORAGE_KEY),
       null,
     );
     await page.getByText("0 / 6", { exact: true }).waitFor();
@@ -322,7 +322,7 @@ test("商品套图：切到生图画布再切回自动恢复记录、展示多�
   }
 });
 
-test("干净会话无 sessionStorage 直接访问 /create/suite 时，后端运行中批次仍持续自动轮询至完成", async (t) => {
+test("干净会话无 localStorage 直接访问 /create/suite 时，后端运行中批次仍持续自动轮询至完成", async (t) => {
   const imageGate = Promise.withResolvers();
   const { app, calls, page, url, sample } = await offlineProgressFixture(t, {
     imageGate: imageGate.promise,
@@ -379,17 +379,17 @@ test("干净会话无 sessionStorage 直接访问 /create/suite 时，后端运�
   }
 });
 
-test("sessionStorage 指向已删除的 suiteId 时静默清除并停留在空白 /create/suite", async (t) => {
+test("localStorage 指向已删除的 suiteId 时静默清除并停留在空白 /create/suite", async (t) => {
   const { page, url } = await offlineProgressFixture(t);
   await page.addInitScript((key) => {
-    window.sessionStorage.setItem(key, "deleted-or-missing-suite-id");
+    window.localStorage.setItem(key, "deleted-or-missing-suite-id");
   }, LAST_SUITE_STORAGE_KEY);
   await page.goto(url + "create/suite");
   await page.getByRole("heading", { name: "AI 商品套图", exact: true }).waitFor();
   assert.equal(new URL(page.url()).pathname, "/create/suite");
   assert.equal(await page.getByRole("alert").count(), 0);
   assert.equal(
-    await page.evaluate((key) => window.sessionStorage.getItem(key), LAST_SUITE_STORAGE_KEY),
+    await page.evaluate((key) => window.localStorage.getItem(key), LAST_SUITE_STORAGE_KEY),
     null,
   );
 });

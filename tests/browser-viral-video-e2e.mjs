@@ -383,7 +383,7 @@ test("从商品卡到爆款视频成片、改词对比、下载与删除批次",
   const readsBeforeRelease = secondReads();
   releaseDelete();
   await page.waitForFunction(() => {
-    const raw = sessionStorage.getItem("picagent:viral-video:v1");
+    const raw = localStorage.getItem("picagent:viral-video:v1:offline");
     return Boolean(raw) && !JSON.parse(raw).suiteId;
   });
   await page.getByRole("link", { name: "创建" }).click();

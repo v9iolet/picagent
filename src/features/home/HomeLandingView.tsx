@@ -1,3 +1,5 @@
+import { useHomeDraft } from "./useHomeDraft";
+import { useGuestPreview, GuestPreviewEmptyState } from "../../components/GuestPreviewEmptyState";
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import {
   productCardsApi,
@@ -11,12 +13,10 @@ import { InfoTip } from "../../components/ui/InfoTip";
 import { Icon, ModelSettingsMessage } from "../../pages/shared";
 import {
   toCreateSupplierImagePayloads,
-  type ProductCardSupplierImageDraft,
 } from "../products/ProductCardEditorForm";
 import { OnboardingComposer } from "./OnboardingComposer";
 import {
   formatShortDateTime,
-  type PendingTxtAttachment,
 } from "./onboarding-attachments";
 
 const QUICK_ENTRIES = [
@@ -35,16 +35,16 @@ export function HomeLandingView({
   navigate: (to: string, options?: { replace?: boolean }) => void;
   onSessionCreated: (session: ApiProductOnboardingSession) => void;
 }) {
-  const [message, setMessage] = useState("");
-  const [pendingImages, setPendingImages] = useState<ProductCardSupplierImageDraft[]>([]);
-  const [pendingTxtFiles, setPendingTxtFiles] = useState<PendingTxtAttachment[]>([]);
+  const { guest, allowAction } = useGuestPreview();
+  const draft = useHomeDraft();
+  const { message, setMessage, pendingImages, setPendingImages, pendingTxtFiles, setPendingTxtFiles } = draft;
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState("");
 
   const [draftSessions, setDraftSessions] = useState<ApiProductOnboardingSessionSummary[]>([]);
   const [recentCards, setRecentCards] = useState<ApiProductCardSummary[]>([]);
   const [activeTab, setActiveTab] = useState<"recent" | "drafts">("recent");
-  const [loadingLists, setLoadingLists] = useState(true);
+  const [loadingLists, setLoadingLists] = useState(!guest);
   const [listError, setListError] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
 
@@ -55,6 +55,7 @@ export function HomeLandingView({
 
   useEffect(() => {
     let active = true;
+    if (guest) return;
     const seq = ++loadSeqRef.current;
     setLoadingLists(true);
     setListError("");
@@ -101,7 +102,9 @@ export function HomeLandingView({
   };
 
   const handleStartOnboarding = async () => {
-    if (creating) return;
+    if (creating || draft.restoring) return;
+    try { await draft.flush(); } catch { return; }
+    if (!allowAction(navigate)) return;
     const trimmed = message.trim();
     if (!trimmed && pendingImages.length === 0 && pendingTxtFiles.length === 0) return;
 
@@ -122,6 +125,7 @@ export function HomeLandingView({
           ? { supplierImages: toCreateSupplierImagePayloads(pendingImages) }
           : {}),
       });
+      await draft.clear();
       onSessionCreated(created);
     } catch (cause) {
       setCreateError(cause instanceof Error ? cause.message : "发起建档对话失败，请重试");
@@ -169,13 +173,14 @@ export function HomeLandingView({
 
           <OnboardingComposer
             variant="hero"
+            guestPreview={guest}
             message={message}
             onMessageChange={setMessage}
             pendingImages={pendingImages}
             onPendingImagesChange={setPendingImages}
             pendingTxtFiles={pendingTxtFiles}
             onPendingTxtFilesChange={setPendingTxtFiles}
-            sending={creating}
+            sending={creating || draft.restoring}
             onSubmit={handleStartOnboarding}
             ariaLabel="新品商品信息输入"
             placeholder="输入商品名称、核心卖点或规格参数，点击左下角 ＋ 可附带参考图与 .txt 资料…"
@@ -183,11 +188,11 @@ export function HomeLandingView({
             sendingLabel="提取中…"
           />
 
-          {createError && (
+          {(createError || draft.error) && (
             <div className="home-inline-alert" role="alert">
               <Icon name="alert" />
               <div className="home-inline-alert-text">
-                <ModelSettingsMessage message={createError} />
+                <ModelSettingsMessage message={createError || draft.error} />
               </div>
               <button
                 type="button"
@@ -271,7 +276,7 @@ export function HomeLandingView({
             </a>
           </div>
 
-          {activeTab === "recent" ? (
+          {guest ? <GuestPreviewEmptyState name="最近商品与草稿会话" description="继续之前的新品建档，或打开已保存的商品卡。" /> : activeTab === "recent" ? (
             loadingLists && recentCards.length === 0 ? (
               <p className="home-empty-line" role="status">
                 正在加载最近商品卡…

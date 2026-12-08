@@ -196,6 +196,25 @@ export function createIdbBlobStore({ dbName, storeName, version = 1, idbFactory 
   }
 
   return {
+    movePrefix(from: string, to: string, journalKey: string, claimId: string) {
+      return transact("readwrite", store => {
+        const marker = store.get(journalKey);
+        marker.onsuccess = () => {
+          // A reload can interrupt metadata updates after this transaction commits.
+          if (marker.result === claimId) return;
+          store.delete(IDBKeyRange.bound(to, to + "\uffff"));
+          const request = store.openCursor(IDBKeyRange.bound(from, from + "\uffff"));
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) return;
+            store.put(cursor.value, to + String(cursor.key).slice(from.length));
+            cursor.delete();
+            cursor.continue();
+          };
+          store.put(claimId, journalKey);
+        };
+      });
+    },
     getBlobs,
     async getBlob(key: string) {
       return (await getBlobs([key])).get(key) ?? null;

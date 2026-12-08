@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { createIdempotencyKey } from "../../api/http";
 import { IMAGE_UPLOAD_ACCEPT, prepareImageUpload } from "../../hooks/useImageUpload";
 import { InfoTip } from "../../components/ui/InfoTip";
-import { originals, readDraft, type Draft } from "./viral-video-draft-store";
+import { useVideoDraftStore, type VideoDraftStore, type Draft } from "./viral-video-draft-store";
 
 type Images = Draft["images"];
 async function verifyStatic(file: File) {
@@ -25,7 +25,7 @@ async function verifyStatic(file: File) {
   bitmap.close();
 }
 
-export async function cacheOriginals(files: File[], existingCount: number): Promise<Images> {
+export async function cacheOriginals({ originals, readDraft }: VideoDraftStore, files: File[], existingCount: number): Promise<Images> {
   const checked = prepareImageUpload(files, { existingCount, maxCount: 5, maxBytes: 20 * 1024 * 1024 });
   await Promise.all(checked.map(verifyStatic));
   const images = checked.map((file) => ({
@@ -36,7 +36,7 @@ export async function cacheOriginals(files: File[], existingCount: number): Prom
   return images;
 }
 
-export async function encodeOriginals(images: Images) {
+export async function encodeOriginals({ originals }: VideoDraftStore, images: Images) {
   const blobs = await originals.getBlobs(images.map((image) => image.id));
   return Promise.all(
     images.map(async ({ id, filename }) => {
@@ -54,6 +54,7 @@ export async function encodeOriginals(images: Images) {
 }
 
 function Thumbnail({ image }: { image: Images[number] }) {
+  const { originals } = useVideoDraftStore();
   const [url, setUrl] = useState("");
   useEffect(() => {
     let active = true;
@@ -80,6 +81,7 @@ export function ProductOriginals({
   upload(files: File[]): void;
   change(images: Images): void;
 }) {
+  const { originals } = useVideoDraftStore();
   const [dragged, setDragged] = useState("");
   return (
     <section>
