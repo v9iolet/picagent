@@ -1,3 +1,4 @@
+import { runAsWorkspaceOwner } from "../auth/request-actor.js";
 import { storeAplusDelivery } from "../aplus/aplus-image.js";
 import { errorMessages } from "../api-errors.js";
 import { asRecord } from "../api-response.js";
@@ -364,12 +365,12 @@ export function createTaskGeneration(deps: StudioDependencies, {
       let cursor = 0;
       const workerCount = Math.min(imageGenerationConcurrency, jobs.length);
       for (let worker = 0; worker < workerCount; worker += 1) {
-        void (async () => {
+        void runAsWorkspaceOwner(async () => {
           while (cursor < jobs.length) {
             const job = jobs[cursor++];
             await executeTaskAttempt(job.attempt, job.task, job.slot, provider);
           }
-        })();
+        });
       }
     }
     return reservation;

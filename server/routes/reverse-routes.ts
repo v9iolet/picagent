@@ -1,9 +1,10 @@
+import { getCurrentActor } from "../auth/request-actor.js";
 import { canvasExcludedBatch } from "../../shared/canvas-origin.js";
 import { fail } from "../api-errors.js";
 import { ok, asRecord, type AppResponse } from "../api-response.js";
 import { randomUUID } from "node:crypto";
 import type { ReverseReference, ReversePromptVersion } from "../types.js";
-import type { Router } from "../http/router.js";
+import type { RouteContext, Router } from "../http/router.js";
 import type { StudioServices } from "../services/studio-services.js";
 
 export function registerReverseRoutes(router: Router, { deps, reverseRepository }: StudioServices) {
@@ -18,13 +19,15 @@ export function registerReverseRoutes(router: Router, { deps, reverseRepository 
     return { ...ok({ contentType: object.contentType }), headers: { "content-type": object.contentType }, raw: object.bytes };
   };
 
-  const readOnly = () => fail("REVERSE_PLAN_READ_ONLY", 410);
+  const readOnly = async ({ params }: RouteContext) =>
+    getCurrentActor().kind === "user" && params.planId && !await reverseRepository.getPlan(params.planId)
+      ? fail("INVALID_REVERSE_PLAN", 404) : fail("REVERSE_PLAN_READ_ONLY", 410);
   router.post("/api/reverse-plans", readOnly);
   router.patch("/api/reverse-plans/:planId", readOnly);
   router.post("/api/reverse-plans/:planId/references", readOnly);
   router.patch("/api/reverse-plans/:planId/references/:referenceId", readOnly);
   router.delete("/api/reverse-plans/:planId/references/:referenceId", readOnly);
-  router.post(/^\/api\/reverse-plans\/[^/]+\/references\/[^/]+\/(?:run|retry)$/, readOnly);
+  router.post(/^\/api\/reverse-plans\/(?<planId>[^/]+)\/references\/[^/]+\/(?:run|retry)$/, readOnly);
   router.post("/api/reverse-plans/:planId/attempts", readOnly);
   router.patch("/api/reverse-plans/:planId/references/:referenceId/prompt", readOnly);
 
@@ -60,10 +63,10 @@ export function registerReverseRoutes(router: Router, { deps, reverseRepository 
     const plan = await reverseRepository.getPlan(params.planId);
     if (!plan) return fail("INVALID_REVERSE_PLAN", 404);
     const items = plan.references.map((reference) => ({ reference, prompt: reference.promptVersions.find((version) => version.id === reference.effectivePromptVersionId) })).filter((item): item is { reference: ReverseReference; prompt: ReversePromptVersion } => Boolean(item.prompt && item.reference.attempts.some((attempt) => attempt.status === "succeeded")));
-    if (!items.length) return fail("REVERSE_CANVAS_NO_RESULTS", 409);
     const body = asRecord(requestBody, { allowArrays: true });
     let suite = typeof body.targetSuiteId === "string" ? await deps.repository.getSuite(body.targetSuiteId) : null;
     if (typeof body.targetSuiteId === "string" && !suite) return fail("INVALID_SUITE_ID", 404);
+    if (!items.length) return fail("REVERSE_CANVAS_NO_RESULTS", 409);
     const label = canvasExcludedBatch(suite?.origin);
     if (label) {
       return fail("INVALID_SUITE_ORIGIN", 400, `${label}不支持导入画布任务`);

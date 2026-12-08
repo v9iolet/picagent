@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { ReverseAttempt, ReversePlan, ReversePromptVersion, ReverseReference, ReverseRepository } from "../types.js";
@@ -9,17 +10,17 @@ export class PostgresReverseRepository implements ReverseRepository {
 
   async createPlan(idempotencyKey?: string) {
     if (idempotencyKey) {
-      const existing = await this.pool.query<{ id: string }>("SELECT id FROM suite_workbench.reverse_plans WHERE idempotency_key=$1", [idempotencyKey]);
+      const existing = await this.pool.query<{ id: string }>("SELECT id FROM suite_workbench.reverse_plans WHERE idempotency_key=$1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid", [idempotencyKey, workspaceOwnerId()]);
       if (existing.rows[0]) return { plan: (await this.getPlan(existing.rows[0].id))!, duplicate: true };
     }
     const now = new Date().toISOString();
     const id = randomUUID();
     try {
-      await this.pool.query("INSERT INTO suite_workbench.reverse_plans (id,mode,status,idempotency_key,created_at,updated_at) VALUES ($1,'main','draft',$2,$3,$3)", [id, idempotencyKey ?? null, now]);
+      await this.pool.query("INSERT INTO suite_workbench.reverse_plans (id,mode,status,idempotency_key,created_at,updated_at,owner_user_id) VALUES ($1,'main','draft',$2,$3,$3,$4)", [id, idempotencyKey ?? null, now, workspaceOwnerId()]);
       return { plan: (await this.getPlan(id))!, duplicate: false };
     } catch (error) {
       if (!idempotencyKey || (error as { code?: string }).code !== "23505") throw error;
-      const existing = await this.pool.query<{ id: string }>("SELECT id FROM suite_workbench.reverse_plans WHERE idempotency_key=$1", [idempotencyKey]);
+      const existing = await this.pool.query<{ id: string }>("SELECT id FROM suite_workbench.reverse_plans WHERE idempotency_key=$1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid", [idempotencyKey, workspaceOwnerId()]);
       if (!existing.rows[0]) throw error;
       return { plan: (await this.getPlan(existing.rows[0].id))!, duplicate: true };
     }
@@ -27,13 +28,13 @@ export class PostgresReverseRepository implements ReverseRepository {
 
   async getPlan(id: string) {
     const result = await this.pool.query<any>(`SELECT id,mode,status,baseline_reference_id AS "baselineReferenceId",created_at AS "createdAt",updated_at AS "updatedAt"
-      FROM suite_workbench.reverse_plans WHERE id=$1`, [id]);
+      FROM suite_workbench.reverse_plans WHERE id=$1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid`, [id, workspaceOwnerId()]);
     return result.rows[0] ? this.hydratePlan(result.rows[0]) : null;
   }
 
   async listPlans() {
     const result = await this.pool.query<any>(`SELECT id,mode,status,baseline_reference_id AS "baselineReferenceId",created_at AS "createdAt",updated_at AS "updatedAt"
-      FROM suite_workbench.reverse_plans ORDER BY updated_at DESC,id`);
+      FROM suite_workbench.reverse_plans WHERE owner_user_id IS NOT DISTINCT FROM $1::uuid ORDER BY updated_at DESC,id`, [workspaceOwnerId()]);
     return Promise.all(result.rows.map((row: any) => this.hydratePlan(row)));
   }
 
@@ -41,7 +42,7 @@ export class PostgresReverseRepository implements ReverseRepository {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      const saved = await client.query("UPDATE suite_workbench.reverse_plans SET mode=$2,status=$3,baseline_reference_id=NULL,updated_at=$4 WHERE id=$1", [plan.id, plan.mode, plan.status, plan.updatedAt]);
+      const saved = await client.query("UPDATE suite_workbench.reverse_plans SET mode=$2,status=$3,baseline_reference_id=NULL,updated_at=$4 WHERE id=$1 AND owner_user_id IS NOT DISTINCT FROM $5::uuid", [plan.id, plan.mode, plan.status, plan.updatedAt, workspaceOwnerId()]);
       if (!saved.rowCount) throw new Error("INVALID_REVERSE_PLAN");
 
       const activeIds = plan.references.map((reference) => reference.id);

@@ -1,3 +1,4 @@
+import { runWithOwnerUserId } from "./auth/request-actor.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { Pool } from "pg";
@@ -26,7 +27,7 @@ export async function backfillDefaultAdminWorkspace(pool: Pool, adminUserId: str
         WHERE legacy.owner_user_id IS NULL AND admin.owner_user_id = $1 AND ${sameKey}`, [adminUserId]);
     }
     for (const table of [
-      "suites", "product_cards", "product_onboarding_sessions", "reverse_plans",
+      "listing_copy_jobs", "suites", "product_cards", "product_onboarding_sessions", "reverse_plans",
       "reverse_reference_assets", "library_resource_deletions", "idempotency_keys", "image_edit_idempotency",
     ]) {
       await client.query(`UPDATE suite_workbench.${table} SET owner_user_id = $1 WHERE owner_user_id IS NULL`, [adminUserId]);
@@ -57,10 +58,16 @@ export async function runMigrations(pool: Pool, options: { recoverStaleAttempts?
     await pool.query("UPDATE suite_workbench.image_edit_attempts SET status = 'failed', error_code = 'GENERATION_INTERRUPTED', error_message = '图片编辑服务中断，请重试', completed_at = now() WHERE status = 'generating'");
     await pool.query("UPDATE suite_workbench.image_edit_child_tasks SET status = 'failed', error_code = 'GENERATION_INTERRUPTED', error_message = '图片编辑服务中断，请重试', updated_at = now() WHERE status = 'generating'");
     const tasks = new PostgresTaskRepository(pool);
-    const interrupted = await pool.query<{ id: string }>("SELECT id FROM suite_workbench.task_generation_attempts WHERE status='running'");
-    for (const { id } of interrupted.rows) {
+    const interrupted = await pool.query<{ id: string; owner: string | null }>(`SELECT a.id, s.owner_user_id AS owner
+      FROM suite_workbench.task_generation_attempts a
+      JOIN suite_workbench.task_result_slots slot ON slot.id=a.slot_id
+      JOIN suite_workbench.suite_tasks t ON t.id=slot.task_id
+      JOIN suite_workbench.suites s ON s.id=t.suite_id
+      WHERE a.status='running'`);
+    for (const { id, owner } of interrupted.rows) {
       try {
-        await tasks.failAttempt(id, "PIPELINE_INTERRUPTED", "生成服务中断，请手动继续出图", new Date().toISOString());
+        const closeInterrupted = () => tasks.failAttempt(id, "PIPELINE_INTERRUPTED", "生成服务中断，请手动继续出图", new Date().toISOString());
+        await (owner ? runWithOwnerUserId(owner, closeInterrupted) : closeInterrupted());
       } catch (error) {
         if (!(error instanceof Error) || error.message !== "INVALID_TASK_ATTEMPT") throw error;
       }

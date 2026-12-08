@@ -65,7 +65,7 @@ function matchParams(pattern: RegExp, pathname: string, decodeParams: boolean): 
 export type Router = ReturnType<typeof createRouter>;
 
 // Legacy routes decode selected identifiers themselves to report their domain-specific errors.
-export function createRouter({ decodeParams = true } = {}) {
+export function createRouter({ decodeParams = true, authorize }: { decodeParams?: boolean; authorize?: (ctx: RouteContext) => Promise<AppResponse | null> } = {}) {
   const routes: { method: string; pattern: RegExp; handler: Handler }[] = [];
   function route(method: string, pattern: Pattern, handler: Handler) {
     routes.push({ method: method.toUpperCase(), pattern: compilePattern(pattern), handler });
@@ -82,7 +82,8 @@ export function createRouter({ decodeParams = true } = {}) {
       if (!params) continue;
       const query = new URLSearchParams(queryStart === -1 ? "" : path.slice(queryStart + 1));
       const idempotencyKey = Object.entries(headers).find(([name]) => name.toLowerCase() === "idempotency-key")?.[1];
-      return entry.handler({ method: verb, path, pathname, params, query, headers, body, idempotencyKey });
+      const ctx = { method: verb, path, pathname, params, query, headers, body, idempotencyKey };
+      return authorize ? authorize(ctx).then(denied => denied ?? entry.handler(ctx)) : entry.handler(ctx);
     }
     return null;
   }

@@ -1,3 +1,4 @@
+import { runAsWorkspaceOwner } from "../auth/request-actor.js";
 import { createHash, randomUUID } from "node:crypto";
 import { APLUS_MODULES } from "../../shared/aplus.js";
 import type { ImageOptions } from "../../shared/model-settings.js";
@@ -74,10 +75,10 @@ export function createAplusGenerationApi(deps: AplusGenerationDependencies) {
       }, run);
     };
 
-    void execute().catch((error) => {
+    void runAsWorkspaceOwner(() => execute().catch((error) => {
       const code = error instanceof Error && Object.hasOwn(errorMessages, error.message) ? error.message : "IMAGE_GENERATION_FAILED";
       return deps.pipelines.updateRun(run.id, { status: "failed", errorCode: code, errorMessage: errorMessages[code], completedAt: now() }, run);
-    }).catch((error) => console.error("A+ 出图状态保存失败", run.id, error));
+    })).catch((error) => console.error("A+ 出图状态保存失败", run.id, error));
   }
 
   async function confirm(suiteId: string, payload: unknown, key?: string) {

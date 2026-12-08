@@ -1,3 +1,4 @@
+import { enforceWorkspaceContext } from "./auth/request-actor.js";
 import { writeResponse } from "./http/write-response.js";
 import { PostgresViralVideoRepository } from "./repositories/postgres-viral-video-repository.js";
 import { PostgresListingRepository } from "./repositories/postgres-listing-copy-repository.js";
@@ -121,6 +122,7 @@ const app = createSuiteStudioApp({
   reverseRepository: new PostgresReverseRepository(pool),
   ragClient: new PostgresRagClient(pool),
 });
+enforceWorkspaceContext();
 await app.resumeInFlightViralVideoTasks();
 const serveStatic = createStaticAssetHandler(resolve(process.cwd(), "dist"));
 

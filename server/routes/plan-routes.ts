@@ -1,3 +1,4 @@
+import { runAsWorkspaceOwner } from "../auth/request-actor.js";
 import { planSnapshotView, isStructurePlanV2 } from "../suite-views.js";
 import { fail, errorMessages } from "../api-errors.js";
 import { ok, asRecord } from "../api-response.js";
@@ -5,7 +6,7 @@ import { SUITE_IMAGE_LIMITS } from "../../shared/suite-categories.js";
 import { randomUUID } from "node:crypto";
 import { validateDynamicInput } from "../prompt-library.js";
 import { materializeCategoryPlanItems } from "../suite-task-prompt.js";
-import type { CategoryPromptLlmInput, CategoryPromptRequest, PlanAttempt, PlanSnapshot } from "../types.js";
+import type { CategoryPromptLlmInput, CategoryPromptRequest, PlanAttempt, PlanVisionImage, PlanSnapshot } from "../types.js";
 import {
   validPlanOutput,
   summarizeOutput,
@@ -37,7 +38,7 @@ export function registerPlanRoutes(router: Router, {
   router.get("/api/plan-attempts/:attemptId", async ({ params }) => {
     if (!deps.planRepository) return fail("PLAN_REPOSITORY_NOT_CONFIGURED", 503);
     const attempt = await deps.planRepository.getAttempt(params.attemptId);
-    if (!attempt) return fail("INVALID_PLAN_ATTEMPT", 404);
+    if (!attempt || !await deps.repository.getSuite(attempt.suiteId)) return fail("INVALID_PLAN_ATTEMPT", 404);
     const snapshot = attempt.snapshotId ? await deps.planRepository.getSnapshot(attempt.snapshotId) : null;
     return ok(planAttemptView(attempt, snapshot));
   });
@@ -88,7 +89,7 @@ export function registerPlanRoutes(router: Router, {
     const images = await deps.repository.getInputImages(suite.id);
     if (images.length < 1 || images.length > 6) return fail("INVALID_INPUT_IMAGE");
     const useOriginalImages = body.useOriginalImages === true;
-    const visionImages = [];
+    const visionImages: PlanVisionImage[] = [];
     for (const image of images) {
       const base = !useOriginalImages && image.currentBaseVersionId
         ? await deps.repository.getBaseImageVersion(suite.id, image.id, image.currentBaseVersionId)
@@ -101,7 +102,7 @@ export function registerPlanRoutes(router: Router, {
     const attempt: PlanAttempt = { id: randomUUID(), suiteId: suite.id, idempotencyKey, status: "running", templateVersionId, dynamicInput: validated.value, humanInput, selectedChunks: refs, inputImageIds: images.map((item) => item.id), baseVersionIds: visionImages.flatMap((item) => item.sourceVersionId ? [item.sourceVersionId] : []), provider: llmSource(llmClient), errorCode: null, errorMessage: null, outputSummary: null, snapshotId: null, createdAt, completedAt: null };
     const reservation = await deps.planRepository.beginAttempt(attempt);
     if (reservation.duplicate) return ok({ attemptId: reservation.attempt.id, status: reservation.attempt.status }, reservation.attempt.status === "running" ? 202 : 200);
-    void (async () => {
+    void runAsWorkspaceOwner(async () => {
       try {
         const raw = await llmClient.generatePlan({ requestId: attempt.id, templateVersionId, templateBody: template.body, userPromptTemplate: template.userPromptTemplate, dynamicInput: validated.value, humanInput, chunks, inputImageIds: attempt.inputImageIds, baseVersionIds: attempt.baseVersionIds, visionImages, platformProfile: platformForPlanning(platformProfile, useOriginalImages ? validated.value.main_image_background : undefined) });
         const output = normalizeStructureOutput(raw);
@@ -113,7 +114,7 @@ export function registerPlanRoutes(router: Router, {
         const snapshot: PlanSnapshot = { id: randomUUID(), suiteId: suite.id, revisionNumber: (latest?.revisionNumber ?? 0) + 1, revisionKind: "llm", parentSnapshotId: latest?.id ?? null, templateVersionId, dynamicInput: validated.value, humanInput, chunks: chunks.map((chunk) => ({ sourceChunkId: chunk.id, sourceVersion: chunk.version, title: chunk.title, content: chunk.content, fieldValues: chunk.fieldValues, sourceKind: chunk.sourceKind, sourceAssetPaths: chunk.sourceAssetPaths, contentSha256: chunk.contentSha256 })), inputImageIds: attempt.inputImageIds, baseVersionIds: attempt.baseVersionIds, provider: attempt.provider, requestSummary: { phase: "structure_plan", templateVersionId, ...(useOriginalImages && { useOriginalImages }) }, rawOutputSummary: summarizeOutput(raw), schemaVersion: output.schemaVersion, items: [], phase: "structure_plan", confirmationStatus: "draft", confirmationMode: "human", confirmedAt: null, structure: { status: output.status, mainAllocation: output.mainAllocation, detailImageCount: output.detailImageCount, categoryAllocations: output.categoryAllocations, globalStyleCard: output.globalStyleCard }, createdAt: new Date().toISOString() };
         await deps.planRepository!.completeAttempt(attempt.id, snapshot);
       } catch (error) { await deps.planRepository!.failAttempt(attempt.id, error instanceof Error && error.message === "LLM_TIMEOUT" ? "LLM_TIMEOUT" : "LLM_PROVIDER_FAILED", error instanceof Error && error.message === "LLM_TIMEOUT" ? errorMessages.LLM_TIMEOUT : errorMessages.LLM_PROVIDER_FAILED).catch(() => undefined); }
-    })();
+    });
     return ok({ attemptId: attempt.id, status: "running" }, 202);
   });
 
@@ -148,7 +149,7 @@ export function registerPlanRoutes(router: Router, {
 
   router.get("/api/category-prompt-requests/:requestId", async ({ params }) => {
     const request = await categoryPromptRepository.getRequest(params.requestId);
-    return request ? ok(categoryRequestView(request)) : fail("INVALID_CATEGORY_PROMPT_REQUEST", 404);
+    return request && await deps.repository.getSuite(request.suiteId) ? ok(categoryRequestView(request)) : fail("INVALID_CATEGORY_PROMPT_REQUEST", 404);
   });
 
   router.get(/^\/api\/suites\/(?<suiteId>[^/]+)(?:\/plan)?\/category-prompts$/, async ({ params }) => {
@@ -225,7 +226,7 @@ export function registerPlanRoutes(router: Router, {
         }
       }
     };
-    void run().catch(() => undefined);
+    void runAsWorkspaceOwner(run).catch(() => undefined);
     return ok({ planSnapshotId: snapshot.id, status: "running", categories: allocations.map((entry) => ({ categoryCode: entry.categoryCode, requestedCount: entry.requestedCount })) }, 202);
   });
 
@@ -254,7 +255,7 @@ export function registerPlanRoutes(router: Router, {
     const retryRequest: CategoryPromptRequest = { ...previous, id: randomUUID(), status: "running", idempotencyKey: `${idempotencyKey}:${snapshot.id}:${previous.categoryCode}:retry`, retryOfRequestId: previous.id, provider: llmSource(llmClient), templateVersionId: template.templateVersionId, dynamicInput, requestSummary: { ...previous.requestSummary, retryOfRequestId: previous.id }, responseSummary: null, items: [], errorCode: null, errorMessage: null, createdAt: new Date().toISOString(), completedAt: null };
     const reservation = await categoryPromptRepository.beginRequest(retryRequest);
     if (reservation.duplicate) return ok(categoryRequestView(reservation.request), reservation.request.status === "running" ? 202 : 200);
-    void (async () => {
+    void runAsWorkspaceOwner(async () => {
       try {
         const approvedFactRefs = retryRequest.approvedFactRefs;
         const chunks = snapshot.chunks.filter((chunk) => approvedFactRefs.includes(chunk.sourceChunkId)).map((chunk) => ({ id: chunk.sourceChunkId, version: chunk.sourceVersion, title: chunk.title, summary: chunk.title, content: chunk.content, fieldValues: chunk.fieldValues, sourceKind: chunk.sourceKind, sourceAssetPaths: chunk.sourceAssetPaths, contentSha256: chunk.contentSha256, published: true }));
@@ -270,7 +271,7 @@ export function registerPlanRoutes(router: Router, {
         if (output.items.some((item) => stableIds.has(item.stableId) || (stableIds.add(item.stableId), item.category !== retryRequest.categoryCode || item.referenceImageIds.some((id) => !allowedReferenceImageIds.includes(id)) || item.factRefs.some((ref) => !approvedFactRefs.includes(ref))))) { await categoryPromptRepository.failRequest(retryRequest.id, "CATEGORY_PROMPT_INVALID", errorMessages.CATEGORY_PROMPT_INVALID, summary); return; }
         await categoryPromptRepository.completeRequest(retryRequest.id, output.items, summary);
       } catch (error) { const code = error instanceof Error && error.message === "LLM_TIMEOUT" ? "LLM_TIMEOUT" : "CATEGORY_PROMPT_FAILED"; await categoryPromptRepository.failRequest(retryRequest.id, code, errorMessages[code] ?? errorMessages.CATEGORY_PROMPT_FAILED).catch(() => undefined); }
-    })();
+    });
     return ok(categoryRequestView(retryRequest), 202);
   });
 

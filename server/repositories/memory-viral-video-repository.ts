@@ -1,4 +1,4 @@
-import { getCurrentActor } from "../auth/request-actor.js";
+import { isGuestRequest, runWithOwnerUserId, workspaceOwnerId } from "../auth/request-actor.js";
 import { MemoryHookRepository } from "./viral-hook-repository.js";
 import { creatorSeeds } from "../viral-video/creator-seeds.js";
 import type { CreatorRecord, CreatorQuery } from "../viral-video/creator-record.js";
@@ -12,6 +12,7 @@ function compareCreatorTimes(a: string, b: string) {
 
 export class MemoryViralVideoRepository extends MemoryHookRepository implements ViralVideoRepository {
   private creators = new Map(creatorSeeds.map(row => [row.id, structuredClone(row)]));
+  private creatorOwners = new Map<string, string | null>();
   private deletedCreators = new Map<string, string>();
 
   async listCreators({ scope, market, afterId, afterTime, limit }: CreatorQuery) {
@@ -21,7 +22,7 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
       ? rows.filter(row => row.sourceKind === "system_preset" && (!market || row.regionKeys.includes(market) || row.regionKeys.includes("global_other"))
           && (!afterId || row.id > afterId)).sort(byId)
       : rows.filter(row => {
-          if (row.sourceKind === "system_preset") return false;
+          if (row.sourceKind === "system_preset" || this.creatorOwners.get(row.id) !== workspaceOwnerId()) return false;
           if (!afterTime) return true;
           const order = compareCreatorTimes(row.createdAt, afterTime);
           return order < 0 || (order === 0 && row.id < afterId!);
@@ -29,14 +30,18 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
     return structuredClone(page.slice(0, limit));
   }
   async getCreator(id: string) {
-    return this.deletedCreators.has(id) ? null : structuredClone(this.creators.get(id) ?? null);
+    const row = this.creators.get(id);
+    if (!row || this.deletedCreators.has(id)) return null;
+    if (row.sourceKind !== "system_preset" && (isGuestRequest() || this.creatorOwners.get(id) !== workspaceOwnerId())) return null;
+    return structuredClone(row);
   }
   async addCreator(row: CreatorRecord) {
     if (this.creators.has(row.id)) throw new Error("DUPLICATE_CREATOR");
+    if (row.sourceKind !== "system_preset") this.creatorOwners.set(row.id, workspaceOwnerId());
     this.creators.set(row.id, structuredClone(row));
   }
   async deleteCreator(id: string) {
-    if (!this.creators.has(id) || this.deletedCreators.has(id)) return false;
+    if (!await this.getCreator(id)) return false;
     this.deletedCreators.set(id, new Date().toISOString());
     return true;
   }
@@ -50,8 +55,8 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
   async createBatch(batch: ViralBatch, images: ViralProductImage[]) {
     validateBatchImages(batch, images);
     if (this.batches.has(batch.suiteId) || images.some(i => this.images.has(i.id))) throw new Error("DUPLICATE_VIDEO_BATCH");
-    const actor = getCurrentActor();
-    if (actor.kind === "user") this.batchOwners.set(batch.suiteId, actor.userId);
+    const owner = workspaceOwnerId();
+    if (owner) this.batchOwners.set(batch.suiteId, owner);
     this.batches.set(batch.suiteId, structuredClone(batch));
     for (const image of images) this.images.set(image.id, structuredClone(image));
   }
@@ -193,7 +198,9 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
     const active = [...this.versions.values()].filter(v => v.status === "running" && v.providerTaskId?.trim());
     const visible = new Set<string>();
     for (const id of new Set(active.map(v => v.suiteId))) {
-      if ((await suites.getSuite(id))?.origin === "viral_video") visible.add(id);
+      const owner = this.batchOwners.get(id);
+      const suite = await (owner ? runWithOwnerUserId(owner, () => suites.getSuite(id)) : suites.getSuite(id));
+      if (suite?.origin === "viral_video") visible.add(id);
     }
     return structuredClone(active.filter(v => visible.has(v.suiteId)).map(v => ({ ...v, ownerUserId: this.batchOwners.get(v.suiteId) })));
   }

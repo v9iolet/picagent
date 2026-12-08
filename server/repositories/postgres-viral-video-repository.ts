@@ -1,4 +1,4 @@
-import { getCurrentActor } from "../auth/request-actor.js";
+import { isGuestRequest, workspaceOwnerId } from "../auth/request-actor.js";
 import type { CreatorRecord, CreatorQuery } from "../viral-video/creator-record.js";
 import { PostgresHookRepository } from "./viral-hook-repository.js";
 import { validateBatchImages, type BatchStart, type ScriptTransition, type ViralVideoRepository, type ViralBatch, type ViralProductImage, type ViralTask, type ViralVersion, type ViralFeedSummary } from "./viral-video-repository.js";
@@ -20,26 +20,28 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
     const filter = system
       ? `source_kind='system_preset' AND ($1::text IS NULL OR region_keys ? $1 OR region_keys ? 'global_other')
          AND ($2::uuid IS NULL OR id > $2) ORDER BY id`
-      : `source_kind IN ('personal_upload','ai_generated') AND ($1::timestamptz IS NULL OR (created_at,id) < ($1,$2::uuid))
+      : `source_kind IN ('personal_upload','ai_generated') AND owner_user_id IS NOT DISTINCT FROM $4::uuid AND ($1::timestamptz IS NULL OR (created_at,id) < ($1,$2::uuid))
          ORDER BY created_at DESC, id DESC`;
     const { rows } = await this.pool.query<CreatorRecord>(`SELECT ${creatorColumns} FROM suite_workbench.viral_video_creators
-      WHERE deleted_at IS NULL AND ${filter} LIMIT $3`, [system ? market : afterTime, afterId, limit]);
+      WHERE deleted_at IS NULL AND ${filter} LIMIT $3`, [system ? market : afterTime, afterId, limit, ...(system ? [] : [workspaceOwnerId()])]);
     return rows;
   }
   async getCreator(id: string) {
     const result = await this.pool.query<CreatorRecord>(`SELECT ${creatorColumns} FROM suite_workbench.viral_video_creators
-      WHERE id=$1 AND deleted_at IS NULL`, [id]);
+      WHERE id=$1 AND deleted_at IS NULL AND (source_kind='system_preset' OR ($3 AND owner_user_id IS NOT DISTINCT FROM $2::uuid))`,
+      [id, isGuestRequest() ? null : workspaceOwnerId(), !isGuestRequest()]);
     return result.rows[0] ?? null;
   }
   async addCreator(row: CreatorRecord) {
     await this.pool.query(`INSERT INTO suite_workbench.viral_video_creators
-      (id,source_kind,name,region_keys,profile_summary,form_snapshot_json,object_key,thumbnail_object_key,external_image_url,created_at,is_builtin,sort_order)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, [row.id,row.sourceKind,row.name,JSON.stringify(row.regionKeys),
-        row.profileSummary,row.formSnapshot,row.objectKey,row.thumbnailObjectKey,row.externalImageUrl,row.createdAt,row.isBuiltin,row.sortOrder]);
+      (id,source_kind,name,region_keys,profile_summary,form_snapshot_json,object_key,thumbnail_object_key,external_image_url,created_at,is_builtin,sort_order,owner_user_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, [row.id,row.sourceKind,row.name,JSON.stringify(row.regionKeys),
+        row.profileSummary,row.formSnapshot,row.objectKey,row.thumbnailObjectKey,row.externalImageUrl,row.createdAt,row.isBuiltin,row.sortOrder,row.sourceKind === "system_preset" ? null : workspaceOwnerId()]);
   }
   async deleteCreator(id: string) {
     const result = await this.pool.query(`UPDATE suite_workbench.viral_video_creators SET deleted_at=now()
-      WHERE id=$1 AND deleted_at IS NULL`, [id]);
+      WHERE id=$1 AND deleted_at IS NULL AND (source_kind='system_preset' OR ($3 AND owner_user_id IS NOT DISTINCT FROM $2::uuid))`,
+      [id, isGuestRequest() ? null : workspaceOwnerId(), !isGuestRequest()]);
     return result.rowCount === 1;
   }
 
@@ -55,12 +57,11 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
     try {
       await client.query("BEGIN");
       if (start) {
-        const actor = getCurrentActor();
-        const owner = actor.kind === "user" ? actor.userId : null;
-        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["viral_video.create:" + start.key]);
+        const owner = workspaceOwnerId();
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [JSON.stringify([owner, "viral_video.create", start.key])]);
         const { rows: [existing] } = await client.query<{id: string | null}>(`
           SELECT s.id FROM suite_workbench.idempotency_keys k
-          LEFT JOIN suite_workbench.suites s ON s.id=k.resource_id AND s.deleted_at IS NULL
+          LEFT JOIN suite_workbench.suites s ON s.id=k.resource_id AND s.deleted_at IS NULL AND s.owner_user_id IS NOT DISTINCT FROM k.owner_user_id
           WHERE k.scope='viral_video.create' AND k.key=$1 AND k.owner_user_id IS NOT DISTINCT FROM $2::uuid`, [start.key,owner]);
         if (existing?.id) {
           await client.query("COMMIT");

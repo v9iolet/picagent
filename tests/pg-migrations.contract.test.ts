@@ -4069,3 +4069,8 @@ test("管理员用户管理 HTTP 契约（真实 PostgreSQL）", { skip }, async
 test("商品建档与图片库 HTTP 接口按 PG 工作区隔离", { skip }, async () => {
   await withMigratedSchemas(({ pool }) => exerciseWorkspaceIsolation(pool));
 });
+
+test("创作工作台、视频素材及编辑幂等键按 PG 工作区隔离", { skip }, async () => {
+  const { exerciseStudioIsolation } = await import("./studio-isolation-fixture.js");
+  await withConcurrentMigratedSchemas(({ pool }) => exerciseStudioIsolation(pool));
+});

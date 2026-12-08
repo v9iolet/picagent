@@ -1,3 +1,4 @@
+import { runAsWorkspaceOwner } from "./auth/request-actor.js";
 import type { ViralVideoRepository, ViralFeedSummary } from "./repositories/viral-video-repository.js";
 import { randomUUID } from "node:crypto";
 import { requiresPureWhiteMainImage } from "../shared/platform-main-background.js";
@@ -558,6 +559,13 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
       return latest?.status === "running" ? fail("PIPELINE_ALREADY_RUNNING", 409) : fail("INVALID_PIPELINE_START");
     }
     if (suite?.origin === "aplus" && !isClone) return fail("INVALID_SUITE_ORIGIN", 400);
+    const createdAt = now();
+    const cardResult = await resolvePublishedProductCardSnapshot(
+      rawProductCardId,
+      deps.productCardRepository,
+      createdAt,
+    );
+    if (!cardResult.ok) return cardResult.response;
     if (suite && !isClone) {
       const existing = (await pipelineRepository.listRuns(suite.id)).find(
         (item) => item.idempotencyKey === idempotencyKey,
@@ -568,13 +576,6 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
     }
     const missing = await deps.missingCreationModel?.();
     if (missing) return missing;
-    const createdAt = now();
-    const cardResult = await resolvePublishedProductCardSnapshot(
-      rawProductCardId,
-      deps.productCardRepository,
-      createdAt,
-    );
-    if (!cardResult.ok) return cardResult.response;
     const productCardSnapshot = cardResult.snapshot;
     if (productCardSnapshot) {
       config.productCardId = productCardSnapshot.cardId;
@@ -628,7 +629,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
             if (renamed) suite = renamed;
           }
         }
-        void executePipeline(run);
+        void runAsWorkspaceOwner(() => executePipeline(run));
       }
       return ok({ suiteId: suite.id, pipeline: run }, run.status === "running" ? 202 : 200);
     } catch (error) {
@@ -704,7 +705,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
       if (latest && usedKey(latest)) return ok({ suiteId: suite.id, pipeline: latest }, 202);
       return fail("PIPELINE_ACTION_NOT_ALLOWED", 409);
     }
-    void executePipeline(updated);
+    void runAsWorkspaceOwner(() => executePipeline(updated));
     return ok({ suiteId: suite.id, pipeline: updated }, 202);
   }
 
