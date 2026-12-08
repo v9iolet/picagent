@@ -290,6 +290,7 @@ export function ViralVideoResultPanel({
                     task={t}
                     {...actions}
                     open={(mode) => open(t, mode)}
+                    sync={() => void mutate(() => viralVideoApi.sync(batch.suiteId, t.id))}
                     retry={() => void mutate(() => viralVideoApi.retry(batch.suiteId, t.id))}
                   />
                 ))}

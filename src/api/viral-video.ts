@@ -13,6 +13,8 @@ export interface ViralVersion {
   channelSnapshot?: { channelName?: string };
   submittedAt?: string;
   createdAt?: string;
+  providerTaskId?: string | null;
+  errorCode?: string | null;
   errorMessage?: string;
 }
 
@@ -55,6 +57,7 @@ export const viralVideoApi = {
   state: (id: string, signal: AbortSignal) =>
     getJson<ViralBatchState>("/api/viral-video/" + encodeURIComponent(id), { signal }),
   retryScript: (id: string) => postJson(batchPath(id) + "/retry-script", {}),
+  sync: (id: string, task: string) => postJson(taskPath(id, task) + "/sync", {}),
   retry: (id: string, task: string) => postJson(taskPath(id, task) + "/retry", {}),
   regenerate: (id: string, task: string, videoPrompt: string) =>
     postJson(taskPath(id, task) + "/regenerate", { videoPrompt }),

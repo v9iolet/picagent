@@ -129,16 +129,42 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
     }
     return true;
   }
-  async beginNextVersion(v: ViralVersion, runs: import("../types.js").PipelineRepository) {
+  async reopenVersionForSync(v: ViralVersion, runs: BatchStart["pipelines"]) {
+    const row = this.versions.get(v.id);
+    if (!row || row.status !== "failed" || row.taskId !== v.taskId || row.suiteId !== v.suiteId ||
+        row.versionNo !== v.versionNo || !row.providerTaskId?.trim()) return false;
+    for (const other of this.versions.values()) {
+      if (other.taskId === row.taskId && (other.versionNo > row.versionNo ||
+          other.status === "pending" || other.status === "running")) return false;
+    }
+    this.versions.set(v.id, { ...row, status: "running", submittedAt: v.submittedAt,
+      completedAt: null, errorCode: null, errorMessage: null });
+    try {
+      await this.resumeVideoRun(v.suiteId, runs);
+      return true;
+    } catch (error) {
+      this.versions.set(v.id, row);
+      throw error;
+    }
+  }
+  async beginNextVersion(v: ViralVersion, runs: BatchStart["pipelines"]) {
     const rows = [...this.versions.values()].filter(row => row.taskId === v.taskId);
     if (Math.max(...rows.map(row => row.versionNo)) !== v.versionNo - 1 ||
         rows.some(row => row.status === "pending" || row.status === "running")) return false;
     await this.addVersion(v);
-    const run = await runs.getLatestRun(v.suiteId);
-    if (!run) throw new Error("PIPELINE_NOT_FOUND");
-    await runs.updateRun(run.id, { status: "running", currentPhase: "video_generating", resumeCount: (run.resumeCount ?? 0) + 1,
-      completedAt: null, errorCode: null, errorMessage: null });
+    await this.resumeVideoRun(v.suiteId, runs);
     return true;
+  }
+  private async resumeVideoRun(suiteId: string, runs: BatchStart["pipelines"]) {
+    for (;;) {
+      const run = await runs.getLatestRun(suiteId);
+      if (!run) throw new Error("PIPELINE_NOT_FOUND");
+      const resumed = await runs.updateRun(run.id, {
+        status: "running", currentPhase: "video_generating", resumeCount: (run.resumeCount ?? 0) + 1,
+        updatedAt: new Date().toISOString(), completedAt: null, errorCode: null, errorMessage: null,
+      }, run);
+      if (resumed) return;
+    }
   }
   async markSubmitted(v: ViralVersion) {
     if (this.versions.get(v.id)?.status === "pending") Object.assign(this.versions.get(v.id)!, {

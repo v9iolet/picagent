@@ -106,6 +106,8 @@ const app = createSuiteStudioApp({
   repository: new PostgresSuiteRepository(pool),
   storage,
   modelSettings,
+  videoTaskTimeoutMs: config.videoTaskTimeoutMs,
+  videoPollIntervalMs: config.videoPollIntervalMs,
   videoProvider: new VibeApiVideoProvider(),
   promptRepository,
   platformRepository: new PostgresPlatformRepository(pool),

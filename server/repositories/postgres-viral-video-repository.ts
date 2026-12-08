@@ -160,18 +160,33 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
     } finally { client.release(); }
   }
 
-  async beginNextVersion(v: ViralVersion) {
+  beginNextVersion(v: ViralVersion) {
+    return this.startVersion(v, "new");
+  }
+  reopenVersionForSync(v: ViralVersion, _runs: BatchStart["pipelines"]) {
+    return this.startVersion(v, "sync");
+  }
+  private async startVersion(v: ViralVersion, action: "new" | "sync") {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
       await client.query("SELECT id FROM suite_workbench.viral_video_tasks WHERE id=$1 FOR UPDATE", [v.taskId]);
       const check = await client.query(`SELECT 1 FROM suite_workbench.viral_video_versions WHERE task_id=$1
-        HAVING max(version_no)=$2 AND NOT bool_or(status IN ('pending','running'))`, [v.taskId, v.versionNo - 1]);
+        HAVING max(version_no)=$2 AND NOT bool_or(status IN ('pending','running'))`, [v.taskId, action === "sync" ? v.versionNo : v.versionNo - 1]);
       if (!check.rowCount) { await client.query("ROLLBACK"); return false; }
-      await this.addVersion(v, client);
-      await client.query(`UPDATE suite_workbench.suite_pipeline_runs SET status='running',current_phase='video_generating',
+      if (action === "sync") {
+        const reopened = await client.query(`UPDATE suite_workbench.viral_video_versions SET status='running',
+          submitted_at=$3,completed_at=NULL,error_code=NULL,error_message=NULL
+          WHERE id=$1 AND task_id=$2 AND status='failed' AND btrim(provider_task_id)<>'' AND provider_task_id ~ '[^[:space:]]'
+            AND suite_id=$4 AND version_no=$5`, [v.id, v.taskId, v.submittedAt, v.suiteId, v.versionNo]);
+        if (reopened.rowCount !== 1) { await client.query("ROLLBACK"); return false; }
+      } else {
+        await this.addVersion(v, client);
+      }
+      const resumed = await client.query(`UPDATE suite_workbench.suite_pipeline_runs SET status='running',current_phase='video_generating',
         completed_at=NULL,error_code=NULL,error_message=NULL,resume_count=resume_count+1,updated_at=now()
         WHERE id=(SELECT id FROM suite_workbench.suite_pipeline_runs WHERE suite_id=$1 ORDER BY created_at DESC LIMIT 1)`, [v.suiteId]);
+      if (resumed.rowCount !== 1) throw new Error("PIPELINE_NOT_FOUND");
       await client.query("COMMIT");
       return true;
     } catch (error) {

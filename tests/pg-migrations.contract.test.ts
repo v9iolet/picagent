@@ -3808,3 +3808,31 @@ test("060 upgrades Ticket 10 defaults and preserves admin edits across replays",
     assert.deepEqual(await migrationData(pool, schemas), upgraded);
   });
 });
+
+test("PG 同步原版本在事务内恢复批次，并发请求只成功一次", { skip }, async () => {
+  await withConcurrentMigratedSchemas(async ({ pool }) => {
+    const suites = new PostgresSuiteRepository(pool);
+    const runs = new PostgresPipelineRepository(pool);
+    const repo = new PostgresViralVideoRepository(pool);
+    const { id: suiteId } = await suites.createSuite("同步测试", undefined, "viral_video");
+    const { task, version } = await exerciseViralBatch(repo, suiteId, false);
+    const failed = { ...version, id: randomUUID(), versionNo: 3, status: "failed" as const,
+      providerTaskId: "offline", errorCode: "VIDEO_TASK_TIMEOUT", errorMessage: "超时", completedAt: timestamp };
+    await repo.addVersion(failed);
+    const reopened = { ...failed, status: "running" as const, submittedAt: new Date().toISOString() };
+    const before = await repo.listVersions(task.id);
+    await assert.rejects(repo.reopenVersionForSync(reopened, runs), /PIPELINE_NOT_FOUND/);
+    assert.deepEqual(await repo.listVersions(task.id), before);
+    await runs.createRun({ ...runningPipeline(suiteId), currentPhase: "video_generating", status: "failed",
+      completedAt: timestamp, errorCode: "VIDEO_GENERATION_FAILED", errorMessage: "失败" });
+    const results = await Promise.all([repo.reopenVersionForSync(reopened, runs), repo.reopenVersionForSync(reopened, runs)]);
+    assert.deepEqual(results.sort(), [false, true]);
+    const rows = await repo.listVersions(task.id);
+    assert.deepEqual(rows.slice(0, 2), before.slice(0, 2));
+    assert.deepEqual(rows[2], { ...before[2], status: "running", submittedAt: reopened.submittedAt,
+      completedAt: null, errorCode: null, errorMessage: null });
+    const run = await runs.getLatestRun(suiteId);
+    assert.deepEqual([run?.status, run?.currentPhase, run?.resumeCount, run?.completedAt, run?.errorCode, run?.errorMessage],
+      ["running", "video_generating", 1, null, null, null]);
+  });
+});

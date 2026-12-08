@@ -97,6 +97,7 @@ export interface ViralVideoRepository extends HookRepository {
   addTask(task: ViralTask): Promise<void>;
   addVersion(version: ViralVersion): Promise<void>;
   savePlan(suiteId: string, plan: Snapshot, cards: { task: ViralTask; version: ViralVersion }[], transition: ScriptTransition): Promise<boolean>;
+  reopenVersionForSync(version: ViralVersion, runs: PipelineRepository): Promise<boolean>;
   beginNextVersion(version: ViralVersion, runs: PipelineRepository): Promise<boolean>;
   markSubmitted(version: ViralVersion): Promise<void>;
   finishVersion(version: ViralVersion): Promise<void>;

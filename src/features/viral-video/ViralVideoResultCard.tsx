@@ -45,11 +45,13 @@ export function VersionProgress({ version }: { version: ViralVersion }) {
 export function ViralVideoResultCard({
   task,
   open,
+  sync,
   retry,
   ...actions
 }: TaskActions & {
   task: ViralTask;
   open(mode: PreviewMode): void;
+  sync(): void;
   retry(): void;
 }) {
   const selected = currentVersion(task);
@@ -89,9 +91,12 @@ export function ViralVideoResultCard({
       {latest.status === "failed" && (
         <p role="alert">
           <span>生成失败 · {latest.errorMessage || "视频服务未返回成片"}</span>
-          <button type="button" disabled={actions.busy} onClick={retry}>
-            原样重试
-          </button>
+          <span className="vv-alert-actions">
+            {Boolean(latest.providerTaskId?.trim()) && (
+              <button type="button" disabled={actions.busy} onClick={sync}>同步上游结果</button>
+            )}
+            <button type="button" disabled={actions.busy} onClick={retry}>原样重试</button>
+          </span>
         </p>
       )}
       <Versions task={task} {...actions} />

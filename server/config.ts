@@ -17,6 +17,10 @@ function positiveInteger(name: string, fallback?: number): number {
   return value;
 }
 
+function optionalPositiveInteger(name: string) {
+  return process.env[name]?.trim() ? positiveInteger(name) : undefined;
+}
+
 export function loadPostgresConfig() {
   return {
     host: required("PG_HOST"),
@@ -58,6 +62,8 @@ export function loadServerConfig() {
   if (minioEndpoint.pathname !== "/") throw new Error("MINIO_ENDPOINT must not contain a path");
   return {
     port: positiveInteger("PORT", 3001),
+    videoTaskTimeoutMs: optionalPositiveInteger("VIDEO_TASK_TIMEOUT_MS"),
+    videoPollIntervalMs: optionalPositiveInteger("VIDEO_POLL_INTERVAL_MS"),
     postgres: loadPostgresConfig(),
     minio: {
       publicEndpoint,

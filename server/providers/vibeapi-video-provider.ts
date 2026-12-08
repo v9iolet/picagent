@@ -69,7 +69,7 @@ function taskEndpoint(request: VideoQueryRequest) {
 function parseStatus(data: Record<string, unknown>): VideoQueryResult {
   const status = String(data.status).toLowerCase();
   const progress = typeof data.progress === "number" && Number.isFinite(data.progress) ? { progress: data.progress } : {};
-  if (["queued", "in_progress", "processing", "running", "submitted"].includes(status)) return { status: "pending", ...progress };
+  if (["queued", "pending", "waiting", "created", "initializing", "in_progress", "processing", "running", "submitted"].includes(status)) return { status: "pending", ...progress };
   if (["failed", "cancelled", "canceled"].includes(status)) return { status: "failed", ...progress, ...upstreamError(data) };
   if (!["completed", "succeeded"].includes(status)) throw invalidResponse();
   const first = Array.isArray(data.data) ? object(data.data[0]) : {};

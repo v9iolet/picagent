@@ -61,7 +61,7 @@ test("submit and poll using the gateway wire protocol, normalize all states and 
   });
   assert.deepEqual(await provider.submitTask({ channel, prompt: "shot", durationSeconds: 5, aspectRatio: "9:16", resolution: "768P", images: [], videos: [] }),
     { providerTaskId: "task/id", renderedPrompt: "shot", rawStatus: "queued" });
-  for (const status of ["queued", "in_progress", "processing", "running", "submitted"]) {
+  for (const status of ["queued", "pending", "waiting", "created", "initializing", "in_progress", "processing", "running", "submitted"]) {
     response = { status, progress: 33 };
     assert.deepEqual(await provider.queryTask(task), { status: "pending", progress: 33 });
   }

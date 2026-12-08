@@ -49,7 +49,7 @@ export function createViralPipeline(s: StudioServices) {
   const queue: Array<() => Promise<void>> = [];
   let submitting = 0;
   const limit = Math.max(1, Math.floor(deps.videoGenerationConcurrency ?? 2));
-  const timeout = deps.videoTaskTimeoutMs ?? 20 * 60_000;
+  const timeout = deps.videoTaskTimeoutMs ?? 90 * 60_000;
   const interval = deps.videoPollIntervalMs ?? 12_000;
 
   function background(job: Promise<void>) {
@@ -76,7 +76,8 @@ export function createViralPipeline(s: StudioServices) {
     await summarize(v.suiteId);
   }
 
-  async function poll(v: ViralVersion, channel?: VideoChannel) {
+  async function poll(v: ViralVersion, channel?: VideoChannel, immediate = false) {
+    let downloading = false;
     const recovering = !channel;
     const deadline = Date.parse(v.submittedAt ?? "") + timeout;
     const remaining = Math.max(0, deadline - Date.now()) || 0;
@@ -94,17 +95,18 @@ export function createViralPipeline(s: StudioServices) {
       const wait = (ms: number) => delay(Math.max(0, ms), undefined, { ref: false, signal });
       async function readWithRetry<T>(read: () => Promise<T>, maxAttempts: number): Promise<T> {
         for (let attempt = 1; ; attempt++) {
-          signal.throwIfAborted();
-          if (Date.now() >= deadline) throw expired();
+          (downloading ? controller.signal : signal).throwIfAborted();
+          if (!downloading && Date.now() >= deadline) throw expired();
           try { return await read(); }
           catch (err) {
             if (attempt >= maxAttempts || !transientVideoError(err)) throw err;
-            await wait(Math.min(interval, (deadline - Date.now()) / 2));
+            if (downloading) await delay(interval, undefined, { ref: false, signal: controller.signal });
+            else await wait(Math.min(interval, (deadline - Date.now()) / 2));
           }
         }
       }
 
-      if (!recovering && deadline - Date.now() > interval) await wait(interval);
+      if (!recovering && !immediate && deadline - Date.now() > interval) await wait(interval);
       let lastQuery = false;
       while (!signal.aborted && Date.now() < deadline) {
         const result = await readWithRetry(() => provider.queryTask(request), MAX_QUERY_ATTEMPTS);
@@ -121,10 +123,10 @@ export function createViralPipeline(s: StudioServices) {
           continue;
         }
         if (result.status === "failed") throw new BatchError(result.errorCode ?? "VIDEO_GENERATION_FAILED", result.errorMessage ?? "上游视频生成失败");
+        downloading = true;
         const { bytes, mimeType } = await readWithRetry(
-          () => provider.downloadVideo({ ...request, downloadUrl: result.downloadUrl }), MAX_DOWNLOAD_ATTEMPTS);
-        signal.throwIfAborted();
-        if (Date.now() >= deadline) break;
+          () => provider.downloadVideo({ ...request, signal: controller.signal, downloadUrl: result.downloadUrl }), MAX_DOWNLOAD_ATTEMPTS);
+        controller.signal.throwIfAborted();
         const key = `viral-videos/${v.suiteId}/${v.taskId}/v${v.versionNo}.mp4`;
         await storage.put({ key, bytes, contentType: mimeType });
         await repo.finishVersion({ ...v, status: "completed", videoObjectKey: key, mimeType, byteSize: bytes.length, completedAt: now() });
@@ -133,14 +135,15 @@ export function createViralPipeline(s: StudioServices) {
       }
       throw expired();
     } catch (err) {
-      if (!controller.signal.aborted) await failVersion(v, Date.now() >= deadline || signal.aborted ? expired() : err);
-    } finally { active.delete(v.id); }
+      if (!controller.signal.aborted) await failVersion(v, !downloading && (Date.now() >= deadline || signal.aborted) ? expired() : err);
+    }
   }
 
-  function attach(v: ViralVersion, channel?: VideoChannel) {
-    if (controller.signal.aborted || active.has(v.id)) return;
-    active.add(v.id);
-    background(poll(v, channel));
+  function attach(v: ViralVersion, channel?: VideoChannel, immediate = false) {
+    const attempt = v.id + "/" + v.submittedAt;
+    if (controller.signal.aborted || active.has(attempt)) return;
+    active.add(attempt);
+    background(poll(v, channel, immediate).finally(() => active.delete(attempt)));
   }
   async function signed(key: string) {
     const url = await storage.publicMediaUrl(key, 3600);
@@ -244,7 +247,8 @@ export function createViralPipeline(s: StudioServices) {
     }
   }
 
-  return { enqueue, startScript: (batch: ViralBatch, run: SuitePipelineRun, channel: VideoChannel) => background(script(batch, run, channel)),
+  return { enqueue, sync: (v: ViralVersion, channel: VideoChannel) => attach(v, channel, true),
+    startScript: (batch: ViralBatch, run: SuitePipelineRun, channel: VideoChannel) => background(script(batch, run, channel)),
     async resumeInFlightViralVideoTasks() {
       for (const version of await repo.listInFlightVersions(deps.repository)) attach(version);
     },

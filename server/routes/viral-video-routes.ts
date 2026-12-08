@@ -114,6 +114,23 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
     pipeline.startScript(batch, next, channel);
     return ok(next, 202);
   }));
+  router.post(card + "/sync", guarded(async ({ params: p }) => {
+    await load(p.suiteId);
+    const rows = await versions(p.suiteId, p.taskId);
+    const prev = rows.at(-1);
+    if (prev?.status !== "failed" || rows.some(v => v.status === "pending" || v.status === "running") ||
+        !prev.providerTaskId?.trim() || !prev.channelSnapshot || !prev.modelId) {
+      return fail("INVALID_VIDEO_SYNC", 409, "当前版本没有可同步的上游任务");
+    }
+    const channel = await deps.modelSettings?.resolve("video", { channelId: String(prev.channelSnapshot.channelId), modelId: prev.modelId });
+    if (!channel || channel.source.baseUrl !== prev.channelSnapshot.baseUrl) {
+      return fail("VIDEO_MODEL_NOT_CONFIGURED", 503, "任务原视频渠道不可用");
+    }
+    const reopened: ViralVersion = { ...prev, status: "running", submittedAt: now(), completedAt: null, errorCode: null, errorMessage: null };
+    if (!await repo.reopenVersionForSync(reopened, runs)) return fail("INVALID_VIDEO_SYNC", 409, "请检查最新版本状态后再试");
+    pipeline.sync(reopened, channel);
+    return ok(reopened, 202);
+  }));
   for (const action of ["retry", "regenerate"]) {
     router.post(card + "/" + action, guarded(async ({ params: p, body }) => {
       const { batch } = await load(p.suiteId);

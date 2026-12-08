@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import sharp from "sharp";
 import { createSuiteStudioApp } from "../server/app.js";
 import { dataOf, type AppResponse } from "../server/api-response.js";
+import { loadServerConfig } from "../server/config.js";
 import { VideoProviderError } from "../server/providers/video-protocol.js";
 import { defaultVideoOptions } from "../shared/model-settings.js";
 import { ModelSettings, type ModelSettingsState } from "../server/model-settings.js";
@@ -433,4 +434,85 @@ test("历史批次缺少 initialName 且模型未返回标题时使用默认批�
   await f.until(suiteId, "completed");
   const batch = await f.repo.getBatch(suiteId);
   assert.match(String(batch?.planSnapshot?.batchTitle), /^爆款视频 · /);
+});
+
+test("超时后并发同步只查询一次并将原版本恢复为成片", async t => {
+  const f = await fixture(1, false, 160);
+  t.after(() => f.app.dispose());
+  f.controls.pending = true;
+  const { suiteId } = data<{suiteId: string}>(await f.post(), 201);
+  await f.until(suiteId, "failed");
+  const [task] = await f.repo.listTasks(suiteId);
+  const [failed] = await f.repo.listVersions(task.id);
+  assert.equal(failed.errorCode, "VIDEO_TASK_TIMEOUT");
+  const url = path + "/" + suiteId + "/tasks/" + task.id + "/sync";
+  const queries = f.queries.length;
+  f.controls.pending = false;
+  const [channel] = f.settings.channels;
+  const originalUrl = channel.baseUrl;
+  channel.baseUrl += "/other";
+  assert.equal((await f.app.request("POST", url)).status, 503);
+  f.settings.channels = [];
+  assert.equal((await f.app.request("POST", url)).status, 503);
+  channel.baseUrl = originalUrl;
+  f.settings.channels = [channel];
+  const responses = await Promise.all([f.app.request("POST", url), f.app.request("POST", url)]);
+  assert.deepEqual(responses.map(r => r.status).sort(), [202, 409]);
+  await f.until(suiteId, "completed");
+  const versions = await f.repo.listVersions(task.id);
+  assert.deepEqual(versions.map(v => [v.id, v.status, v.errorCode]), [[failed.id, "completed", null]]);
+  assert.equal((await f.repo.listTasks(suiteId))[0].currentVersionId, failed.id);
+  assert.equal((await f.deps.storage.get(versions[0].videoObjectKey!))?.bytes.toString(), "video-" + failed.providerTaskId);
+  assert.equal((await f.app.request("POST", url)).status, 409);
+  assert.deepEqual(f.queries.slice(queries), [failed.providerTaskId]);
+  assert.equal(f.submits.length, 1);
+});
+
+test("未获得上游任务 ID 时不能同步", async t => {
+  const f = await fixture();
+  t.after(() => f.app.dispose());
+  t.mock.method(f.deps.videoProvider, "submitTask", async () => { throw Error("offline"); });
+  const { suiteId } = data<{suiteId: string}>(await f.post(), 201);
+  await f.until(suiteId, "failed");
+  const [task] = await f.repo.listTasks(suiteId);
+  assert.equal((await f.app.request("POST", path + "/" + suiteId + "/tasks/" + task.id + "/sync")).status, 409);
+  assert.equal(f.queries.length, 0);
+});
+
+for (const fails of [false, true]) {
+  test("下载超过查询窗口仍保留实际结果 " + (fails ? "失败" : "成功"), async t => {
+    const f = await fixture(1, false, 100);
+    t.after(() => f.app.dispose());
+    f.deps.videoProvider.downloadVideo = async ({ signal }) => {
+      await delay(130, undefined, { signal });
+      if (fails) throw new VideoProviderError("VIDEO_DOWNLOAD_FAILED", "下载失败");
+      return { bytes: Buffer.from("offline-video"), mimeType: "video/mp4" };
+    };
+    const { suiteId } = data<{suiteId: string}>(await f.post(), 201);
+    await f.until(suiteId, fails ? "failed" : "completed");
+    const [task] = await f.repo.listTasks(suiteId);
+    const [version] = await f.repo.listVersions(task.id);
+    assert.equal(version.errorCode, fails ? "VIDEO_DOWNLOAD_FAILED" : null);
+    assert.equal(task.currentVersionId, fails ? null : version.id);
+  });
+}
+
+test("轮询配置允许正整数和留空，并标明无效的环境变量", t => {
+  const original = process.env;
+  process.env = { ...original, PG_HOST: "localhost", PG_DATABASE: "test", PG_USER: "test", PG_PASSWORD: "test",
+    MINIO_ENDPOINT: "http://localhost", MINIO_PUBLIC_ENDPOINT: "", MINIO_ACCESS_KEY: "test", MINIO_SECRET_KEY: "test", MINIO_BUCKET: "test" };
+  t.after(() => { process.env = original; });
+  for (const [key, prop] of [["VIDEO_TASK_TIMEOUT_MS", "videoTaskTimeoutMs"], ["VIDEO_POLL_INTERVAL_MS", "videoPollIntervalMs"]] as const) {
+    delete process.env[key];
+    assert.equal(loadServerConfig()[prop], undefined);
+    process.env[key] = " ";
+    assert.equal(loadServerConfig()[prop], undefined);
+    process.env[key] = "1234";
+    assert.equal(loadServerConfig()[prop], 1234);
+    for (const bad of ["0", "-3", "1.2", "abc"]) {
+      process.env[key] = bad;
+      assert.throws(loadServerConfig, { message: "Invalid configuration: " + key });
+    }
+    delete process.env[key];
+  }
 });

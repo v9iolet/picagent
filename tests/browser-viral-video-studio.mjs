@@ -45,11 +45,16 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
         postCopy: { title: "开合", description: "随行杯", hashtags: ["#杯子"] } }] }; } } };
   const clip = await readFile(new URL("./fixtures/viral-video-vertical.mp4", import.meta.url));
   const writer = createSuiteStudioApp(deps);
+  let submitAttempts = 0;
+  let ready = false;
   const app = createSuiteStudioApp({ ...deps, modelSettings: new ModelSettings({
     read: async () => settings, update: async change => settings = change(settings),
   }), videoPollIntervalMs: 5, videoProvider: {
-    submitTask: async () => ({ providerTaskId: "mock", renderedPrompt: "开合", rawStatus: "submitted" }),
-    queryTask: async () => ({ status: "completed" }),
+    submitTask: async () => {
+      if (++submitAttempts === 1) throw new Error("离线提交失败");
+      return { providerTaskId: "mock", renderedPrompt: "开合", rawStatus: "submitted" };
+    },
+    queryTask: async () => ({ status: ready ? "completed" : "failed" }),
     downloadVideo: async () => ({ bytes: clip, mimeType: "video/mp4" }),
   } });
   t.after(() => { app.dispose(); writer.dispose(); });
@@ -240,7 +245,17 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await page.getByLabel("平台与比例").selectOption("douyin-9:16");
   await btn("生成 1 条爆款视频（10s）").click();
   await page.waitForURL(/\/create\/viral-video\/[0-9a-f-]+$/);
+  await btn("原样重试").waitFor();
+  assert.equal(await btn("同步上游结果").count(), 0);
+  await btn("原样重试").click();
+  await btn("同步上游结果").waitFor();
+  assert.ok(await btn("原样重试").isVisible());
+  ready = true;
+  const accepted = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/sync"));
+  await btn("同步上游结果").click();
+  assert.equal((await accepted).status(), 202);
   await page.getByText("已完成 1 / 1 条").waitFor();
+  assert.equal(submitAttempts, 2);
   const singleCard = page.locator(".vv-grid > .vv-card:only-child");
   const media = singleCard.locator(".vv-media");
   assert.equal(await media.evaluate(el => el.style.aspectRatio), "9 / 16");
@@ -253,6 +268,9 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.waitForFunction(() => document.querySelector(".vv-media video")?.videoWidth > 0);
   const video = media.locator("video");
+  await video.evaluate(el => el.play());
+  await page.waitForFunction(() => document.querySelector(".vv-media video")?.currentTime > 0);
+  await video.evaluate(el => el.pause());
   assert.deepEqual(await video.evaluate(el => [el.videoWidth, el.videoHeight]), [90, 160]);
   const stage = await media.boundingBox();
   const frame = await video.boundingBox();
