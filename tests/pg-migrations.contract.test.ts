@@ -1,3 +1,4 @@
+import { exerciseWorkspaceIsolation } from "./workspace-isolation-fixture.js";
 import { VIRAL_TYPES, VIRAL_SHORT_DRAMA_TYPES, isViralLeafType } from "../shared/viral-video.js";
 import { exerciseViralBatch } from "./viral-video-repository.js";
 import { PostgresViralVideoRepository } from "../server/repositories/postgres-viral-video-repository.js";
@@ -3612,14 +3613,6 @@ test("040 migration upgrades legacy 001..039 database, drops category/sku_code, 
     assert.equal(indexNames.has("product_cards_name_lower_idx"), true);
     assert.equal(indexNames.has("product_cards_selling_points_gin_idx"), true);
 
-    // Verify existing card survives and is searchable by selling point via PostgresProductCardRepository
-    const cardRepo = new PostgresProductCardRepository(pool);
-    const foundBySp = await cardRepo.list({ status: "published", keyword: "316l 医用级" });
-    assert.equal(foundBySp.total, 1);
-    assert.equal(foundBySp.items[0].id, legacyCardId);
-    assert.equal("category" in foundBySp.items[0], false);
-    assert.equal("skuCode" in foundBySp.items[0], false);
-
     // Verify product.onboarding v1 was upgraded in-place to the latest 6+3 prompt & sha256
     const prompts = new PostgresPromptRepository(pool);
     const sourcePath = "prompt/normalized/product-onboarding.md";
@@ -3659,6 +3652,14 @@ test("040 migration upgrades legacy 001..039 database, drops category/sku_code, 
     await runMigrations(pool);
     await runMigrations(pool);
     assert.equal((await prompts.listVersions(runtime.templateId)).length, 1);
+    // Verify existing card survives and is searchable by selling point via PostgresProductCardRepository
+    const cardRepo = new PostgresProductCardRepository(pool);
+    const foundBySp = await cardRepo.list({ status: "published", keyword: "316l 医用级" });
+    assert.equal(foundBySp.total, 1);
+    assert.equal(foundBySp.items[0].id, legacyCardId);
+    assert.equal("category" in foundBySp.items[0], false);
+    assert.equal("skuCode" in foundBySp.items[0], false);
+
     assert.equal((await cardRepo.get(legacyCardId))?.name, "存量真空保温杯 500ml");
   } finally {
     try {
@@ -3986,4 +3987,9 @@ test("PG 同步原版本在事务内恢复批次，并发请求只成功一次",
     assert.deepEqual([run?.status, run?.currentPhase, run?.resumeCount, run?.completedAt, run?.errorCode, run?.errorMessage],
       ["running", "video_generating", 1, null, null, null]);
   });
+});
+
+
+test("商品建档与图片库 HTTP 接口按 PG 工作区隔离", { skip }, async () => {
+  await withMigratedSchemas(({ pool }) => exerciseWorkspaceIsolation(pool));
 });

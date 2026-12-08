@@ -662,6 +662,7 @@ export interface LibraryResourceBatchDeleteResult {
   deletedCount: number;
 }
 export interface LibraryRepository {
+  ownsSuite(suiteId: string): Promise<boolean>;
   listResources(query: LibraryResourceQuery): Promise<{ items: LibraryResource[]; total: number; page: number; pageSize: number }>;
   getResource(resourceId: string, options?: { includeDeleted?: boolean }): Promise<LibraryResource | null>;
   getPreviewObject(resourceId: string): Promise<{ objectKey: string } | null>;

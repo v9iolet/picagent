@@ -1,3 +1,5 @@
+import { workspaceOwnerId } from "./auth/request-actor.js";
+import type { ProductOnboardingRepository } from "./product-onboarding/index.js";
 import { randomUUID } from "node:crypto";
 import {
   createProductCardSnapshot,
@@ -127,6 +129,7 @@ async function decodeNewImageUpload(
 }
 
 export function createProductCardsApi(deps: {
+  sessions?: ProductOnboardingRepository;
   productCards: ProductCardRepository;
   storage: StorageAdapter;
 }) {
@@ -250,6 +253,9 @@ export function createProductCardsApi(deps: {
       if (!normalizedSessionId) {
         return fail("PRODUCT_CARD_VALIDATION_FAILED", 400, "来源建档会话 ID 无效");
       }
+      if (workspaceOwnerId() && !await deps.sessions?.get(normalizedSessionId)) {
+        return fail("PRODUCT_ONBOARDING_SESSION_NOT_FOUND", 404);
+      }
       sourceSessionId = normalizedSessionId;
     }
 
@@ -304,12 +310,12 @@ export function createProductCardsApi(deps: {
   async function handleUpdate(rawCardId: string, body: unknown): Promise<AppResponse> {
     const cardId = normalizeUuid(rawCardId);
     if (!cardId) return fail("PRODUCT_CARD_NOT_FOUND", 404);
+    const existing = await deps.productCards.get(cardId);
+    if (!existing) return fail("PRODUCT_CARD_NOT_FOUND", 404);
+
     if (!isPlainObject(body)) {
       return fail("PRODUCT_CARD_VALIDATION_FAILED", 400, "商品信息卡请求体必须是对象");
     }
-
-    const existing = await deps.productCards.get(cardId);
-    if (!existing) return fail("PRODUCT_CARD_NOT_FOUND", 404);
 
     const mergedFieldInput: Record<string, unknown> = {};
     for (const key of PRODUCT_CARD_ALL_FIELDS) {
@@ -443,7 +449,7 @@ export function createProductCardsApi(deps: {
 
     const key = variant === "original" ? image.originalObjectKey : image.thumbnailObjectKey;
     return previewStorageObject(deps.storage, key, {
-      data: null, missingCode: "INPUT_OBJECT_NOT_FOUND", readFailureCode: "INPUT_OBJECT_READ_FAILED",
+      headers: { "cache-control": "no-store" }, data: null, missingCode: "INPUT_OBJECT_NOT_FOUND", readFailureCode: "INPUT_OBJECT_READ_FAILED",
     });
   }
 
