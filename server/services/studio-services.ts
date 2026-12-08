@@ -34,9 +34,9 @@ export function createStudioServices(deps: StudioDependencies, request: (
   const viralVideoRepository = deps.viralVideoRepository ?? new MemoryViralVideoRepository();
   const replicaRepository = deps.replicaRepository ?? new MemoryReplicaRepository();
   const productCardRepository = deps.productCardRepository ?? new MemoryProductCardRepository();
-  const productCards = createProductCardsApi({ productCards: productCardRepository, storage: deps.storage });
   const productOnboardingRepository =
     deps.productOnboardingRepository ?? new MemoryProductOnboardingRepository();
+  const productCards = createProductCardsApi({ productCards: productCardRepository, sessions: productOnboardingRepository, storage: deps.storage });
   const productOnboarding = createProductOnboardingApi({
     sessions: productOnboardingRepository,
     productCards: productCardRepository,
@@ -49,6 +49,7 @@ export function createStudioServices(deps: StudioDependencies, request: (
   const reverseRepository = deps.reverseRepository ?? new MemoryReverseRepository();
   if (deps.libraryRepository instanceof MemoryLibraryRepository) {
     deps.libraryRepository.bindSources({
+      suiteRepository: deps.repository,
       taskRepository: deps.taskRepository,
       imageEditorApi: deps.imageEditorApi,
     });

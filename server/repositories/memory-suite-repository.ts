@@ -1,14 +1,10 @@
-import { getCurrentActor } from "../auth/request-actor.js";
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import { randomUUID } from "node:crypto";
 import type { BaseGenerationAttemptInput, BaseGenerationSuccessInput, BaseImageVersion, GenerationAttempt, InputImage, Suite, SuiteOrigin, SuiteRepository } from "../types.js";
 
-function suiteKey(scope: string, key: string) {
-  const actor = getCurrentActor();
-  return JSON.stringify([scope, scope === "viral_video" && actor.kind === "user" ? actor.userId : null, key]);
-}
-
 export class MemorySuiteRepository implements SuiteRepository {
   private suites = new Map<string, Suite>();
+  private readonly owners = new Map<string, string | null>();
   private images = new Map<string, InputImage>();
   private suiteIdempotency = new Map<string, string>();
   private imageIdempotency = new Map<string, InputImage>();
@@ -18,24 +14,29 @@ export class MemorySuiteRepository implements SuiteRepository {
 
   async createSuite(name: string, idempotencyKey?: string, origin: SuiteOrigin = "suite_studio", id: string = randomUUID()) {
     const scope = origin === "aplus" || origin === "viral_video" ? origin : "suite";
-    const key = idempotencyKey ? suiteKey(scope, idempotencyKey) : undefined;
+    const key = idempotencyKey ? JSON.stringify([workspaceOwnerId(), scope, idempotencyKey]) : undefined;
     const existingId = key ? this.suiteIdempotency.get(key) : undefined;
     const existing = existingId ? this.suites.get(existingId) : undefined;
     if (existing) return existing;
     const now = new Date().toISOString();
     const suite = { id, name, status: "draft" as const, origin, createdAt: now, updatedAt: now };
+    this.owners.set(suite.id, workspaceOwnerId());
     this.suites.set(suite.id, suite);
     if (key) this.suiteIdempotency.set(key, suite.id);
     return suite;
   }
-  async listSuites() { return [...this.suites.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)); }
-  async getSuite(id: string) { return this.suites.get(id) ?? null; }
+  async listSuites() { return [...this.suites.values()].filter(suite => this.owners.get(suite.id) === workspaceOwnerId()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)); }
+  async listOwnedSuiteIdsIncludingDeleted() {
+    const owner = workspaceOwnerId();
+    return [...this.owners].filter(([, ownerId]) => ownerId === owner).map(([suiteId]) => suiteId);
+  }
+  async getSuite(id: string) { return this.owners.get(id) === workspaceOwnerId() ? this.suites.get(id) ?? null : null; }
   async findAplusSuiteByIdempotencyKey(key: string) {
-    const id = this.suiteIdempotency.get(suiteKey("aplus", key));
+    const id = this.suiteIdempotency.get(JSON.stringify([workspaceOwnerId(), "aplus", key]));
     return id ? this.getSuite(id) : null;
   }
   async findViralSuiteByIdempotencyKey(key: string) {
-    const id = this.suiteIdempotency.get(suiteKey("viral_video", key));
+    const id = this.suiteIdempotency.get(JSON.stringify([workspaceOwnerId(), "viral_video", key]));
     return id ? this.getSuite(id) : null;
   }
   async renameSuite(suiteId: string, name: string, expectedName?: string) {

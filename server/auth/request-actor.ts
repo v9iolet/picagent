@@ -49,3 +49,11 @@ export function isRegularUser(): boolean {
   const actor = getCurrentActor();
   return actor.kind === "user" && actor.role === "user";
 }
+
+// Repository calls made directly by offline fixtures have no request context.
+export function workspaceOwnerId(): string | null {
+  const actor = actors.getStore();
+  if (!actor || actor.kind === "offline_test") return null;
+  if (actor.kind === "guest") throw new AuthError("UNAUTHORIZED", 401);
+  return actor.userId;
+}

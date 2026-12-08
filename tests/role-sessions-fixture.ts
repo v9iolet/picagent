@@ -3,8 +3,9 @@ import { AuthService, loadAuthServiceOptionsFromEnv } from "../server/auth/auth-
 import { hashPassword } from "../server/auth/password.js";
 import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
 
-export async function createRoleSessions() {
-  const repo = new MemoryAuthRepository();
+import type { AuthRepository } from "../server/auth/types.js";
+
+export async function createRoleSessions(repo: AuthRepository = new MemoryAuthRepository()) {
   const password = "fixture-password";
   const mailbox = new Map<string, string>();
   const service = new AuthService(repo, {
@@ -26,5 +27,5 @@ export async function createRoleSessions() {
     const result = await service.register({ email, username, password, emailCode: mailbox.get(email) }, {});
     return { cookie: result.setCookie.split(";")[0] };
   }
-  return { service, addReader, reader: await login("reader"), admin: await login("admin") };
+  return { service, repo, login, addReader, reader: await login("reader"), admin: await login("admin") };
 }

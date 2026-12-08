@@ -5,7 +5,7 @@ import test from "node:test";
 import { createSuiteStudioApp, type AppResponse } from "../server/app.js";
 import { AuthService } from "../server/auth/auth-service.js";
 import { createRoleSessions } from "./role-sessions-fixture.js";
-import { getCurrentActor, type RequestActor } from "../server/auth/request-actor.js";
+import { getCurrentActor, runWithRequestActor, resolveRequestActor, type RequestActor } from "../server/auth/request-actor.js";
 import { parsePromptMarkdown } from "../server/prompt-library.js";
 import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
 import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
@@ -93,7 +93,8 @@ test("普通用户无法读写模板与全局资源，管理员可读取、复�
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   };
   library.addResource(resource);
-  library.addResource({ ...resource, id: "base:example", resourceType: "base_image", source: {}, stage: null });
+  const readerActor = await resolveRequestActor(service, reader);
+  runWithRequestActor(readerActor, () => library.addResource({ ...resource, id: "base:example", resourceType: "base_image", source: {}, stage: null }));
   const app = createSuiteStudioApp({ authService: service, repository: new MemorySuiteRepository(), storage: new MemoryStorage(),
     promptRepository: prompts, libraryRepository: library, ragClient: { async search() { return []; }, async getByIds() { return []; } } });
   const version = templates + "/" + draft.templateVersionId;
@@ -137,9 +138,15 @@ test("普通用户无法读写模板与全局资源，管理员可读取、复�
   const refs = "/api/suites/" + suite.id + "/library/references";
   const referenceBody = { resourceId: resource.id, targetType: "plan" as const, targetId: "plan" };
   const referenceHeaders = { "idempotency-key": "frozen-template" };
-  const { reference: ref } = await library.createReference({ ...referenceBody, suiteId: suite.id, idempotencyKey: "frozen-template" });
+  const { reference: ref } = await runWithRequestActor(readerActor, () => library.createReference({ ...referenceBody, suiteId: suite.id, idempotencyKey: "frozen-template" }));
   denied(await app.request("POST", refs, { headers: { ...reader, ...referenceHeaders }, body: referenceBody }), 403);
   assert.deepEqual(data(await app.request("GET", refs, { headers: reader })), []);
+  library.addResource({ ...resource, id: "opaque-template" });
+  denied(await app.request("POST", refs, { headers: { ...reader, "idempotency-key": "opaque" },
+    body: { ...referenceBody, resourceId: "opaque-template" } }), 403);
+  assert.deepEqual((await runWithRequestActor(readerActor, () => library.listReferences(suite.id))).map(r => r.id), [ref.id]);
+  assert.equal((await app.request("POST", refs, { headers: { ...reader, ...referenceHeaders },
+    body: { resourceId: "base:example", targetType: "task", targetId: "task" } })).status, 409);
   const archived = data<Record<string, unknown>>(await app.request("DELETE", refs + "/" + ref.id, { headers: reader }));
   assert.deepEqual(Object.keys(archived).sort(), ["archivedAt", "id"]);
   // Unknown admin paths reach normal route lookup for admins only.
