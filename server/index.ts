@@ -11,7 +11,7 @@ import { PostgresAuthRepository } from "./repositories/postgres-auth-repository.
 import { isAuthPathname, publicAuthRoute } from "./routes/auth-routes.js";
 import { isApiPathname } from "./http/router.js";
 import { loadServerConfig } from "./config.js";
-import { runMigrations } from "./migrations.js";
+import { backfillDefaultAdminWorkspace, runMigrations } from "./migrations.js";
 import { dispatchInputImageUpload } from "./multipart.js";
 import { readBoundedRequestBody } from "./request-body-limit.js";
 import { createStaticAssetHandler } from "./http/static-assets.js";
@@ -47,7 +47,7 @@ const pool = new Pool({ ...config.postgres, max: Math.max(6, Number(process.env.
 const minio = new MinioEndpointClient(config.minio);
 await runMigrations(pool, { recoverStaleAttempts: true });
 const authService = new AuthService(new PostgresAuthRepository(pool));
-await authService.ensureDefaultAdmin();
+await backfillDefaultAdminWorkspace(pool, await authService.ensureDefaultAdmin());
 try {
   if (!(await minio.bucketExists(config.minio.bucket))) await minio.makeBucket(config.minio.bucket, config.minio.region);
 } catch {

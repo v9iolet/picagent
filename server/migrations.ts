@@ -3,6 +3,46 @@ import path from "node:path";
 import type { Pool } from "pg";
 import { PostgresTaskRepository } from "./repositories/postgres-task-repository.js";
 
+export async function backfillDefaultAdminWorkspace(pool: Pool, adminUserId: string): Promise<void> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('backfill_default_admin_workspace', 0))");
+    await client.query(`
+      INSERT INTO suite_workbench.user_model_settings (user_id, state)
+      SELECT $1, jsonb_set(state, '{preferences}',
+        '{"video":null}'::jsonb || COALESCE(NULLIF(state->'preferences', 'null'::jsonb), '{}'::jsonb))
+      FROM suite_workbench.model_settings WHERE singleton
+      ON CONFLICT (user_id) DO NOTHING`, [adminUserId]);
+
+    // Keep the admin's existing deletion marker or idempotency result for a shared key.
+    for (const [table, sameKey] of [
+      ["library_resource_deletions", "legacy.resource_id = admin.resource_id"],
+      ["idempotency_keys", "legacy.scope = admin.scope AND legacy.key = admin.key"],
+      ["image_edit_idempotency", "legacy.idempotency_key = admin.idempotency_key"],
+    ]) {
+      await client.query(`DELETE FROM suite_workbench.${table} AS legacy USING suite_workbench.${table} AS admin
+        WHERE legacy.owner_user_id IS NULL AND admin.owner_user_id = $1 AND ${sameKey}`, [adminUserId]);
+    }
+    for (const table of [
+      "suites", "product_cards", "product_onboarding_sessions", "reverse_plans",
+      "reverse_reference_assets", "library_resource_deletions", "idempotency_keys", "image_edit_idempotency",
+    ]) {
+      await client.query(`UPDATE suite_workbench.${table} SET owner_user_id = $1 WHERE owner_user_id IS NULL`, [adminUserId]);
+    }
+    await client.query(`UPDATE suite_workbench.viral_video_creators SET owner_user_id = $1
+      WHERE owner_user_id IS NULL AND source_kind <> 'system_preset'`, [adminUserId]);
+    await client.query(`UPDATE suite_workbench.viral_video_hooks SET owner_user_id = $1
+      WHERE owner_user_id IS NULL AND NOT is_builtin`, [adminUserId]);
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 export async function runMigrations(pool: Pool, options: { recoverStaleAttempts?: boolean } = {}): Promise<void> {
   const directory = path.resolve("db/migrations");
   const files = (await fs.readdir(directory)).filter((file) => /^\d{3}_.+\.sql$/.test(file)).sort();

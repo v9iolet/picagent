@@ -93,6 +93,14 @@ test("admin initialization preserves the existing password unless synchronizatio
   assert.ok(updated && verifyPassword("changed", updated.passwordHash));
 });
 
+test("默认管理员用户名已被普通用户占用时，启动不会将该用户作为历史工作区的归属人", async () => {
+  const repo = new MemoryAuthRepository();
+  const user = await repo.createUser("owner", null, "owner@example.org", "original", new Date());
+  const service = new AuthService(repo, { adminUsername: "OWNER", adminPassword: "changed", syncAdminPassword: true });
+  await assert.rejects(service.ensureDefaultAdmin(), /默认管理员用户名/);
+  assert.deepEqual(await repo.findUserByUsername("owner"), user);
+});
+
 test("required fields are checked before consumption and only a single parallel login succeeds", async () => {
   const { service } = await fixture();
   const { captchaId, ttlSeconds, expiresAt } = await service.createCaptcha();

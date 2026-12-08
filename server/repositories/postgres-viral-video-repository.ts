@@ -55,15 +55,19 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
       await client.query("BEGIN");
       if (start) {
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["viral_video.create:" + start.key]);
-        const existing = await client.query<{id: string}>(`SELECT s.id FROM suite_workbench.idempotency_keys k
-          JOIN suite_workbench.suites s ON s.id=k.resource_id WHERE k.scope='viral_video.create' AND k.key=$1 AND s.deleted_at IS NULL`, [start.key]);
-        if (existing.rows.length) {
+        const { rows: [existing] } = await client.query<{id: string | null; owner_user_id: string | null}>(`
+          SELECT s.id, k.owner_user_id FROM suite_workbench.idempotency_keys k
+          LEFT JOIN suite_workbench.suites s ON s.id=k.resource_id AND s.deleted_at IS NULL
+          WHERE k.scope='viral_video.create' AND k.key=$1`, [start.key]);
+        if (existing?.id) {
           await client.query("COMMIT");
-          return existing.rows[0].id;
+          return existing.id;
         }
         await client.query(`INSERT INTO suite_workbench.suites(id,name,status,origin,created_at,updated_at) VALUES($1,$2,'draft','viral_video',now(),now())`, [batch.suiteId,start.name]);
-        await client.query(`INSERT INTO suite_workbench.idempotency_keys(scope,key,resource_id) VALUES('viral_video.create',$1,$2)
-          ON CONFLICT(scope,key) DO UPDATE SET resource_id=excluded.resource_id`, [start.key,batch.suiteId]);
+        await client.query(`INSERT INTO suite_workbench.idempotency_keys(scope,key,resource_id,owner_user_id)
+          VALUES('viral_video.create',$1,$2,$3)
+          ON CONFLICT ((COALESCE(owner_user_id, '00000000-0000-0000-0000-000000000000'::uuid)), scope, key)
+          DO UPDATE SET resource_id=excluded.resource_id`, [start.key,batch.suiteId,existing?.owner_user_id ?? null]);
         await client.query(`INSERT INTO suite_workbench.suite_pipeline_runs(id,suite_id,idempotency_key,status,current_phase,config_json)
           VALUES($1,$2,$3,'running','viral_scripting',$4)`, [start.run.id,batch.suiteId,start.key,start.run.config]);
       }
