@@ -1,3 +1,5 @@
+import { AppShell } from "../components/AppShell";
+import { authLink, isAdminPath, isAuthPath, isPreviewPath } from "../context/auth-navigation";
 import { ToastProvider } from "../components/ui/ToastProvider";
 import { AppConfigProvider } from "../context/AppConfigContext";
 import { AuthProvider, sanitizeNextPath, useAuth } from "../context/AuthContext";
@@ -44,16 +46,21 @@ function GuardedApp() {
     if (!options?.replace) window.scrollTo({ top: 0 });
   }, []);
 
-  const onLogin = path === "/login";
-  const nextPath = sanitizeNextPath(onLogin ? new URLSearchParams(search).get("next") : path + search + hash);
+  useEffect(() => {
+    if (path !== "/login" && auth.notice) auth.clearNotice();
+  }, [path, auth.notice, auth.clearNotice]);
+
+  const onAuthPage = isAuthPath(path);
+  const nextPath = sanitizeNextPath(onAuthPage ? new URLSearchParams(search).get("next") : path + search + hash);
+  const redirectGuest = !onAuthPage && !isPreviewPath(path + search);
   useEffect(() => {
     if (auth.status !== "ready" || !auth.authEnabled) return;
-    if (!auth.authenticated && !onLogin) {
-      navigate(nextPath === "/" ? "/login" : "/login?next=" + encodeURIComponent(nextPath), { replace: true });
-    } else if (auth.authenticated && onLogin) {
+    if (!auth.authenticated && redirectGuest) {
+      navigate(authLink("/login", nextPath), { replace: true });
+    } else if (auth.authenticated && onAuthPage) {
       navigate(nextPath, { replace: true });
     }
-  }, [auth.status, auth.authEnabled, auth.authenticated, onLogin, nextPath, navigate]);
+  }, [auth.status, auth.authEnabled, auth.authenticated, onAuthPage, nextPath, navigate, redirectGuest]);
 
   if (auth.status === "loading") return <main className="pa-route-state" role="status">正在验证登录状态…</main>;
   if (auth.status === "error") return (
@@ -63,11 +70,20 @@ function GuardedApp() {
     </main>
   );
   const loading = <main className="pa-route-state" role="status">正在加载页面…</main>;
-  if (auth.authEnabled && auth.authenticated && onLogin) return loading;
+  if (auth.authEnabled && auth.authenticated && onAuthPage) return loading;
+  if (auth.authEnabled && !auth.authenticated && redirectGuest) return loading;
+  if (auth.user?.role === "user" && isAdminPath(path.replace(/\/$/, ""), new URLSearchParams(search))) return (
+    <AppShell activeNav={path.startsWith("/admin") ? "users" : "templates"} navigate={navigate} crumbs={[{ label: "访问受限" }]}>
+      <section className="pa-access-denied">
+        <h1>403 · 无权访问此页面（仅管理员可用）</h1>
+        <button type="button" className="pa-topbar-btn" onClick={() => navigate("/")}>返回首页</button>
+      </section>
+    </AppShell>
+  );
   return <Suspense fallback={loading}>
-    {auth.authEnabled && !auth.authenticated
-      ? <LoginPage nextPath={nextPath} navigate={navigate} />
-      : <AppConfigProvider key={auth.user?.id ?? "offline"}>
+    {auth.authEnabled && onAuthPage
+      ? <LoginPage key={path} path={path} reason={new URLSearchParams(search).get("reason")} nextPath={nextPath} navigate={navigate} />
+      : <AppConfigProvider key={auth.user?.id ?? (auth.authEnabled ? "guest" : "offline")}>
           <RoutePage path={path} search={search} navigate={navigate} />
         </AppConfigProvider>}
   </Suspense>;
@@ -104,6 +120,11 @@ function RoutePage({ path, search, navigate }: {
     const selectedId = new URLSearchParams(search).get("selected")?.trim() || undefined;
     return <ProductLibraryPage initialSelectedId={selectedId} navigate={navigate} />;
   }
+  if (path === "/admin/users") return (
+    <AppShell activeNav="users" crumbs={[{ label: "用户管理" }]} navigate={navigate}>
+      <h1>用户管理</h1>
+    </AppShell>
+  );
   if (path === "/assets") return <ImageAssetsPage navigate={navigate} />;
   if (path === "/templates") return <PromptTemplatesPage navigate={navigate} />;
   if (path === "/style-library") {
