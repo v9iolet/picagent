@@ -29,6 +29,8 @@ export function runWithOwnerUserId<T>(ownerUserId: string, run: () => T): T {
   return runWithRequestActor({ kind: "user", userId: ownerUserId, username: "", role: "user", sessionId: "" }, run);
 }
 
+export function isGuestRequest() { return actors.getStore()?.kind === "guest"; }
+
 export function getCurrentActor(): RequestActor {
   return actors.getStore() ?? guest;
 }
@@ -50,9 +52,18 @@ export function isRegularUser(): boolean {
   return actor.kind === "user" && actor.role === "user";
 }
 
-// Repository calls made directly by offline fixtures have no request context.
+// Only the server entry point enables this. Standalone repository fixtures can run offline.
+let requireWorkspaceContext = false;
+export function enforceWorkspaceContext(enabled = true) { requireWorkspaceContext = enabled; }
+
+export function runAsWorkspaceOwner<T>(job: () => T): T {
+  const owner = workspaceOwnerId();
+  return owner ? runWithOwnerUserId(owner, job) : job();
+}
+
 export function workspaceOwnerId(): string | null {
   const actor = actors.getStore();
+  if (!actor && requireWorkspaceContext) throw new Error("后台任务缺少所属用户");
   if (!actor || actor.kind === "offline_test") return null;
   if (actor.kind === "guest") throw new AuthError("UNAUTHORIZED", 401);
   return actor.userId;

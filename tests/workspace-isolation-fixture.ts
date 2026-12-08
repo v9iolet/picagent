@@ -33,7 +33,7 @@ function data<T>(res: AppResponse, status = 200): T {
   return res.body.data as T;
 }
 
-async function seedVersions(suiteId: string, suites: SuiteRepository, tasks: TaskRepository, editor: ImageEditorRepository, storage: MemoryStorage, templateId: string) {
+export async function seedVersions(suiteId: string, suites: SuiteRepository, tasks: TaskRepository, editor: ImageEditorRepository, storage: MemoryStorage, templateId: string) {
   const now = new Date().toISOString();
   const image = { width: 8, height: 8, mimeType: "image/png" as const, sha256: "a".repeat(64) };
   const inputId = randomUUID();
@@ -76,7 +76,7 @@ async function seedVersions(suiteId: string, suites: SuiteRepository, tasks: Tas
   for (const suffix of ["original", "base/" + baseId + "/final.png", "task", "process", "edit"]) {
     await storage.put({ key: prefix + "/" + suffix, contentType: image.mimeType, bytes: Buffer.from(suiteId) });
   }
-  return { taskId: task.id, objectKey: prefix + "/original", baseId: "base:" + baseId,
+  return { taskId: task.id, inputId, childId, batchId, versionId: version.id, editId: edit.version.id, editAttemptId, objectKey: prefix + "/original", baseId: "base:" + baseId,
     ids: ["base:" + baseId, "task-version:" + version.id, "process:" + version.id + ":0", "edit-version:" + edit.version.id] };
 }
 

@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import { previewStorageObject } from "../http/binary-response.js";
 import { hasValidUuids } from "../http/validators.js";
 import {
@@ -31,6 +32,8 @@ export function registerTaskRoutes(router: Router, {
   const previewTaskVersion = async (taskId: string, versionId: string, delivery = false) => {
     if (!hasValidUuids(taskId, versionId)) return fail("INVALID_TASK_VERSION", 404);
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
+    const task = await deps.taskRepository.getTask(taskId);
+    if (!task || !await deps.repository.getSuite(task.suiteId)) return fail("INVALID_TASK_VERSION", 404);
     const history = await deps.taskRepository.listTaskVersions(taskId);
     const version = history.versions.find((item) => item.id === versionId);
     const objectKey = delivery ? version?.deliveryObjectKey : version?.objectKey;
@@ -84,6 +87,7 @@ export function registerTaskRoutes(router: Router, {
       deps.planRepository?.getLatestSnapshot(suite.id) ?? Promise.resolve(null),
       deps.repository.getInputImages(suite.id),
     ]);
+    if (typeof body.sourceInputImageId === "string" && !inputImages.some(img => img.id === body.sourceInputImageId)) return fail("INVALID_INPUT_IMAGE", 404);
     const sourceInputImageId = body.sourceInputImageId === null ? null : typeof body.sourceInputImageId === "string" && inputImages.some((img) => img.id === body.sourceInputImageId)
       ? body.sourceInputImageId
       : (inputImages[0]?.id ?? null);
@@ -115,7 +119,9 @@ export function registerTaskRoutes(router: Router, {
     if (!patch || !Object.keys(patch).length) return fail("INVALID_EXPORT_OPTIONS", 400);
     const scope = body.imageType === "main" || body.imageType === "detail" ? body.imageType : "all";
     const explicitIds = Array.isArray(body.taskIds) ? new Set(body.taskIds.filter((id): id is string => typeof id === "string")) : null;
-    const tasks = (await deps.taskRepository.listTasks(suite.id)).filter((task) => {
+    const allTasks = await deps.taskRepository.listTasks(suite.id);
+    if (explicitIds && [...explicitIds].some(id => !allTasks.some(task => task.id === id))) return fail("INVALID_SUITE_TASK", 404);
+    const tasks = allTasks.filter((task) => {
       if (task.status === "archived") return false;
       if (explicitIds) return explicitIds.has(task.id);
       return scope === "all" ? true : task.imageType === scope;
@@ -135,7 +141,7 @@ export function registerTaskRoutes(router: Router, {
     const body = asRecord(requestBody, { allowArrays: true });
     const snapshotId = typeof body.planSnapshotId === "string" ? body.planSnapshotId : undefined;
     let snapshot = snapshotId ? await deps.planRepository.getSnapshot(snapshotId) : await deps.planRepository.getLatestSnapshot(suite.id);
-    if (!snapshot || snapshot.suiteId !== suite.id) return fail("INVALID_PLAN_SNAPSHOT", 409);
+    if (!snapshot || snapshot.suiteId !== suite.id) return fail("INVALID_PLAN_SNAPSHOT", snapshotId && workspaceOwnerId() ? 404 : 409);
     if (snapshot.phase === "structure_plan" && snapshot.confirmationStatus === "confirmed") {
       const requests = await listCategoryRequestsForSnapshot(snapshot);
       const items = materializeCategoryPlanItems(snapshot, requests);
@@ -162,7 +168,10 @@ export function registerTaskRoutes(router: Router, {
       const current = await deps.taskRepository.getTask(params.taskId);
       if (!current) return fail("INVALID_SUITE_TASK", 404);
       const images = await deps.repository.getInputImages(current.suiteId);
-      if (!images.some((image) => image.id === body.sourceInputImageId) || current.status === "generating" || current.status === "archived") return fail("TASK_INVALID_SOURCE", 409);
+      if (!images.some((image) => image.id === body.sourceInputImageId)) {
+        return workspaceOwnerId() ? fail("INVALID_INPUT_IMAGE", 404) : fail("TASK_INVALID_SOURCE", 409);
+      }
+      if (current.status === "generating" || current.status === "archived") return fail("TASK_INVALID_SOURCE", 409);
       patch.sourceInputImageId = body.sourceInputImageId;
       if (current.sourceInputImageId !== patch.sourceInputImageId || current.sourceLibraryReferenceId) {
         patch.sourceRevision = (current.sourceRevision ?? 0) + 1;
@@ -231,6 +240,7 @@ export function registerTaskRoutes(router: Router, {
     const allTasks = await deps.taskRepository.listTasks(params.suiteId);
     const body = asRecord(requestBody, { allowArrays: true });
     const requested = Array.isArray(body.taskIds) ? body.taskIds.filter((id): id is string => typeof id === "string") : allTasks.filter((task) => task.status !== "archived").map((task) => task.id);
+    if (requested.some(id => !allTasks.some(task => task.id === id))) return fail("INVALID_SUITE_TASK", 404);
     const tasks = allTasks.filter((task) => requested.includes(task.id) && task.status !== "archived");
     if (!tasks.length) return fail("NO_TASKS_TO_GENERATE", 409);
     try { const result = await createTaskBatch(params.suiteId, tasks, "batch", idempotencyKey); return ok({ batchId: result.batch.id, status: result.batch.status, requestedCount: result.batch.requestedCount }, result.duplicate ? 200 : 202); }
@@ -254,7 +264,7 @@ export function registerTaskRoutes(router: Router, {
       try {
         const { versions } = await deps.taskRepository.listTaskVersions(task.id);
         const version = versions.find((item) => item.id === body.editSourceVersionId);
-        if (!version) return fail("TASK_CURRENT_VERSION_NOT_FOUND", 409);
+        if (!version) return fail("TASK_CURRENT_VERSION_NOT_FOUND", workspaceOwnerId() ? 404 : 409);
         const result = await createTaskBatch(task.suiteId, [task], "single", idempotencyKey, undefined, {}, { version, versions, promptSuffix });
         return ok({ batchId: result.batch.id, status: result.batch.status }, result.duplicate ? 200 : 202);
       } catch (error) { return fail(error instanceof Error ? error.message : "TASK_INVALID_SOURCE", 409); }
@@ -278,18 +288,21 @@ export function registerTaskRoutes(router: Router, {
   router.post("/api/generation-attempts/:attemptId/retry", async ({ params, idempotencyKey }) => {
     if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
+    if (!hasValidUuids(params.attemptId)) return fail("INVALID_TASK_ATTEMPT", 404);
     const failed = await deps.taskRepository.getAttempt(params.attemptId);
-    if (!failed || failed.status !== "failed") return fail("INVALID_TASK_ATTEMPT", 409);
+    if (!failed) return fail("INVALID_TASK_ATTEMPT", 404);
     const slot = await deps.taskRepository.getSlot(failed.slotId); if (!slot) return fail("INVALID_TASK_BATCH", 404);
-    const task = await deps.taskRepository.getTask(slot.taskId); if (!task) return fail("INVALID_SUITE_TASK", 404);
+    const task = await deps.taskRepository.getTask(slot.taskId); if (!task || !await deps.repository.getSuite(task.suiteId)) return fail("INVALID_SUITE_TASK", 404);
+    if (failed.status !== "failed") return fail("INVALID_TASK_ATTEMPT", 409);
     try { const result = await createTaskBatch(task.suiteId, [task], "retry", idempotencyKey, failed); return ok({ batchId: result.batch.id, status: result.batch.status }, result.duplicate ? 200 : 202); }
     catch (error) { return fail(error instanceof Error ? error.message : "TASK_INVALID_SOURCE", 409); }
   });
 
   router.get("/api/generation-batches/:batchId", async ({ params }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
+    if (!hasValidUuids(params.batchId)) return fail("INVALID_TASK_BATCH", 404);
     const batch = await deps.taskRepository.getBatch(params.batchId);
-    if (!batch) return fail("INVALID_TASK_BATCH", 404);
+    if (!batch || !await deps.repository.getSuite(batch.suiteId)) return fail("INVALID_TASK_BATCH", 404);
     const slots = (await deps.taskRepository.listSlots(batch.suiteId)).filter((slot) => slot.batchId === batch.id);
     const attempts = await Promise.all(slots.map(async (slot) => deps.taskRepository!.getAttempt((await deps.taskRepository!.listTaskVersions(slot.taskId)).attempts.find((attempt) => attempt.slotId === slot.id)?.id ?? ""))).then((items) => items.filter(Boolean));
     return ok({ batch, slots, attempts });

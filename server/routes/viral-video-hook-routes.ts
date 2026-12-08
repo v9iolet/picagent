@@ -1,4 +1,4 @@
-import { isRegularUser, requireAdminActor } from "../auth/request-actor.js";
+import { workspaceOwnerId, isRegularUser, requireAdminActor } from "../auth/request-actor.js";
 import { builtinHookCovers } from "../viral-video/hook-seeds.js";
 import { randomUUID } from "node:crypto";
 import { buffer } from "node:stream/consumers";
@@ -45,7 +45,9 @@ function withValidation(handler: (ctx: RouteContext) => Promise<AppResponse>) {
 }
 function localKey(key: unknown, kind: "video" | "cover"): key is string {
   if (typeof key !== "string") return false;
-  const [prefix, id, file, ...rest] = key.split("/");
+  const parts = key.split("/");
+  if (parts.length === 4 && isUuid(parts[1])) parts.splice(1, 1);
+  const [prefix, id, file, ...rest] = parts;
   return (
     prefix === "viral-hooks" &&
     isUuid(id) &&
@@ -195,6 +197,11 @@ export function registerHookRoutes(router: Router, repo: HookRepository, storage
     if (!existing || media.some((key) => key in body)) {
       const sameSource =
         existing && (!body.videoSourceKind || body.videoSourceKind === existing.videoSourceKind);
+      const owner = workspaceOwnerId();
+      for (const field of ["videoObjectKey", "coverObjectKey"] as const) {
+        const key = body[field];
+        if (owner && typeof key === "string" && key !== existing?.[field] && !key.startsWith(`viral-hooks/${owner}/`)) return missing();
+      }
       Object.assign(patch, await mediaFields(storage, { ...(sameSource ? existing : {}), ...body }));
     }
     if (existing) {

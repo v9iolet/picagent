@@ -1,3 +1,5 @@
+import { isUuid } from "./http/validators.js";
+import { workspaceOwnerId, runAsWorkspaceOwner } from "./auth/request-actor.js";
 import type { ModelChannelSnapshot } from "../shared/model-settings.js";
 import type { AplusImageSize, AplusImageVersionMetadata, AplusSizePresetKey } from "../shared/aplus.js";
 import { CHANGE_TEXT_MAX_LENGTH, CHANGE_TEXT_MAX_OPERATIONS, computeOutpaintCanvas, isOutpaintRatio, normalizeChangeTextReplacement, type OutpaintRatio } from "../shared/image-editor.js";
@@ -300,7 +302,7 @@ export class MemoryImageEditorRepository implements ImageEditorRepository {
   async saveOcrSnapshot(sessionId: string, snapshot: OcrSnapshot) { this.ocr.set(`${sessionId}:${snapshot.sourceVersionId}`, structuredClone(snapshot)); }
   async getAttempt(id: string) { const attempt = this.attempts.get(id); return attempt ? structuredClone(attempt) : null; }
   async getSubmission(idempotencyKey: string) {
-    const old = this.idempotency.get(idempotencyKey);
+    const old = this.idempotency.get(JSON.stringify([workspaceOwnerId(), idempotencyKey]));
     if (!old) return null;
     return structuredClone({ snapshot: this.snapshots.get(old.snapshotId)!, childTask: this.tasks.get(old.childTaskId)!, attempt: this.attempts.get(old.attemptId)!, duplicate: true });
   }
@@ -313,7 +315,7 @@ export class MemoryImageEditorRepository implements ImageEditorRepository {
     return this.activeSubmission(sessionId, sourceVersionId, tool);
   }
   async submit({ submittedDraft, ...input }: EditSubmissionInput) {
-    const old = this.idempotency.get(input.idempotencyKey);
+    const old = this.idempotency.get(JSON.stringify([workspaceOwnerId(), input.idempotencyKey]));
     if (old) return { snapshot: this.snapshots.get(old.snapshotId)!, childTask: this.tasks.get(old.childTaskId)!, attempt: this.attempts.get(old.attemptId)!, duplicate: true };
     if (this.activeSubmission(input.attempt.command.sessionId ?? input.childTask.sourceCardId, input.snapshot.sourceVersionId, input.attempt.command.type)) {
       throw new Error("IMAGE_EDIT_IN_PROGRESS");
@@ -326,11 +328,11 @@ export class MemoryImageEditorRepository implements ImageEditorRepository {
     this.snapshots.set(input.snapshot.id, structuredClone(input.snapshot));
     this.tasks.set(input.childTask.id, structuredClone(input.childTask));
     this.attempts.set(input.attempt.id, structuredClone(input.attempt));
-    this.idempotency.set(input.idempotencyKey, { snapshotId: input.snapshot.id, childTaskId: input.childTask.id, attemptId: input.attempt.id });
+    this.idempotency.set(JSON.stringify([workspaceOwnerId(), input.idempotencyKey]), { snapshotId: input.snapshot.id, childTaskId: input.childTask.id, attemptId: input.attempt.id });
     return { ...input, duplicate: false };
   }
   async appendAttempt(input: { idempotencyKey: string; snapshot: EditSnapshot; childTask: ImageEditChildTask; attempt: ImageEditAttempt }) {
-    const old = this.idempotency.get(input.idempotencyKey);
+    const old = this.idempotency.get(JSON.stringify([workspaceOwnerId(), input.idempotencyKey]));
     if (old) return { snapshot: this.snapshots.get(old.snapshotId)!, childTask: this.tasks.get(old.childTaskId)!, attempt: this.attempts.get(old.attemptId)!, duplicate: true };
     if (!this.snapshots.has(input.snapshot.id) || !this.tasks.has(input.childTask.id)) throw new Error("INVALID_IMAGE_EDIT_TASK");
     const previous = [...this.attempts.values()].filter((item) => item.childTaskId === input.childTask.id);
@@ -339,7 +341,7 @@ export class MemoryImageEditorRepository implements ImageEditorRepository {
     const attempt = { ...input.attempt, attemptNo };
     this.attempts.set(attempt.id, structuredClone(attempt));
     this.tasks.set(input.childTask.id, structuredClone(input.childTask));
-    this.idempotency.set(input.idempotencyKey, { snapshotId: input.snapshot.id, childTaskId: input.childTask.id, attemptId: attempt.id });
+    this.idempotency.set(JSON.stringify([workspaceOwnerId(), input.idempotencyKey]), { snapshotId: input.snapshot.id, childTaskId: input.childTask.id, attemptId: attempt.id });
     return { snapshot: input.snapshot, childTask: input.childTask, attempt, duplicate: false };
   }
   async completeAttempt(input: CompleteImageEditAttemptInput) {
@@ -611,6 +613,32 @@ export class ImageEditorService {
     };
   }
 
+  private visibleRoot?: (cardId: string, versionId?: string) => Promise<boolean>;
+
+  setRootAccess(check: (cardId: string, versionId?: string) => Promise<boolean>) {
+    this.visibleRoot = check;
+  }
+
+  async canAccessCard(cardId: string, versionId?: string) {
+    if (!workspaceOwnerId()) return true;
+    if (!this.visibleRoot || !isUuid(cardId) || (versionId !== undefined && !isUuid(versionId))) return false;
+    const seen = new Set<string>();
+    while (!seen.has(cardId)) {
+      seen.add(cardId);
+      const child = await this.repository.getChildTask(cardId);
+      if (!child) return this.visibleRoot(cardId, versionId);
+      if (versionId && !await this.getVersion(cardId, versionId)) return false;
+      cardId = child.sourceCardId;
+      versionId = child.sourceVersionId;
+    }
+    return false;
+  }
+
+  async canAccessAttempt(id: string) {
+    const attempt = isUuid(id) && await this.repository.getAttempt(id);
+    return Boolean(attempt && await this.canAccessCard(attempt.childTaskId));
+  }
+
   async getDraft(sessionId: string) { return this.repository.getDraft(sessionId); }
 
   async getSession(sessionId: string, sourceVersionId: string) {
@@ -761,7 +789,6 @@ export class ImageEditorService {
     }
     if (this.validateSource && !(await this.validateSource(input.sourceCardId, input.sourceVersionId))) throw new Error("EDIT_SOURCE_NOT_FOUND");
     const source = await this.resolveSource(input.sourceVersionId); if (!source) throw new Error("SOURCE_VERSION_NOT_FOUND");
-    const provider = await this.requireProvider();
     const sourcePrompt = source.generationPrompt ?? "";
     const selectedOperations = draftOperations.map((operation, index) => {
       if (!Object.hasOwn(EDIT_PAYLOAD_FIELDS, operation.type) || !operation.payload || typeof operation.payload !== "object" || Array.isArray(operation.payload)) {
@@ -772,6 +799,11 @@ export class ImageEditorService {
         .map((field) => [field, operation.payload[field]]));
       return { ...operation, order: index + 1, sourceCardId: input.sourceCardId, sourceVersionId: input.sourceVersionId, parentVersionId: input.parentVersionId ?? input.sourceVersionId, payload };
     });
+    const operationType = selectedOperations[0].type;
+    const attachedInputs = operationType === "restore_product"
+      ? await this.resolveRestoreInputs(input.sessionId, source, selectedOperations[0])
+      : ["re_edit", "redraw", "outpaint"].includes(operationType) ? source.productInputs ?? [] : [];
+    const provider = await this.requireProvider();
     const caps = await provider.capabilities();
     this.assertCapabilities(selectedOperations, caps);
     for (const operation of selectedOperations) this.validateOperation(operation);
@@ -788,10 +820,6 @@ export class ImageEditorService {
         if (ocr) operation.payload.ocrSnapshot = structuredClone(ocr);
       });
     }
-    const operationType = operations[0].type;
-    const attachedInputs = operationType === "restore_product"
-      ? await this.resolveRestoreInputs(input.sessionId, source, operations[0])
-      : ["re_edit", "redraw", "outpaint"].includes(operationType) ? source.productInputs ?? [] : [];
     const template = await this.resolveEditPrompt(operationType, operations[0].payload.prompt);
     const materialized = await Promise.all(operations.map(async (operation) => {
       const payload = { ...operation.payload };
@@ -847,7 +875,7 @@ export class ImageEditorService {
       idempotencyKey: input.idempotencyKey, snapshot, childTask, attempt,
       submittedDraft: { sessionId: input.sessionId, operations: draftOperations },
     });
-    if (!result.duplicate) void this.execute(result.attempt, provider);
+    if (!result.duplicate) void runAsWorkspaceOwner(() => this.execute(result.attempt, provider));
     return result;
   }
   async retry(attemptId: string, idempotencyKey: string) {
@@ -869,7 +897,7 @@ export class ImageEditorService {
     };
     const childTask = { ...task, status: "generating" as const, errorCode: null, errorMessage: null, updatedAt: attempt.createdAt };
     const result = await this.appendAttempt({ idempotencyKey, snapshot, childTask, attempt });
-    if (!result.duplicate) void this.execute(result.attempt, provider);
+    if (!result.duplicate) void runAsWorkspaceOwner(() => this.execute(result.attempt, provider));
     return result;
   }
 
@@ -904,7 +932,7 @@ export class ImageEditorService {
     };
     const childTask = { ...task, status: "generating" as const, errorCode: null, errorMessage: null, updatedAt: attempt.createdAt };
     const result = await this.appendAttempt({ idempotencyKey: input.idempotencyKey, snapshot, childTask, attempt });
-    if (!result.duplicate) void this.execute(result.attempt, provider);
+    if (!result.duplicate) void runAsWorkspaceOwner(() => this.execute(result.attempt, provider));
     return result;
   }
   private onVersionCompleted?: ImageEditVersionCompletedListener;
@@ -917,7 +945,10 @@ export class ImageEditorService {
     return (await this.repository.listVersions(childTaskId)).find((version) => version.id === versionId) ?? null;
   }
   async listTasksBySourceCard(sourceCardId: string) { const tasks = await this.repository.listChildTasksBySourceCard(sourceCardId); return Promise.all(tasks.map(async (task) => ({ task, snapshot: await this.repository.getSnapshot(task.snapshotId), attempts: await this.repository.listAttempts(task.id), versions: await this.repository.listVersions(task.id) }))); }
-  async listAllTasks() { const tasks = await this.repository.listChildTasks(); return Promise.all(tasks.map(async (task) => ({ task, snapshot: await this.repository.getSnapshot(task.snapshotId), attempts: await this.repository.listAttempts(task.id), versions: await this.repository.listVersions(task.id) }))); }
+  async listAllTasks() { const all = await this.repository.listChildTasks();
+    const visible = await Promise.all(all.map(task => this.canAccessCard(task.sourceCardId, task.sourceVersionId)));
+    const tasks = all.filter((_, index) => visible[index]);
+    return Promise.all(tasks.map(async (task) => ({ task, snapshot: await this.repository.getSnapshot(task.snapshotId), attempts: await this.repository.listAttempts(task.id), versions: await this.repository.listVersions(task.id) }))); }
   private validateOperation(operation: EditOperation) {
     if (!operation.sourceVersionId || !operation.parentVersionId) throw new Error("EDIT_SOURCE_VERSION_REQUIRED");
     const region = operation.payload.region;

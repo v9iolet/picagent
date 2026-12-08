@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "./auth/request-actor.js";
 import { listingFieldEnabled, type ListingContent, type ListingRules } from "../shared/listing-config.js";
 import type { InputImage, LlmModelSnapshot } from "./types.js";
 
@@ -61,34 +62,39 @@ function newestFirst(a: ListingJob, b: ListingJob) {
   return b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id);
 }
 export class MemoryListingRepository implements ListingRepository {
+  private owners = new Map<string, string | null>();
+  private owns(id: string) { return this.owners.get(id) === workspaceOwnerId(); }
   private jobs = new Map<string, ListingJob>();
   async get(id: string) {
+    if (!this.owns(id)) return null;
     return structuredClone(this.jobs.get(id) ?? null);
   }
   async summary(id: string) {
-    const j = this.jobs.get(id);
+    const j = await this.get(id);
     return j ? structuredClone(summary(j)) : null;
   }
   async findLatestBySuiteId(suiteId: string) {
     const [latest] = [...this.jobs.values()]
-      .filter((job) => job.sourceSuiteId === suiteId && job.status !== "draft")
+      .filter((job) => this.owns(job.id) && job.sourceSuiteId === suiteId && job.status !== "draft")
       .sort(newestFirst);
     return latest ? structuredClone(summary(latest)) : null;
   }
   async list(limit: number, offset: number) {
     return [...this.jobs.values()]
-      .filter((j) => j.status !== "draft")
+      .filter((j) => this.owns(j.id) && j.status !== "draft")
       .sort(newestFirst)
       .slice(offset, offset + limit)
       .map((j) => structuredClone(summary(j)));
   }
   async save(job: ListingJob, previous: ListingJob | null) {
+    if (this.jobs.has(job.id) && !this.owns(job.id)) return false;
     if (this.jobs.get(job.id)?.revision !== previous?.revision) return false;
+    this.owners.set(job.id, workspaceOwnerId());
     this.jobs.set(job.id, structuredClone(job));
     return true;
   }
   async remove(id: string, revision: number) {
-    return this.jobs.get(id)?.revision === revision && this.jobs.delete(id);
+    return this.owns(id) && this.jobs.get(id)?.revision === revision && this.jobs.delete(id);
   }
 }
 export class ListingError extends Error {

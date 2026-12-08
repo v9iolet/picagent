@@ -56,7 +56,15 @@ export function hasValidTaskVersionIds(taskId: string, versionId: string): boole
 
 export function createSuiteStudioApp(deps: StudioDependencies): SuiteStudioApp {
   const trustProxy = deps.trustProxy ?? trustProxyFromEnv();
-  const router = createRouter({ decodeParams: false });
+  const router = createRouter({ decodeParams: false, async authorize({ params, pathname }) {
+    if (getCurrentActor().kind !== "user") return null;
+    if (params.suiteId && (!hasValidUuids(params.suiteId) || !await deps.repository.getSuite(params.suiteId))) return fail("INVALID_SUITE_ID", 404);
+    if (pathname.startsWith("/api/suite-tasks/")) {
+      const task = hasValidUuids(params.taskId) && await deps.taskRepository?.getTask(params.taskId);
+      if (!task || !await deps.repository.getSuite(task.suiteId)) return fail("INVALID_SUITE_TASK", 404);
+    }
+    return null;
+  } });
   // Background pipelines call business routes after submission, without a browser session.
   const services = createStudioServices(deps, dispatchBusinessRequest);
   const { upload, preview, previewBaseVersion } = registerSuiteRoutes(router, services);

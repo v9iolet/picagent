@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import type { Pool } from "pg";
 import type { HookCategory, HookFields, HookFilter, HookRecord } from "../../shared/viral-video-hooks.js";
 import { builtinHooks } from "../viral-video/hook-seeds.js";
@@ -17,11 +18,13 @@ export interface HookRepository {
 
 export class MemoryHookRepository implements HookRepository {
   private hooks = new Map(builtinHooks.map((row) => [row.id, structuredClone(row)]));
+  private owners = new Map<string, string | null>();
+  private visible(row: HookRecord) { return row.isBuiltin || this.owners.get(row.id) === workspaceOwnerId(); }
   private deleted = new Set<string>();
   async listHooks(filter: HookFilter, after: HookCursor | null, limit: number) {
     const rows = [...this.hooks.values()].filter(
       (row) =>
-        !this.deleted.has(row.id) &&
+        this.visible(row) && !this.deleted.has(row.id) &&
         (filter === "all" || row.categoryCode === filter) &&
         (!after ||
           row.sortOrder > after.sortOrder ||
@@ -34,27 +37,29 @@ export class MemoryHookRepository implements HookRepository {
   async hookCounts() {
     const counts: Partial<Record<HookCategory, number>> = {};
     for (const row of this.hooks.values())
-      if (!this.deleted.has(row.id)) counts[row.categoryCode] = (counts[row.categoryCode] ?? 0) + 1;
+      if (this.visible(row) && !this.deleted.has(row.id)) counts[row.categoryCode] = (counts[row.categoryCode] ?? 0) + 1;
     return counts;
   }
   async getHook(id: string) {
     id = id.toLowerCase();
-    return structuredClone(this.deleted.has(id) ? null : (this.hooks.get(id) ?? null));
+    const row = this.hooks.get(id);
+    return row && this.visible(row) && !this.deleted.has(id) ? structuredClone(row) : null;
   }
   async createHook(row: HookRecord) {
     const id = row.id.toLowerCase();
+    this.owners.set(id, workspaceOwnerId());
     this.hooks.set(id, structuredClone({ ...row, id }));
   }
   async updateHook(id: string, patch: Partial<HookFields>) {
     id = id.toLowerCase();
     const row = this.hooks.get(id);
-    if (!row || this.deleted.has(id)) return null;
+    if (!row || !this.visible(row) || this.deleted.has(id)) return null;
     Object.assign(row, patch);
     return structuredClone(row);
   }
   async deleteHook(id: string) {
     id = id.toLowerCase();
-    if (!this.hooks.has(id) || this.deleted.has(id)) return false;
+    if (!await this.getHook(id)) return false;
     this.deleted.add(id);
     return true;
   }
@@ -93,30 +98,30 @@ export class PostgresHookRepository implements HookRepository {
   async listHooks(filter: HookFilter, after: HookCursor | null, limit: number) {
     const { rows } = await this.pool.query<DbHook>(
       `SELECT ${projection} FROM ${table} WHERE deleted_at IS NULL
-      AND ($1='all' OR category_code=$1) AND ($2::int IS NULL OR (sort_order,id)>($2,$3::uuid))
+      AND (is_builtin OR owner_user_id IS NOT DISTINCT FROM $5::uuid) AND ($1='all' OR category_code=$1) AND ($2::int IS NULL OR (sort_order,id)>($2,$3::uuid))
       ORDER BY sort_order,id LIMIT $4`,
-      [filter, after?.sortOrder, after?.id, limit],
+      [filter, after?.sortOrder, after?.id, limit, workspaceOwnerId()],
     );
     return rows.map(fromDb);
   }
   async hookCounts() {
     const { rows } = await this.pool.query(
-      `SELECT category_code, count(*)::int AS count FROM ${table} WHERE deleted_at IS NULL GROUP BY category_code`,
+      `SELECT category_code, count(*)::int AS count FROM ${table} WHERE deleted_at IS NULL AND (is_builtin OR owner_user_id IS NOT DISTINCT FROM $1::uuid) GROUP BY category_code`, [workspaceOwnerId()],
     );
     return Object.fromEntries(rows.map((row) => [row.category_code, row.count]));
   }
   async getHook(id: string) {
     const { rows } = await this.pool.query<DbHook>(
-      `SELECT ${projection} FROM ${table} WHERE id=$1 AND deleted_at IS NULL`,
-      [id],
+      `SELECT ${projection} FROM ${table} WHERE id=$1 AND deleted_at IS NULL AND (is_builtin OR owner_user_id IS NOT DISTINCT FROM $2::uuid)`,
+      [id, workspaceOwnerId()],
     );
     return rows[0] ? fromDb(rows[0]) : null;
   }
   async createHook(row: HookRecord) {
     const keys = Object.keys(columns) as Array<keyof HookFields>;
-    const values = [row.id, row.createdAt, ...keys.map((key) => row[key])];
+    const values = [row.id, row.createdAt, workspaceOwnerId(), ...keys.map((key) => row[key])];
     await this.pool.query(
-      `INSERT INTO ${table}(id,created_at,${Object.values(columns)}) VALUES (${values.map((_, i) => "$" + (i + 1))})`,
+      `INSERT INTO ${table}(id,created_at,owner_user_id,${Object.values(columns)}) VALUES (${values.map((_, i) => "$" + (i + 1))})`,
       values,
     );
   }
@@ -125,8 +130,8 @@ export class PostgresHookRepository implements HookRepository {
     if (!keys.length) return this.getHook(id);
     const { rows } = await this.pool.query<DbHook>(
       `UPDATE ${table} SET ${keys.map((key, i) => columns[key] + "=$" + (i + 2))},updated_at=now()
-      WHERE id=$1 AND deleted_at IS NULL RETURNING ${projection}`,
-      [id, ...keys.map((key) => patch[key])],
+      WHERE id=$1 AND deleted_at IS NULL AND (is_builtin OR owner_user_id IS NOT DISTINCT FROM $${keys.length + 2}::uuid) RETURNING ${projection}`,
+      [id, ...keys.map((key) => patch[key]), workspaceOwnerId()],
     );
     return rows[0] ? fromDb(rows[0]) : null;
   }
@@ -134,8 +139,8 @@ export class PostgresHookRepository implements HookRepository {
     return (
       (
         await this.pool.query(
-          `UPDATE ${table} SET deleted_at=now(),updated_at=now() WHERE id=$1 AND deleted_at IS NULL`,
-          [id],
+          `UPDATE ${table} SET deleted_at=now(),updated_at=now() WHERE id=$1 AND deleted_at IS NULL AND (is_builtin OR owner_user_id IS NOT DISTINCT FROM $2::uuid)`,
+          [id, workspaceOwnerId()],
         )
       ).rowCount === 1
     );

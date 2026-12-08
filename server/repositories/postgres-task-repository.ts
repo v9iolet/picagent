@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { AplusModuleCode } from "../../shared/aplus.js";
@@ -62,7 +63,7 @@ export class PostgresTaskRepository implements TaskRepository {
     try {
       await client.query("BEGIN");
       if (input.idempotencyKey) {
-        const existing = await client.query<{ resource_id: string }>("SELECT resource_id FROM suite_workbench.idempotency_keys WHERE scope = $1 AND key = $2", [`suite.${input.suiteId}.custom-task`, input.idempotencyKey]);
+        const existing = await client.query<{ resource_id: string }>("SELECT resource_id FROM suite_workbench.idempotency_keys WHERE scope = $1 AND key = $2 AND owner_user_id IS NOT DISTINCT FROM $3::uuid", [`suite.${input.suiteId}.custom-task`, input.idempotencyKey, workspaceOwnerId()]);
         if (existing.rowCount) {
           const found = await client.query<SuiteTask>(`SELECT ${taskCols} FROM suite_workbench.suite_tasks WHERE id = $1`, [existing.rows[0].resource_id]);
           await client.query("COMMIT");
@@ -80,7 +81,7 @@ export class PostgresTaskRepository implements TaskRepository {
         [input.suiteId, input.planSnapshotId, nextOrd, input.imageType, input.title, input.purpose, input.promptDraft, input.sourceInputImageId, JSON.stringify(params), status, JSON.stringify(input.sourceInputImageId ? [input.sourceInputImageId] : []), sha, now],
       );
       if (input.idempotencyKey) {
-        await client.query("INSERT INTO suite_workbench.idempotency_keys (scope, key, resource_id) VALUES ($1, $2, $3)", [`suite.${input.suiteId}.custom-task`, input.idempotencyKey, inserted.rows[0].id]);
+        await client.query("INSERT INTO suite_workbench.idempotency_keys (scope, key, resource_id, owner_user_id) VALUES ($1,$2,$3,$4)", [`suite.${input.suiteId}.custom-task`, input.idempotencyKey, inserted.rows[0].id, workspaceOwnerId()]);
       }
       await client.query("COMMIT");
       return { task: inserted.rows[0], duplicate: false };

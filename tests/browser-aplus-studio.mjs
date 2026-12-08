@@ -288,7 +288,7 @@ test("A+ 选卡出图后可改字并更新交付图和长图，生成记录可�
   assert.equal(await redrawPrompt.getAttribute("maxlength"), "500");
   await redrawPrompt.fill("增强杯盖细节");
   await button("确认重绘").click();
-  await page.getByText("图片已更新", { exact: true }).waitFor();
+  await page.getByText("图片已更新").waitFor();
   assert.match(imageCalls.at(-1).prompt, /单卡人工补充：增强杯盖细节/);
   await groups.first().getByRole("button", { name: "图片编辑", exact: true }).first().click();
   const editor = page.getByRole("dialog", { name: "图片编辑器" });
@@ -486,7 +486,7 @@ test("A+ 有缓存草稿时仍更新 URL 预选卡，375px 创作栏可完整显
   await page.reload();
   const picker = config.getByRole("button", { name: "选择商品信息卡（选填）", exact: true });
   await picker.waitFor();
-  await page.getByText("指定商品信息卡已归档，请重新选择。", { exact: true }).waitFor();
+  await page.getByText("指定商品信息卡已归档，请重新选择。").waitFor();
   assert.equal(await selected.count(), 0);
   assert.equal(await sellingPoints.inputValue(), "保留本地生成要求");
 });

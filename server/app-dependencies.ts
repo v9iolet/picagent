@@ -50,6 +50,7 @@ export interface StudioDependencies {
   reverseRepository?: ReverseRepository;
   imageEditorApi?: {
     request(method: string, path: string, options?: { headers?: RequestHeaders; body?: unknown }): Promise<ImageEditorApiResponse>;
+    setRootAccess?(check: (cardId: string, versionId?: string) => Promise<boolean>): void;
     clearFinalVersions?(childTaskIds: string[]): Promise<void>;
     setOnVersionCompleted?(listener: ImageEditVersionCompletedListener): void;
     getVersion?(taskId: string, versionId: string): Promise<ImageEditVersion | null>;

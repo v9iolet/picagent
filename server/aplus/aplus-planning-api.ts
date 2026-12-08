@@ -1,3 +1,4 @@
+import { runAsWorkspaceOwner, workspaceOwnerId } from "../auth/request-actor.js";
 import { isUuid } from "../http/validators.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -73,7 +74,8 @@ export function createAplusPlanningApi(deps: AplusPlanningDependencies) {
     return { ok: true as const, value: { platform, targetMarket, language, visualStyle, productInfo: normalizeAplusProductInfo(rawInfo) } };
   }
 
-  async function readInputs(body: Record<string, unknown>, defaultSourceId?: string): Promise<Result<AplusRunConfig>> {
+  async function readInputs(body: Record<string, unknown>, card: Awaited<ReturnType<typeof resolvePublishedProductCardSnapshot>>, defaultSourceId?: string): Promise<Result<AplusRunConfig>> {
+    if (!card.ok) return card;
     const sourceId = body.suiteId ?? defaultSourceId;
     const { sizePresets, resolution, modules } = body;
     if (!validateAplusModuleCodes(modules)) return rejected("APLUS_INVALID_MODULES");
@@ -83,14 +85,12 @@ export function createAplusPlanningApi(deps: AplusPlanningDependencies) {
     const { platform, targetMarket, language, visualStyle, productInfo } = fields.value;
     if (!isUuid(sourceId)) return rejected("APLUS_INVALID_INPUT_IMAGES");
 
-    const [profile, card, source] = await Promise.all([
+    const [profile, source] = await Promise.all([
       platform ? deps.platforms?.find(platform) : null,
-      resolvePublishedProductCardSnapshot(body.productCardId, deps.productCards),
       deps.repository.getSuite(sourceId),
     ]);
     if (!profile) return rejected("PLATFORM_NOT_FOUND");
     if (!validateAplusSizePresets(sizePresets, profile.detailSizePresets)) return rejected("APLUS_INVALID_SIZE_PRESETS");
-    if (!card.ok) return card;
     if (!card.snapshot && !productInfo) return rejected("APLUS_PRODUCT_INFO_REQUIRED");
     if (!source) return rejected("INVALID_SUITE_ID", 404);
 
@@ -135,7 +135,7 @@ export function createAplusPlanningApi(deps: AplusPlanningDependencies) {
     const selected: InputImage[] = [];
     for (const id of imageIds) {
       const image = typeof id === "string" && imagesById.get(id);
-      if (!image) return rejected("APLUS_INVALID_INPUT_IMAGES");
+      if (!image) return rejected("APLUS_INVALID_INPUT_IMAGES", workspaceOwnerId() ? 404 : 400);
       selected.push(image);
     }
     return { ok: true, value: selected };
@@ -262,6 +262,7 @@ export function createAplusPlanningApi(deps: AplusPlanningDependencies) {
   async function aiWrite(payload: unknown): Promise<AppResponse> {
     const body = asRecord(payload);
     const { suiteId, inputImageIds, productCardId } = body;
+    if (isUuid(suiteId) && !await deps.repository.getSuite(suiteId)) return fail("INVALID_SUITE_ID", 404);
     const card = await resolvePublishedProductCardSnapshot(productCardId, deps.productCards);
     if (!card.ok) return card.response;
     if (!card.snapshot) return fail("APLUS_PRODUCT_CARD_REQUIRED");
@@ -332,7 +333,7 @@ export function createAplusPlanningApi(deps: AplusPlanningDependencies) {
     } catch (error) {
       return await markFailed(run, error) ?? run;
     }
-    void plan(run, config, images).catch((error) => markFailed(run, error))
+    void runAsWorkspaceOwner(() => plan(run, config, images).catch((error) => markFailed(run, error)))
       .catch((error) => console.error("A+ 规划状态保存失败", run.id, error));
     return run;
   }
@@ -343,6 +344,16 @@ export function createAplusPlanningApi(deps: AplusPlanningDependencies) {
 
   async function start(key: string | undefined, payload: unknown, previousSuiteId?: string): Promise<AppResponse> {
     if (!key?.trim()) return fail("MISSING_IDEMPOTENCY_KEY");
+    const body = asRecord(payload);
+    const card = await resolvePublishedProductCardSnapshot(body.productCardId, deps.productCards);
+    if (!card.ok) return card.response;
+    const sourceId = body.suiteId ?? previousSuiteId;
+    if (sourceId !== undefined && (!isUuid(sourceId) || !await deps.repository.getSuite(sourceId))) return fail("INVALID_SUITE_ID", 404);
+    if (Array.isArray(body.inputImageIds) && body.inputImageIds.length && workspaceOwnerId()) {
+      if (!sourceId) return fail("APLUS_INVALID_INPUT_IMAGES", 404);
+      const ownedIds = new Set((await deps.repository.getInputImages(sourceId)).map(image => image.id));
+      if (body.inputImageIds.some(id => !ownedIds.has(id))) return fail("APLUS_INVALID_INPUT_IMAGES", 404);
+    }
     const suiteKey = JSON.stringify([previousSuiteId ?? null, key]);
     const existingSuite = await deps.repository.findAplusSuiteByIdempotencyKey(suiteKey);
     const existingRun = existingSuite && await deps.pipelines.getLatestRun(existingSuite.id);
@@ -358,7 +369,7 @@ export function createAplusPlanningApi(deps: AplusPlanningDependencies) {
     }
     const missing = await deps.missingCreationModel?.();
     if (missing) return missing;
-    const parsed = await readInputs(asRecord(payload), previousSuiteId);
+    const parsed = await readInputs(body, card, previousSuiteId);
     if (!parsed.ok) return parsed.response;
     const config = parsed.value;
     const createdAt = now();
@@ -458,7 +469,9 @@ export function createAplusPlanningApi(deps: AplusPlanningDependencies) {
       !body.inputImageIds.every(isUuid) ||
       new Set(body.inputImageIds).size !== body.inputImageIds.length
     ) return rejected("APLUS_INVALID_INPUT_IMAGES");
-    const parsed = await readInputs(body, suiteId);
+    const card = await resolvePublishedProductCardSnapshot(body.productCardId, deps.productCards);
+    const parsed = await readInputs(body, card, suiteId);
+    if (!parsed.ok && parsed.response.status === 404) return parsed;
     if (
       !parsed.ok || isAplusPlanStale(config.inputSnapshot, parsed.value.inputSnapshot) ||
       (body.productCardRevision !== undefined && body.productCardRevision !== config.inputSnapshot.productCardRevision)

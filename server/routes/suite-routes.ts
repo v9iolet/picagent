@@ -1,3 +1,4 @@
+import { runAsWorkspaceOwner } from "../auth/request-actor.js";
 import { canvasExcludedBatch } from "../../shared/canvas-origin.js";
 import { previewStorageObject } from "../http/binary-response.js";
 import { taskVersionView } from "../suite-views.js";
@@ -88,12 +89,14 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
   };
 
   const preview = async (suiteId: string, imageId: string, kind: "original" | "thumbnail") => {
+    if (!await deps.repository.getSuite(suiteId)) return fail("INVALID_SUITE_ID", 404);
     const image = await deps.repository.getInputImage(suiteId, imageId);
     if (!image) return fail("INVALID_INPUT_IMAGE", 404);
     return previewStorageObject(deps.storage, kind === "original" ? image.originalObjectKey : image.thumbnailObjectKey);
   };
 
   const previewBaseVersion = async (suiteId: string, imageId: string, versionId: string) => {
+    if (!await deps.repository.getSuite(suiteId)) return fail("INVALID_SUITE_ID", 404);
     const version = await deps.repository.getBaseImageVersion(suiteId, imageId, versionId);
     if (!version) return fail("INVALID_BASE_VERSION", 404);
     return previewStorageObject(deps.storage, version.objectKey);
@@ -320,9 +323,9 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
         await deps.repository.failBaseGeneration(reservation.attempt.id, "GENERATION_PERSIST_FAILED", errorMessages.GENERATION_PERSIST_FAILED, new Date().toISOString()).catch(() => undefined);
       }
     };
-    void executeGeneration().catch(async () => {
+    void runAsWorkspaceOwner(() => executeGeneration().catch(async () => {
       await deps.repository.failBaseGeneration(reservation.attempt.id, "GENERATION_PERSIST_FAILED", errorMessages.GENERATION_PERSIST_FAILED, new Date().toISOString()).catch(() => undefined);
-    });
+    }));
     return ok({ attempt: attemptView(reservation.attempt), version: null }, 202);
   });
 

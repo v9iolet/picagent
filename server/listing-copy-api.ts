@@ -1,3 +1,4 @@
+import { runAsWorkspaceOwner } from "./auth/request-actor.js";
 import { isUuid } from "./http/validators.js";
 import { LISTING_CONFIG_FIELDS, type ListingConfigInput } from "../shared/listing-config.js";
 import {
@@ -174,7 +175,7 @@ export function createListingCopyApi(deps: {
   async function startListingGeneration(job: ListingJob, old: ListingJob | null) {
     if (!job.inputImages.length) throw new ListingError("INPUT_IMAGES_REQUIRED");
     const running = await saveListingJob({ ...job, status: "running", errorCode: null }, old);
-    void generateListingVersion(running).catch(() => console.error("Could not persist listing copy result", running.id));
+    void runAsWorkspaceOwner(() => generateListingVersion(running)).catch(() => console.error("Could not persist listing copy result", running.id));
     return ok(running, 202);
   }
   // Claim the run ID before interpreting inherited data. A bad historical field must

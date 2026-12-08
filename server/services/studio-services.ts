@@ -55,6 +55,13 @@ export function createStudioServices(deps: StudioDependencies, request: (
     });
   }
 
+  deps.imageEditorApi?.setRootAccess?.(async (cardId, versionId) => {
+    const tasks = deps.taskRepository;
+    const task = await tasks?.getTask(cardId);
+    if (!tasks || !task || !await deps.repository.getSuite(task.suiteId)) return false;
+    return !versionId || (await tasks.listTaskVersions(cardId)).versions.some(version => version.id === versionId);
+  });
+
   const planning = createPlanServices(deps, categoryPromptRepository);
   const { loadSuiteImageEditChildren, clearReplicaCardFinalLocks } = createTaskLineage(deps);
   const createTaskBatch = createTaskGeneration(deps, {

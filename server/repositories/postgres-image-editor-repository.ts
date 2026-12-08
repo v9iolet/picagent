@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import { UUID_RE } from "../http/validators.js";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
@@ -59,7 +60,11 @@ export class PostgresImageEditorRepository implements ImageEditorRepository {
               t.size_preset AS "aplusPreset", t.generation_params_json->>'size' AS resolution
        FROM source
        LEFT JOIN (SELECT * FROM task_lineage ORDER BY depth DESC LIMIT 1) root ON true
-       LEFT JOIN suite_workbench.suite_tasks t ON t.id = root.task_id AND t.origin_kind = 'aplus'`, [versionId, UUID_RE.source],
+       LEFT JOIN suite_workbench.suite_tasks t ON t.id = root.task_id AND t.origin_kind = 'aplus'
+       WHERE $3::uuid IS NULL OR EXISTS (
+         SELECT 1 FROM suite_workbench.suite_tasks card JOIN suite_workbench.suites suite ON suite.id=card.suite_id
+         WHERE card.id=root.task_id AND suite.owner_user_id=$3 AND suite.deleted_at IS NULL
+       )`, [versionId, UUID_RE.source, workspaceOwnerId()],
     );
     if (!result.rows.length) return null;
     const { inputImages, aplusPreset, resolution, ...source } = result.rows[0];
@@ -117,7 +122,20 @@ export class PostgresImageEditorRepository implements ImageEditorRepository {
   }
   async getSnapshot(id: string) { const r = await this.pool.query<EditSnapshot>(`SELECT ${snapshotRow} FROM suite_workbench.image_edit_snapshots WHERE id=$1`, [id]); return r.rows[0] ?? null; }
   async getChildTask(id: string) { const r = await this.pool.query<ImageEditChildTask>(`SELECT ${taskRow} FROM suite_workbench.image_edit_child_tasks WHERE id=$1`, [id]); return r.rows[0] ?? null; }
-  async listChildTasks() { const r = await this.pool.query<ImageEditChildTask>(`SELECT ${taskRow} FROM suite_workbench.image_edit_child_tasks ORDER BY created_at`); return r.rows; }
+  async listChildTasks() {
+    const owner = workspaceOwnerId();
+    const table = "suite_workbench.image_edit_child_tasks";
+    const query = owner ? `WITH RECURSIVE visible_cards(id) AS (
+      SELECT task.id FROM suite_workbench.suite_tasks task
+      JOIN suite_workbench.suites suite ON suite.id = task.suite_id
+      WHERE suite.owner_user_id = $1 AND suite.deleted_at IS NULL
+      UNION
+      SELECT child.id FROM ${table} child
+      JOIN visible_cards parent ON child.source_card_id = parent.id::text
+    ) SELECT ${taskRow} FROM ${table} WHERE id IN (SELECT id FROM visible_cards) ORDER BY created_at`
+      : `SELECT ${taskRow} FROM ${table} ORDER BY created_at`;
+    return (await this.pool.query<ImageEditChildTask>(query, owner ? [owner] : [])).rows;
+  }
   async listChildTasksBySourceCard(sourceCardId: string) { const r = await this.pool.query<ImageEditChildTask>(`SELECT ${taskRow} FROM suite_workbench.image_edit_child_tasks WHERE source_card_id=$1 ORDER BY created_at`, [sourceCardId]); return r.rows; }
   async getOcrSnapshot(sessionId: string, sourceVersionId: string) { const r = await this.pool.query(`SELECT source_version_id AS "sourceVersionId", status, blocks_json AS blocks, error, provider_json AS provider FROM suite_workbench.image_edit_ocr_snapshots WHERE session_id=$1 AND source_version_id=$2`, [sessionId, sourceVersionId]); return r.rows[0] ? { ...r.rows[0], blocks: r.rows[0].blocks ?? [] } : null; }
   async saveOcrSnapshot(sessionId: string, snapshot: import("../image-editor.js").OcrSnapshot) { await this.pool.query(`INSERT INTO suite_workbench.image_edit_ocr_snapshots(session_id,source_version_id,status,blocks_json,error,provider_json,updated_at) VALUES($1,$2,$3,$4,$5,$6,now()) ON CONFLICT(session_id,source_version_id) DO UPDATE SET status=EXCLUDED.status,blocks_json=EXCLUDED.blocks_json,error=EXCLUDED.error,provider_json=EXCLUDED.provider_json,updated_at=now()`, [sessionId, snapshot.sourceVersionId, snapshot.status, JSON.stringify(snapshot.blocks), snapshot.error ?? null, snapshot.provider ? JSON.stringify(snapshot.provider) : null]); }
@@ -127,7 +145,7 @@ export class PostgresImageEditorRepository implements ImageEditorRepository {
   }
   private async readSubmission(db: Pool | PoolClient, idempotencyKey: string) {
     const { rows: [ids] } = await db.query(`SELECT snapshot_id,child_task_id,attempt_id
-      FROM suite_workbench.image_edit_idempotency WHERE idempotency_key=$1`, [idempotencyKey]);
+      FROM suite_workbench.image_edit_idempotency WHERE idempotency_key=$1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid`, [idempotencyKey, workspaceOwnerId()]);
     if (!ids) return null;
     const { rows: [snapshot] } = await db.query<EditSnapshot>(`SELECT ${snapshotRow} FROM suite_workbench.image_edit_snapshots WHERE id=$1`, [ids.snapshot_id]);
     const { rows: [childTask] } = await db.query<ImageEditChildTask>(`SELECT ${taskRow} FROM suite_workbench.image_edit_child_tasks WHERE id=$1`, [ids.child_task_id]);
@@ -146,7 +164,7 @@ export class PostgresImageEditorRepository implements ImageEditorRepository {
     const { idempotencyKey, snapshot, childTask, attempt } = input;
     try {
       await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [idempotencyKey]);
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [JSON.stringify([workspaceOwnerId(), idempotencyKey])]);
       const existing = await this.readSubmission(client, idempotencyKey);
       if (existing) {
         await client.query("COMMIT");
@@ -186,8 +204,8 @@ export class PostgresImageEditorRepository implements ImageEditorRepository {
           JSON.stringify(attempt.provider), attempt.status, attempt.errorCode, attempt.errorMessage, attempt.createdAt, attempt.completedAt],
       );
       await client.query(
-        `INSERT INTO suite_workbench.image_edit_idempotency(idempotency_key,snapshot_id,child_task_id,attempt_id) VALUES($1,$2,$3,$4)`,
-        [idempotencyKey, snapshot.id, childTask.id, attempt.id],
+        `INSERT INTO suite_workbench.image_edit_idempotency(idempotency_key,snapshot_id,child_task_id,attempt_id,owner_user_id) VALUES($1,$2,$3,$4,$5)`,
+        [idempotencyKey, snapshot.id, childTask.id, attempt.id, workspaceOwnerId()],
       );
       await client.query("COMMIT");
       return { ...input, duplicate: false };
@@ -202,7 +220,7 @@ export class PostgresImageEditorRepository implements ImageEditorRepository {
     const c = await this.pool.connect();
     try {
       await c.query("BEGIN");
-      await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [input.idempotencyKey]);
+      await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [JSON.stringify([workspaceOwnerId(), input.idempotencyKey])]);
       const duplicate = await this.readSubmission(c, input.idempotencyKey);
       if (duplicate) {
         await c.query("COMMIT");
@@ -216,7 +234,7 @@ export class PostgresImageEditorRepository implements ImageEditorRepository {
       const attemptNo = Number(next.rows[0].n);
       const savedAttempt = await c.query<ImageEditAttempt>(`INSERT INTO suite_workbench.image_edit_attempts(id,child_task_id,snapshot_id,attempt_no,command_json,provider_json,status,error_code,error_message,created_at,completed_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING ${attemptRow}`, [input.attempt.id,input.attempt.childTaskId,input.attempt.snapshotId,attemptNo,JSON.stringify(input.attempt.command),JSON.stringify(input.attempt.provider),input.attempt.status,input.attempt.errorCode,input.attempt.errorMessage,input.attempt.createdAt,input.attempt.completedAt]);
       const savedTask = await c.query<ImageEditChildTask>(`UPDATE suite_workbench.image_edit_child_tasks SET status=$2,error_code=$3,error_message=$4,updated_at=$5 WHERE id=$1 RETURNING ${taskRow}`, [input.childTask.id,input.childTask.status,input.childTask.errorCode,input.childTask.errorMessage,input.childTask.updatedAt]);
-      await c.query(`INSERT INTO suite_workbench.image_edit_idempotency(idempotency_key,snapshot_id,child_task_id,attempt_id) VALUES($1,$2,$3,$4)`, [input.idempotencyKey,input.snapshot.id,input.childTask.id,input.attempt.id]);
+      await c.query(`INSERT INTO suite_workbench.image_edit_idempotency(idempotency_key,snapshot_id,child_task_id,attempt_id,owner_user_id) VALUES($1,$2,$3,$4,$5)`, [input.idempotencyKey,input.snapshot.id,input.childTask.id,input.attempt.id,workspaceOwnerId()]);
       await c.query("COMMIT");
       return { snapshot: input.snapshot, childTask: savedTask.rows[0], attempt: savedAttempt.rows[0], duplicate: false };
     } catch (error) {

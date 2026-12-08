@@ -44,19 +44,19 @@ export class MemorySuiteRepository implements SuiteRepository {
     return id ? this.getSuite(id) : null;
   }
   async renameSuite(suiteId: string, name: string, expectedName?: string) {
-    const suite = this.suites.get(suiteId);
+    const suite = await this.getSuite(suiteId);
     if (!suite || (expectedName !== undefined && suite.name !== expectedName)) return null;
     const updated: Suite = { ...suite, name: name.trim(), updatedAt: new Date().toISOString() };
     this.suites.set(suiteId, updated);
     return updated;
   }
   async deleteSuite(suiteId: string) {
-    if (!this.suites.has(suiteId)) return null;
+    if (!await this.getSuite(suiteId)) return null;
     this.suites.delete(suiteId);
     return { id: suiteId };
   }
   async updateSuiteStyleOverride(suiteId: string, styleOverride: string | null) {
-    const suite = this.suites.get(suiteId);
+    const suite = await this.getSuite(suiteId);
     if (!suite) return null;
     const now = new Date().toISOString();
     const cleaned = styleOverride?.trim() ? styleOverride.trim() : null;
@@ -68,6 +68,7 @@ export class MemorySuiteRepository implements SuiteRepository {
   async getInputImage(suiteId: string, inputImageId: string) { const image = this.images.get(inputImageId); return image?.suiteId === suiteId ? image : null; }
   async hasInputImageHash(suiteId: string, sha256: string) { return [...this.images.values()].some((image) => image.suiteId === suiteId && image.sha256 === sha256); }
   async createInputImage(input: Omit<InputImage, "originalPreviewUrl" | "thumbnailPreviewUrl">, idempotencyKey?: string) {
+    if (idempotencyKey) idempotencyKey = JSON.stringify([workspaceOwnerId(), input.suiteId, idempotencyKey]);
     if (idempotencyKey && this.imageIdempotency.has(idempotencyKey)) return this.imageIdempotency.get(idempotencyKey)!;
     if ([...this.images.values()].some((image) => image.suiteId === input.suiteId && image.ordinal === input.ordinal)) throw new Error("DUPLICATE_ORDINAL");
     if ([...this.images.values()].some((image) => image.suiteId === input.suiteId && image.sha256 === input.sha256)) throw new Error("DUPLICATE_IMAGE");
