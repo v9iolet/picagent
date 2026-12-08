@@ -5,17 +5,15 @@ import http from "node:http";
 import { resolve } from "node:path";
 import { Pool } from "pg";
 import { VibeApiVideoProvider } from "./providers/vibeapi-video-provider.js";
-import { createSuiteStudioApp, type AppResponse } from "./app.js";
+import { createSuiteStudioApp } from "./app.js";
 import { AuthService } from "./auth/auth-service.js";
 import { PostgresAuthRepository } from "./repositories/postgres-auth-repository.js";
-import { isAuthPathname, publicAuthRoute } from "./routes/auth-routes.js";
+import { isAuthPathname } from "./routes/auth-routes.js";
 import { isApiPathname } from "./http/router.js";
 import { loadServerConfig } from "./config.js";
 import { runMigrations } from "./migrations.js";
-import { dispatchInputImageUpload } from "./multipart.js";
 import { readBoundedRequestBody } from "./request-body-limit.js";
 import { createStaticAssetHandler } from "./http/static-assets.js";
-import { dispatchJsonRequest } from "./http/json-request.js";
 import { GptImageProvider } from "./providers/gpt-image-provider.js";
 import { ModelSettings, PostgresModelSettingsRepository } from "./model-settings.js";
 import { defaultImageOptions } from "../shared/model-settings.js";
@@ -134,23 +132,20 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
   const headers = req.headers as Record<string, string>;
   const apiRequest = isApiPathname(requestUrl.pathname);
   if (isAuthPathname(requestUrl.pathname)) res.setHeader("cache-control", "no-store");
-  if (apiRequest && !publicAuthRoute(method, requestUrl.pathname)) {
-    const denied = await app.authorize(headers);
-    if (denied) {
+  if (apiRequest) {
+    const result = await app.requestHttp(method, requestUrl, headers, () => readBoundedRequestBody(req, res, requestUrl.pathname), {
+      remoteAddress: req.socket.remoteAddress,
+      encrypted: Boolean((req.socket as { encrypted?: boolean }).encrypted),
+    });
+    if (result) {
       req.resume();
-      await writeResponse(res, denied);
-      return;
+      await writeResponse(res, result);
     }
+    return;
   }
   const body = await readBoundedRequestBody(req, res, requestUrl.pathname);
   if (body === null) return;
-  let response: AppResponse;
-  const upload = req.method === "POST" ? await dispatchInputImageUpload(app, requestUrl.pathname, body, headers) : null;
-  if (method === "POST" && requestUrl.pathname === "/api/viral-video/hooks/upload") {
-    response = await app.request(method, requestUrl.pathname, { headers, body });
-  } else if (upload) {
-    response = upload;
-  } else if (method === "GET" && !apiRequest) {
+  if (method === "GET") {
     const asset = await serveStatic(req.url ?? "/");
     if (asset) {
       res.statusCode = 200;
@@ -159,14 +154,8 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       res.end(asset.bytes);
       return;
     }
-    response = { status: 404, body: { error: { code: "NOT_FOUND", message: "请求不存在" }, requestId: "" } };
-  } else {
-    response = await dispatchJsonRequest(app.request, method, requestUrl, headers, body, {
-      remoteAddress: req.socket.remoteAddress,
-      encrypted: Boolean((req.socket as { encrypted?: boolean }).encrypted),
-    });
   }
-  await writeResponse(res, response);
+  await writeResponse(res, { status: 404, body: { error: { code: "NOT_FOUND", message: "请求不存在" }, requestId: "" } });
 }
 
 const server = http.createServer((req, res) => {

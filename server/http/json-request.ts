@@ -6,7 +6,7 @@ export async function dispatchJsonRequest(
   request: SuiteStudioApp["request"],
   method: string,
   url: URL,
-  headers: Record<string, string>,
+  headers: Record<string, string | undefined>,
   bytes: Buffer,
   meta?: ConnectionMeta,
 ): Promise<AppResponse> {

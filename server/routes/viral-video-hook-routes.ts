@@ -1,3 +1,4 @@
+import { isRegularUser, requireAdminActor } from "../auth/request-actor.js";
 import { builtinHookCovers } from "../viral-video/hook-seeds.js";
 import { randomUUID } from "node:crypto";
 import { buffer } from "node:stream/consumers";
@@ -166,8 +167,9 @@ export function registerHookRoutes(router: Router, repo: HookRepository, storage
     }),
   );
   async function save({ body, params }: RouteContext) {
-    if (!isPlainObject(body)) invalid("钩子字段无效");
     const existing = params.hookId && isUuid(params.hookId) ? await repo.getHook(params.hookId) : null;
+    if (existing?.isBuiltin) requireAdminActor();
+    if (!isPlainObject(body)) invalid("钩子字段无效");
     if (params.hookId && !existing) return missing();
     const patch: Partial<HookFields> = {};
     if (!existing || "name" in body) patch.name = textField(body.name, 40, "名称");
@@ -210,7 +212,9 @@ export function registerHookRoutes(router: Router, repo: HookRepository, storage
   }
   router.post(path, withValidation(save));
   router.patch(path + "/:hookId", withValidation(save));
-  router.delete(path + "/:hookId", async ({ params }) =>
-    isUuid(params.hookId) && (await repo.deleteHook(params.hookId)) ? ok({ id: params.hookId }) : missing(),
-  );
+  router.delete(path + "/:hookId", async ({ params }) => {
+    if (!isUuid(params.hookId)) return missing();
+    if (isRegularUser() && (await repo.getHook(params.hookId))?.isBuiltin) requireAdminActor();
+    return await repo.deleteHook(params.hookId) ? ok({ id: params.hookId }) : missing();
+  });
 }

@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 import { defaultVideoOptions } from "../../shared/model-settings.js";
 import { parseViralPlatformRatio, validateViralVideoForm, type ViralVideoForm } from "../../shared/viral-video.js";
@@ -10,12 +9,7 @@ import { VIRAL_ORIGINAL_MAX_BYTES } from "../request-body-limit.js";
 import type { ViralBatch, ViralProductImage } from "../repositories/viral-video-repository.js";
 import type { StudioServices } from "../services/studio-services.js";
 import type { StorageAdapter } from "../types.js";
-import { creatorSeeds } from "./creator-seeds.js";
-import { hasAnimationChunk } from "./creator-images.js";
-
-const builtinCreatorPortraitUrls = new Set(creatorSeeds
-  .map(creator => creator.externalImageUrl)
-  .filter((url): url is string => url !== null && /^\/viral-video\/creators\/portrait-[1-9]\d*\.webp$/.test(url)));
+import { hasAnimationChunk, readBuiltinPortrait } from "./creator-images.js";
 
 export class BatchError extends Error {
   constructor(readonly code: string, message: string, readonly status = 400) { super(message); }
@@ -113,14 +107,8 @@ export async function prepareBatch(s: StudioServices, payload: unknown, keys: st
       objectKey, thumbnailObjectKey, width: img.width, height: img.height, sha256: createHash("sha256").update(img.original).digest("hex") });
   }
   if (creator && !creator.objectKey) {
-    if (!creator.externalImageUrl || !builtinCreatorPortraitUrls.has(creator.externalImageUrl)) {
-      throw new BatchError("INVALID_CREATOR_IMAGE", "系统达人图片不可用");
-    }
-    const path = creator.externalImageUrl;
-    const bytes = await readFile("dist" + path).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-      return readFile("public" + path);
-    });
+    const bytes = await readBuiltinPortrait(creator.externalImageUrl);
+    if (!bytes) throw new BatchError("INVALID_CREATOR_IMAGE", "系统达人图片不可用");
     const key = `viral-videos/${suiteId}/creator.webp`;
     await put(key, bytes, "image/webp");
     await put(key + ".thumb.webp", await sharp(bytes).resize(240,240,{fit:"inside"}).webp().toBuffer(), "image/webp");

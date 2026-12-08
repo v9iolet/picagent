@@ -7,7 +7,8 @@ import type { Router } from "../http/router.js";
 import { isUuid } from "../http/validators.js";
 import { VIRAL_ORIGINAL_MAX_BYTES } from "../request-body-limit.js";
 import type { StudioServices } from "../services/studio-services.js";
-import { creatorView, savePortrait } from "../viral-video/creator-images.js";
+import { isRegularUser, requireAdminActor, requireAuthenticatedActor } from "../auth/request-actor.js";
+import { creatorView, readBuiltinPortrait, savePortrait } from "../viral-video/creator-images.js";
 import { renderViralPrompt } from "../viral-video/scripting.js";
 
 const base = "/api/viral-video/creators";
@@ -98,9 +99,15 @@ export function registerCreatorRoutes(router: Router, services: StudioServices) 
     return ok({ items, nextCursor: last && rows.length > limit ? (scope === "mine" ? last.createdAt + "~" : "") + last.id : null });
   });
   router.get(base + "/:creatorId/:kind", async ({ params }) => {
-    if (!isUuid(params.creatorId) || !["image", "thumbnail"].includes(params.kind)) return missing();
-    const record = await repo.getCreator(params.creatorId.toLowerCase());
-    const key = params.kind === "thumbnail" ? record?.thumbnailObjectKey : record?.objectKey;
+    if (!["image", "thumbnail"].includes(params.kind)) return missing();
+    const record = isUuid(params.creatorId) ? await repo.getCreator(params.creatorId.toLowerCase()) : null;
+    if (record?.sourceKind !== "system_preset") requireAuthenticatedActor();
+    if (!record) return missing();
+    if (record.sourceKind === "system_preset" && record.externalImageUrl) {
+      const bytes = await readBuiltinPortrait(record.externalImageUrl);
+      return bytes ? { ...ok(null), raw: bytes, headers: { "content-type": "image/webp", "cache-control": "private, no-store" } } : missing();
+    }
+    const key = params.kind === "thumbnail" ? record.thumbnailObjectKey : record.objectKey;
     if (!key?.startsWith("viral-creators/") || key.split("/").some(segment => segment === ".." || segment === ".")) return missing();
     const object = await services.deps.storage.get(key);
     return object ? { ...ok(null), raw: object.bytes, headers: { "content-type": object.contentType, "cache-control": "private, no-store" } } : missing();
@@ -127,6 +134,10 @@ export function registerCreatorRoutes(router: Router, services: StudioServices) 
     const form = parseForm(asRecord(body));
     return form ? generate(services, form) : invalid();
   });
-  router.delete(base + "/:creatorId", async ({ params }) =>
-    isUuid(params.creatorId) && await repo.deleteCreator(params.creatorId.toLowerCase()) ? ok({ deleted: true }) : missing());
+  router.delete(base + "/:creatorId", async ({ params }) => {
+    if (!isUuid(params.creatorId)) return missing();
+    const id = params.creatorId.toLowerCase();
+    if (isRegularUser() && (await repo.getCreator(id))?.sourceKind === "system_preset") requireAdminActor();
+    return await repo.deleteCreator(id) ? ok({ deleted: true }) : missing();
+  });
 }
