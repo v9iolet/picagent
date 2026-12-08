@@ -1,4 +1,4 @@
-import { modelChannelNetwork } from "./model-channel-network.js";
+import { modelChannelNetwork, PrivateModelUrlError } from "./model-channel-network.js";
 import type { Dispatcher } from "undici";
 import type { VideoDownloadRequest, VideoDownloadResult } from "../types.js";
 import { createPublicUrlDispatcher } from "./public-url-network.js";
@@ -48,11 +48,11 @@ export async function downloadProviderVideo(request: VideoDownloadRequest, conte
     if (url.origin === content.origin && url.pathname === content.pathname) {
       headers.set("authorization", `Bearer ${request.channel.apiKey}`);
     }
-    const requestInit = { headers, signal, ...(dispatcher && { dispatcher }) };
+    const requestInit = { headers, signal, redirect: "manual" as const, ...(dispatcher && { dispatcher }) };
     const response = await (isContent(url)
       ? modelChannelNetwork.fetch(url, requestInit, fetcher)
-      : fetcher(url, { ...requestInit, dispatcher: dispatcher ?? publicDispatcher, redirect: "manual" } as RequestInit)).catch((error: unknown) => {
-      if (error instanceof Error && error.cause instanceof Error && error.cause.message === "INVALID_PROVIDER_RESPONSE") {
+      : fetcher(url, { ...requestInit, dispatcher: dispatcher ?? publicDispatcher } as RequestInit)).catch((error: unknown) => {
+      if (error instanceof PrivateModelUrlError || (error instanceof Error && error.cause instanceof Error && error.cause.message === "INVALID_PROVIDER_RESPONSE")) {
         throw new VideoProviderError("UNSAFE_VIDEO_URL", "视频主机解析到不安全的地址");
       }
       throw error;

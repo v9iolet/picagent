@@ -133,6 +133,30 @@ function view(state: ModelSettingsState): ModelSettingsView {
   };
 }
 
+async function readModelList(response: Response) {
+  const limit = 4 * 1024 * 1024;
+  const tooLarge = () => new SettingsError("MODEL_LIST_TOO_LARGE", "上游模型列表超过 4 MiB，请手动添加模型", 502);
+  if (Number(response.headers.get("content-length")) > limit) {
+    await response.body?.cancel().catch(() => undefined);
+    throw tooLarge();
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > limit) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks, bytes).toString("utf8");
+}
+
 export class ModelSettings {
   constructor(private readonly repository: SettingsRepository, private readonly network = modelChannelNetwork) {}
 
@@ -188,7 +212,7 @@ export class ModelSettings {
         }
         throw unavailable;
       }
-      const text = await response.text();
+      const text = await readModelList(response);
       let payload: { data?: unknown } | null;
       try { payload = parseProviderJson(text, apiKey, invalid.code) as typeof payload; }
       catch { throw invalid; }

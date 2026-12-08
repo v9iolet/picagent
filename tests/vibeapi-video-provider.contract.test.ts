@@ -99,6 +99,8 @@ test("submit and poll using the gateway wire protocol, normalize all states and 
 });
 
 test("content auth, CDN redirect and direct URL, private redirects and invalid containers", async t => {
+  delete process.env.MODEL_ALLOW_PRIVATE_BASE_URL;
+  t.after(() => { process.env.MODEL_ALLOW_PRIVATE_BASE_URL = "true"; });
   let location = "";
   let payload = bytes;
   const { provider, task, port } = await fixture(t, (req, res) => {
@@ -111,15 +113,15 @@ test("content auth, CDN redirect and direct URL, private redirects and invalid c
   assert.deepEqual(await provider.downloadVideo(task), { bytes, mimeType: "video/mp4" });
   const content = task.channel.baseUrl + "/v1/videos/task%2Fid/content?token=private";
   location = `http://cdn.test:${port}/signed?token=private`;
-  await assert.rejects(provider.downloadVideo({ ...task, downloadUrl: content }), /fetch failed/);
+  assert.deepEqual((await provider.downloadVideo({ ...task, downloadUrl: content })).bytes, bytes);
   payload = Buffer.from(bytes);
   payload.write("qt  ", 8);
   assert.equal((await provider.downloadVideo({ ...task, downloadUrl: location })).mimeType, "video/quicktime");
   location = content;
-  await assert.rejects(provider.downloadVideo(task), /fetch failed/);
+  await assert.rejects(provider.downloadVideo(task), { code: "VIDEO_REDIRECT_LIMIT_EXCEEDED" });
   for (const host of ["127.0.0.1", "10.0.0.5", "192.168.0.1", "169.254.0.1", "0.0.0.0", "100.64.0.2", "[::1]", "[::ffff:127.0.0.1]", "198.18.0.125", "1.1.1.1", "localhost", "user:pass@cdn.test"]) {
     location = `http://${host}/video`;
-    await assert.rejects(provider.downloadVideo({ ...task, downloadUrl: location }), { code: "UNSAFE_VIDEO_URL" });
+    await assert.rejects(provider.downloadVideo(task), { code: "UNSAFE_VIDEO_URL" });
   }
   location = "";
   for (const invalid of [Buffer.from("<html>".repeat(10)), Buffer.from(JSON.stringify({ error: "x".repeat(40) })), bytes.subarray(0, 32)]) {
@@ -135,6 +137,19 @@ test("production socket DNS policy rejects mixed public and private answers", as
   t.after(() => dispatcher.destroy());
   const { task } = await fixture(t, () => assert.fail("private DNS answer reached socket"));
   await assert.rejects(new VibeApiVideoProvider(fetch, dispatcher).downloadVideo(task), { code: "UNSAFE_VIDEO_URL" });
+});
+
+test("content maps blocked socket DNS to UNSAFE_VIDEO_URL with the default channel policy", async t => {
+  const { task } = await fixture(t, () => assert.fail("请求不应到达网关"));
+  delete process.env.MODEL_ALLOW_PRIVATE_BASE_URL;
+  t.after(() => { process.env.MODEL_ALLOW_PRIVATE_BASE_URL = "true"; });
+  const lookup = t.mock.method(dns.promises, "lookup", async (host, options) => {
+    assert.equal(host, "gateway.test");
+    assert.equal(options.all, true);
+    return [{ address: "10.0.0.1", family: 4 }];
+  });
+  await assert.rejects(new VibeApiVideoProvider().downloadVideo(task), { code: "UNSAFE_VIDEO_URL" });
+  assert.equal(lookup.mock.callCount(), 1);
 });
 
 test("chunked download aborts the connection after crossing 120 MiB", { timeout: 15000 }, async t => {

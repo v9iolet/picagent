@@ -336,3 +336,21 @@ test("custom video options round-trip and invalid updates preserve the selected 
   assert.equal(disabled.status, 200);
   assert.equal(disabled.body.data.channels[0].models[0].videoOptions, undefined);
 });
+
+test("模型列表超过 4 MiB 时取消响应流，对声明长度与分块传输均生效", async t => {
+  const { api } = setup();
+  for (const declared of [true, false]) {
+    let cancelled = false;
+    const chunk = new Uint8Array(1024 * 1024);
+    const response = new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(chunk); },
+      cancel() { cancelled = true; },
+    }), { headers: declared ? { "content-length": String(5 * chunk.length) } : {} });
+    const fetch = t.mock.method(globalThis, "fetch", async () => response);
+    const result = await api.request("POST", path + "/models", { body: channel });
+    assert.equal(result.status, 502);
+    assert.equal(result.body.error.code, "MODEL_LIST_TOO_LARGE");
+    assert.equal(cancelled, true);
+    fetch.mock.restore();
+  }
+});

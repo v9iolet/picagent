@@ -41,20 +41,21 @@ export function ModelSettingsMessage({ message, code = "" }: { message: string; 
     if (auth?.user?.role === "user") return <>系统提示词模板暂未就绪，请联系管理员</>;
     return <><span>{message}</span> · <a href="/templates" target="_blank" rel="noopener">前往模板库</a></>;
   }
-  return <>{message}{(code.endsWith("_MODEL_NOT_CONFIGURED") || /配置.*(偏好设置|默认.*模型)/.test(message)) &&
+  return <>{message}{(code === "LLM_NOT_CONFIGURED" || code.endsWith("_MODEL_NOT_CONFIGURED") || /配置.*(偏好设置|默认.*模型)/.test(message)) &&
     <> · <a href="/settings" target="_blank" rel="noopener">前往配置模型渠道</a></>}</>;
 }
 
 export function MissingModelNotice({ required }: { required: ModelCapability[] }) {
   const { modelSettings, refreshModelSettings } = useModelSettings();
+  const missing = modelSettings ? required.filter(capability => !modelSettings.preferences[capability]) : [];
+  const needsRefresh = missing.length > 0;
   useEffect(() => {
+    if (!needsRefresh) return;
     const refresh = () => { void refreshModelSettings(); };
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
-  }, [refreshModelSettings]);
-  if (!modelSettings) return null;
+  }, [needsRefresh, refreshModelSettings]);
   const labels = { image: "生图", vision: "视觉", video: "视频" };
-  const missing = required.filter(capability => !modelSettings.preferences[capability]);
   return missing.length ? <p role="status" className="ss-note"><ModelSettingsMessage
     message={`尚未配置默认${missing.map(capability => labels[capability]).join("与")}模型`} /></p> : null;
 }

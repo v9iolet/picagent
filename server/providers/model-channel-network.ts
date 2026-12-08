@@ -1,6 +1,6 @@
-import { lookup } from "node:dns/promises";
+import dns from "node:dns/promises";
 import { isIP } from "node:net";
-import { Agent } from "undici";
+import { Agent, type Dispatcher } from "undici";
 import { allowPrivateModelBaseUrl } from "../config.js";
 import { isPublicAddress } from "./public-url-network.js";
 
@@ -10,13 +10,14 @@ export class PrivateModelUrlError extends Error {
   constructor() { super("出于安全限制，模型渠道接口地址不得指向本地环回或内网私有地址"); }
 }
 
-const lookupAll = (host: string) => lookup(host, { all: true });
+const lookupAll = (host: string) => dns.lookup(host, { all: true });
 
 export function createModelChannelNetwork(options: { allowPrivateBaseUrl?: boolean; lookup?: typeof lookupAll } = {}) {
   const resolve = options.lookup ?? lookupAll;
-  function checkHost(url: URL) {
-    const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
-    if (/(^|\.)(localhost|local|internal)$/.test(host) || (isIP(host) && !isPublicAddress(host))) {
+  function checkHost(url: URL, allowPrivate: boolean) {
+    if (!["https:", "http:"].includes(url.protocol)) throw new TypeError("模型渠道接口地址仅支持 HTTP(S)");
+    const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+    if (!allowPrivate && (/(^|\.)(localhost|local|internal)$/.test(host) || (isIP(host) && !isPublicAddress(host)))) {
       throw new PrivateModelUrlError();
     }
     return host;
@@ -35,14 +36,17 @@ export function createModelChannelNetwork(options: { allowPrivateBaseUrl?: boole
   const allowPrivate = () => options.allowPrivateBaseUrl ?? allowPrivateModelBaseUrl();
   return {
     async validate(baseUrl: string) {
-      if (allowPrivate()) return;
-      const host = checkHost(new URL(baseUrl));
-      if (!isIP(host)) await addresses(host);
-    },
-    async fetch(url: string | URL, init: RequestInit, fetcher = fetch) {
       const allow = allowPrivate();
-      if (!allow) checkHost(new URL(url));
-      const request = { ...init, redirect: "error" as const, ...(!allow && { dispatcher }) };
+      const host = checkHost(new URL(baseUrl), allow);
+      if (!allow && !isIP(host)) await addresses(host);
+    },
+    async fetch(url: string | URL, init: RequestInit & { dispatcher?: Dispatcher }, fetcher = fetch) {
+      const allow = allowPrivate();
+      checkHost(new URL(url), allow);
+      const redirect = init.redirect === "manual" ? "manual" : "error";
+      // An explicitly supplied transport owns socket-level DNS validation.
+      const request = { ...init, redirect } satisfies RequestInit;
+      if (!allow) request.dispatcher ??= dispatcher;
       try { return await fetcher(url, request); }
       catch (error) {
         if (error instanceof Error && error.cause instanceof PrivateModelUrlError) throw error.cause;

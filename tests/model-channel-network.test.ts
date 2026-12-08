@@ -33,3 +33,14 @@ test("保存时域名指向公网，连接前重新解析并拒绝已变为私�
   await assert.rejects(network.fetch(url, {}), { code: "PRIVATE_MODEL_CHANNEL_URL_FORBIDDEN" });
   assert.equal(reads, 2);
 });
+
+test("非 HTTP(S) 地址始终被拒绝，多余末尾点不影响本地主机识别", async () => {
+  for (const allowPrivateBaseUrl of [false, true]) {
+    const network = createModelChannelNetwork({ allowPrivateBaseUrl, lookup: async () => assert.fail("不应解析 DNS") });
+    await assert.rejects(network.validate("file:///tmp/test"), /HTTP/);
+    await assert.rejects(network.fetch("ftp://gateway.test", {}, async () => assert.fail("不应发出请求")), /HTTP/);
+    if (!allowPrivateBaseUrl) {
+      await assert.rejects(network.validate("http://LOCALHOST.."), { code: "PRIVATE_MODEL_CHANNEL_URL_FORBIDDEN", status: 400 });
+    }
+  }
+});
