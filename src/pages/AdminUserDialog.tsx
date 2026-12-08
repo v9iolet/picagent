@@ -57,12 +57,12 @@ export function AdminUserDialog({ action, close, refresh }: { action: UserAction
     finally { setBusy(false); }
   }
 
-  return <Modal aria-label={title} size="sm" onClose={close} dismissDisabled={busy} className="users-dialog">
+  return <Modal aria-label={title} size="sm" onClose={close} dismissDisabled={busy} closeOnBackdrop={!temporary} className="users-dialog">
     <h2>{title}</h2>
     {temporary ? <>
       <p>临时密码仅展示一次，请复制后交给账号使用者。</p>
       <output>{temporary}</output>
-      <footer><button onClick={() => copy(temporary)}>{copied ? "已复制" : "一键复制"}</button><button onClick={close}>完成</button></footer>
+      <footer><button type="button" onClick={() => copy(temporary)}>{copied ? "已复制" : "一键复制"}</button><button type="button" onClick={close}>完成</button></footer>
     </> : <form onSubmit={submit}>
       {type === "新建用户" && <>
         <label>用户名<input name="username" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]{2,31}" title="3 至 32 位字母、数字、下划线或连字符，以字母或数字开头" /></label>
@@ -72,8 +72,8 @@ export function AdminUserDialog({ action, close, refresh }: { action: UserAction
         <fieldset><legend>角色</legend><label><input type="radio" name="role" value="user" defaultChecked />普通用户</label><label><input type="radio" name="role" value="admin" />管理员</label></fieldset>
       </>}
       {type === "重置密码" && <fieldset><legend>重置方式</legend>
-        <label><input type="radio" checked={automatic} onChange={() => setAutomatic(true)} />自动生成临时密码</label>
-        <label><input type="radio" checked={!automatic} onChange={() => setAutomatic(false)} />手动设置新密码</label>
+        <label><input type="radio" name="resetMode" checked={automatic} onChange={() => setAutomatic(true)} />自动生成临时密码</label>
+        <label><input type="radio" name="resetMode" checked={!automatic} onChange={() => setAutomatic(false)} />手动设置新密码</label>
       </fieldset>}
       {(type === "新建用户" || (type === "重置密码" && !automatic)) && <label>{type === "新建用户" ? "初始密码" : "新密码"}
         <input type="password" autoComplete="new-password" minLength={8} maxLength={128} required value={password} onChange={e => { setPassword(e.target.value); setCopied(false); }} />

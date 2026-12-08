@@ -332,7 +332,7 @@ test("访客预览、注册回跳、普通用户导航与管理员路由守卫",
   await page.getByRole("button", { name: "设计师" }).click();
   await page.getByText("designer · 普通用户").waitFor();
   assert.equal(await page.locator(".pa-rail-item").count(), 5);
-  for (const path of ["/templates", "/admin/users", "/style-library?tab=templates"]) {
+  for (const path of ["/templates", "/admin/users", "/admin/users/", "/style-library?tab=templates"]) {
     const start = calls.length;
     await page.goto(new URL(path, url).href);
     await page.getByRole("heading", { name: /403.*无权访问/ }).waitFor();
@@ -452,6 +452,7 @@ test("管理员从左侧用户管理完成开户、筛选、改密、禁用启�
   await page.getByRole("button", { name: "登录工作台" }).click();
   await page.locator(".pa-rail-item").filter({ hasText: "用户管理" }).click();
   await page.waitForURL("**/admin/users");
+  await page.goto(new URL("/admin/users/", url).href);
   const self = page.getByRole("row").filter({ hasText: "当前账号" });
   for (const name of ["禁用", "强制下线", "删除"]) assert.ok(await self.getByRole("button", { name, exact: true }).isDisabled());
   const dialog = page.getByRole("dialog");
@@ -469,6 +470,7 @@ test("管理员从左侧用户管理完成开户、筛选、改密、禁用启�
   await btn(row, "重置密码").click();
   await btn(dialog, "确认重置密码").click();
   await dialog.locator("output").waitFor();
+  await dialog.click({ position: { x: 1, y: 1 } });
   assert.match(await dialog.locator("output").innerText(), /^[a-zA-Z0-9]{12}$/);
   await btn(dialog, "完成").click();
   await btn(row, "禁用").click();

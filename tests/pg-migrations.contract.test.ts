@@ -18,6 +18,7 @@ import { createImageEditorApi } from "../server/image-editor-api.js";
 import type { ListingImage, ListingJob, ListingVersion } from "../server/listing-copy.js";
 import { ModelSettings, PostgresModelSettingsRepository } from "../server/model-settings.js";
 import { backfillDefaultAdminWorkspace, runMigrations } from "../server/migrations.js";
+import { initializeServerAuth } from "../server/auth/startup.js";
 import { AuthService } from "../server/auth/auth-service.js";
 import { PostgresAuthRepository } from "../server/repositories/postgres-auth-repository.js";
 import { requestImageEditorEdit } from "../server/providers/image-editor-provider.js";
@@ -162,6 +163,20 @@ test("all migrations replay without changing data or the listing_copy template s
   });
 });
 
+test("默认管理员已软删除时，启动认证服务并保留尚未回填的历史批次", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const accounts = new PostgresAuthRepository(pool);
+    const adminId = await new AuthService(accounts).ensureDefaultAdmin();
+    assert.ok(adminId);
+    await accounts.upsertAdminUser("operator", "fixture-hash");
+    await accounts.softDeleteUser(adminId, new Date());
+    await pool.query("INSERT INTO suite_workbench.suites(id, name, status, created_at, updated_at) VALUES(gen_random_uuid(),'历史批次','draft',now(),now())");
+
+    await initializeServerAuth(pool);
+    assert.deepEqual((await pool.query("SELECT owner_user_id FROM suite_workbench.suites")).rows, [{ owner_user_id: null }]);
+  });
+});
+
 test("063 将历史私有记录及渠道归属配置的管理员，保留共享素材、其他用户数据和管理员后续修改", { skip }, async (t) => {
   await withMigratedSchemas(async ({ pool, schemas }) => {
     const suites = new PostgresSuiteRepository(pool);
@@ -209,6 +224,7 @@ test("063 将历史私有记录及渠道归属配置的管理员，保留共享�
     await pool.query("UPDATE suite_workbench.model_settings SET state=$1 WHERE singleton", [legacyState]);
 
     const adminId = await auth.ensureDefaultAdmin();
+    assert.ok(adminId);
     await backfillDefaultAdminWorkspace(pool, adminId);
     assert.equal(adminId, (await accounts.findUserByUsername("owner"))?.id);
     for (const table of ["suites", "product_cards", "product_onboarding_sessions", "reverse_plans",
@@ -261,7 +277,8 @@ test("063 将历史私有记录及渠道归属配置的管理员，保留共享�
     }
     const beforeRestart = await migrationData(pool, schemas);
     await pool.query(await readFile("db/migrations/063_workspace_ownership.sql", "utf8"));
-    await backfillDefaultAdminWorkspace(pool, await auth.ensureDefaultAdmin());
+    assert.equal(await auth.ensureDefaultAdmin(), adminId);
+    await backfillDefaultAdminWorkspace(pool, adminId);
     assert.deepEqual(await migrationData(pool, schemas), beforeRestart);
     await t.test("三张表同时存在管理员和无归属的同键记录时，回填保留管理员原记录", async () => {
       for (const [table, columns] of keys) {
@@ -295,6 +312,7 @@ test("063 保留历史视频模型偏好，已归属的爆款视频幂等键可�
     await pool.query("UPDATE suite_workbench.model_settings SET state=$1 WHERE singleton", [legacyState]);
     const auth = new AuthService(new PostgresAuthRepository(pool));
     const adminId = await auth.ensureDefaultAdmin();
+    assert.ok(adminId);
     await backfillDefaultAdminWorkspace(pool, adminId);
     assert.deepEqual((await pool.query("SELECT state FROM suite_workbench.user_model_settings")).rows, [{ state: legacyState }]);
 

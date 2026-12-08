@@ -24,6 +24,7 @@ export async function exerciseAdminUsers(repo: AuthRepository, pool?: Pool) {
   const authService = new AuthService(repo, { ...loadAuthServiceOptionsFromEnv({}), adminPassword: password,
     generateCaptchaCode: () => "AB2Z", emailSender: { async send() { assert.fail("unexpected email"); } } });
   const adminId = await authService.ensureDefaultAdmin();
+  assert.ok(adminId);
   const app = createSuiteStudioApp({ authService, repository: new MemorySuiteRepository(), storage: new MemoryStorage() });
   async function signIn(username: string, secret = password) {
     const { captchaId } = await authService.createCaptcha();
@@ -42,7 +43,7 @@ export async function exerciseAdminUsers(repo: AuthRepository, pool?: Pool) {
     return result;
   }
   const list = async (suffix = "") => data<AdminUserList>(await request("GET", suffix));
-  const user = data<AdminUserSummary>(await request("POST", "", { username: "member", password, email: "MEMBER@example.org", displayName: "Designer" }), 201);
+  const user = data<AdminUserSummary>(await request("POST", "", { username: "member", password, email: "MEMBER@example.org", displayName: "Designer 100%" }), 201);
   const { id } = user;
   const target = "/" + id;
   assert.equal(user.emailVerified, true);
@@ -78,6 +79,7 @@ export async function exerciseAdminUsers(repo: AuthRepository, pool?: Pool) {
     assert.doesNotMatch(JSON.stringify(page), /password|tokenHash|private title/i);
     assert.deepEqual(page.summary, { totalActive: 2, totalDisabled: 0, totalAdmins: 1 });
   }
+  assert.deepEqual((await list("?query=%25")).items.map(row => row.id), [id]);
   assert.equal((await list("?pageSize=1&page=2")).items.length, 1);
   assert.equal((await list("?pageSize=1&page=3")).items.length, 0);
   for (const suffix of ["?pageSize=101", "?page=0", "?status=bad", "?role=bad"]) error(await request("GET", suffix), 400, "INVALID_AUTH_INPUT");
@@ -133,7 +135,10 @@ export async function exerciseAdminUsers(repo: AuthRepository, pool?: Pool) {
 
   // Both requests have already authenticated before the other administrator disables the caller.
   // Holding the HTTP body lets us exercise that ordering even with a single PG test connection.
-  const second = data<AdminUserSummary>(await request("POST", "", { username: "operator", password, role: "admin" }), 201);
+  const second = data<AdminUserSummary>(await request("POST", "", { username: "operator", displayName: "ops_team", email: "  \t ", password, role: "admin" }), 201);
+  assert.equal(second.email, null);
+  assert.equal(second.emailVerified, false);
+  assert.deepEqual((await list("?query=_")).items.map(row => row.id), [second.id]);
   const operator = await cookie("operator");
   for (const deleting of [false, true]) {
     const method = deleting ? "DELETE" : "PATCH";
@@ -143,7 +148,7 @@ export async function exerciseAdminUsers(repo: AuthRepository, pool?: Pool) {
       return Buffer.from(JSON.stringify(deleting ? { confirmUsername: "operator" } : { status: "disabled" }));
     });
     error(result, 409, "LAST_ACTIVE_ADMIN_REQUIRED");
-    await assert.rejects(authService.ensureDefaultAdmin(), /默认管理员已禁用或删除/);
+    assert.equal(await authService.ensureDefaultAdmin(), null);
     data(await request("PATCH", "/" + adminId + "/status", { status: "active" }, operator));
     if (!deleting) {
       // The re-enabled original admin needs a new session for the next administrative request.
@@ -151,6 +156,6 @@ export async function exerciseAdminUsers(repo: AuthRepository, pool?: Pool) {
     }
   }
   data(await request("DELETE", "/" + adminId, { confirmUsername: "admin" }, operator));
-  await assert.rejects(authService.ensureDefaultAdmin(), /默认管理员已禁用或删除/);
+  assert.equal(await authService.ensureDefaultAdmin(), null);
   await app.dispose();
 }

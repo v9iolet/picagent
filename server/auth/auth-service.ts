@@ -91,14 +91,19 @@ export class AuthService {
     this.now = options.now ?? (() => new Date());
   }
 
-  async ensureDefaultAdmin(): Promise<string> {
+  async ensureDefaultAdmin(): Promise<string | null> {
     const { adminUsername, adminPassword, syncAdminPassword } = this.options;
     await this.repository.upsertAdminUser(adminUsername, hashPassword(adminPassword), {
       updateExistingPassword: syncAdminPassword,
     });
     const admin = await this.repository.findUserByUsername(adminUsername);
     if (admin?.role !== "admin") throw new Error("默认管理员用户名未对应管理员账号");
-    if (admin.deletedAt || admin.status !== "active") throw new Error("默认管理员已禁用或删除，请配置可用的默认管理员后再执行历史数据回填");
+    if (admin.deletedAt || admin.status !== "active") {
+      const activeAdmins = await this.repository.lockActiveAdmins();
+      if (!activeAdmins.some(id => id !== admin.id)) throw new Error("默认管理员已禁用或删除，且没有其他可用管理员");
+      console.warn(`默认管理员${admin.deletedAt ? "已删除" : "已禁用"}，仍有其他可用管理员，跳过历史数据回填`);
+      return null;
+    }
     return admin.id;
   }
 

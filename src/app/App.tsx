@@ -121,7 +121,7 @@ function RoutePage({ path, search, navigate }: {
     const selectedId = new URLSearchParams(search).get("selected")?.trim() || undefined;
     return <ProductLibraryPage initialSelectedId={selectedId} navigate={navigate} />;
   }
-  if (path === "/admin/users") return <AdminUsersPage navigate={navigate} />;
+  if (/^\/admin\/users\/?$/.test(path)) return <AdminUsersPage navigate={navigate} />;
   if (path === "/assets") return <ImageAssetsPage navigate={navigate} />;
   if (path === "/templates") return <PromptTemplatesPage navigate={navigate} />;
   if (path === "/style-library") {

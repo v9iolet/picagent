@@ -214,6 +214,7 @@ test("失效的默认管理员无法接收历史数据，启动时也不会同�
     const repo = new MemoryAuthRepository();
     const service = new AuthService(repo, { adminUsername: "root", adminPassword: "original-password", syncAdminPassword: true });
     const id = await service.ensureDefaultAdmin();
+    assert.ok(id);
     const before = await repo.findUserByUsername("root");
     await repo.transaction(tx => archived ? tx.softDeleteUser(id, new Date()) : tx.changeStatus(id, "disabled", new Date()));
     await assert.rejects(service.ensureDefaultAdmin(), /默认管理员已禁用或删除/);

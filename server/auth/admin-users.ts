@@ -49,7 +49,7 @@ export class AdminUsersService {
     const { username, displayName } = accountNames(body);
     const role = body.role === undefined ? "user" : body.role;
     if (role !== "admin" && role !== "user") throw new AuthError("INVALID_AUTH_INPUT");
-    const email = body.email == null || body.email === "" ? null : normalizedEmail(body.email);
+    const email = body.email == null || (typeof body.email === "string" && !body.email.trim()) ? null : normalizedEmail(body.email);
     const hash = hashPassword(validPassword(body.password));
     return this.repo.transaction(async tx => {
       const now = this.now();
