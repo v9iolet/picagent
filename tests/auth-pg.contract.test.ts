@@ -187,11 +187,96 @@ test("061 permanently reserves soft-deleted identities and blocks disabled or de
     assert.equal(deleted.status, 401);
     assert.ok("error" in deleted.body && deleted.body.error.code === "INVALID_CREDENTIALS");
     assert.equal((await app.request("GET", "/api/suites", { headers })).status, 401);
+    for (const [fields, expected] of [
+      [{}, "EMAIL_CODE_REQUIRED"], [{ emailCode: "   " }, "EMAIL_CODE_REQUIRED"], [{ emailCode: "123456" }, "INVALID_EMAIL_CODE"],
+    ] as const) {
+      const result = await app.request("POST", "/api/auth/password/reset", { body: { email, newPassword: password, ...fields } });
+      assert.equal(result.status, 400);
+      assert.ok("error" in result.body && result.body.error.code === expected);
+    }
     for (const [name, mail] of [[username.toUpperCase(), "unused@example.org"], ["unused", email.toUpperCase()]]) {
       await assert.rejects(repo.transaction(tx => tx.createUser(name, null, mail, "fixture", new Date())), { status: 409 });
     }
     emailCode = "";
     await service.sendCode({ ...await challenge(), email, purpose: "reset_password" }, {});
     assert.equal(emailCode, "");
+  });
+});
+
+test("PG persists email binding and passwords, preserving only the current session until recovery", { skip }, async () => {
+  await withAuthSchema(async db => {
+    const repo = new PostgresAuthRepository(db);
+    const email = "operator@example.org";
+    const initialPassword = "first-password";
+    let emailCode = "";
+    const service = new AuthService(repo, { ...loadAuthServiceOptionsFromEnv({}), adminPassword: initialPassword,
+      generateCaptchaCode: () => "AB2Z", emailSender: { async send(to, _purpose, code) {
+        assert.equal(to, email);
+        emailCode = code;
+      } } });
+    await service.ensureDefaultAdmin();
+    async function challenge() {
+      return { captchaId: (await service.createCaptcha()).captchaId, captchaCode: "AB2Z" };
+    }
+    async function login(password: string) {
+      const result = await service.login({ username: "admin", password, ...await challenge() });
+      assert.ok(result.ok);
+      return { cookie: result.setCookie.split(";")[0] };
+    }
+    const current = await login(initialPassword);
+    const beforeBind = await login(initialPassword);
+    await service.sendCode({ purpose: "bind_email", email, ...await challenge() }, current);
+    await service.bindEmail({ email, emailCode }, current);
+    assert.equal((await repo.findUserByEmail(email))?.emailVerified, true);
+    assert.equal((await service.authenticateHeaders(beforeBind)).authenticated, false);
+    const beforeChange = await login(initialPassword);
+    // Previously stored emails can use mixed case.
+    await db.query("UPDATE suite_workbench.auth_users SET email=upper(email)");
+    await service.sendCode({ purpose: "change_password", ...await challenge() }, current);
+    await service.changePassword({ currentPassword: initialPassword, newPassword: "second-password", emailCode }, current);
+    assert.equal((await service.authenticateHeaders(current)).authenticated, true);
+    assert.equal((await service.authenticateHeaders(beforeChange)).authenticated, false);
+    const beforeReset = await login("second-password");
+    await service.sendCode({ purpose: "reset_password", email, ...await challenge() }, {});
+    await service.resetPassword({ email, newPassword: "third-password", emailCode });
+    assert.equal((await service.authenticateHeaders(current)).authenticated, false);
+    assert.equal((await service.authenticateHeaders(beforeReset)).authenticated, false);
+    const afterReset = await login("third-password");
+    await db.query("UPDATE suite_workbench.auth_users SET email_verified_at=NULL");
+    await assert.rejects(service.sendCode({ purpose: "change_password", ...await challenge() }, afterReset), { code: "USER_EMAIL_NOT_BOUND" });
+    await service.changePassword({ currentPassword: "third-password", newPassword: "fourth-password" }, afterReset);
+    await login("fourth-password");
+  });
+});
+
+test("PG consumes a code on the fifth wrong attempt and stores only a consumed placeholder for a disabled recipient", { skip }, async () => {
+  await withAuthSchema(async db => {
+    const repo = new PostgresAuthRepository(db);
+    const now = new Date();
+    let delivered = "";
+    const service = new AuthService(repo, { now: () => now, generateCaptchaCode: () => "AB2Z",
+      emailSender: { async send(_to, _purpose, code) { delivered = code; } } });
+    const email = "reader@example.org";
+    async function send(purpose: string) {
+      return service.sendCode({ purpose, email, captchaId: (await service.createCaptcha()).captchaId, captchaCode: "AB2Z" }, {});
+    }
+    await send("register");
+    const register = (emailCode: string) => service.register({ username: "reader", email, emailCode, password: "reader-password" }, {});
+    const wrong = delivered === "000000" ? "000001" : "000000";
+    for (let count = 1; count <= 5; count++) {
+      await assert.rejects(register(wrong), { code: "INVALID_EMAIL_CODE" });
+      const attempts = await db.query("SELECT attempt_count, consumed_at FROM suite_workbench.auth_email_codes WHERE purpose='register'");
+      assert.deepEqual(attempts.rows, [{ attempt_count: count, consumed_at: count === 5 ? now : null }]);
+    }
+    await assert.rejects(register(delivered), { code: "INVALID_EMAIL_CODE" });
+
+    await repo.createUser("reader", null, email, "fixture", now);
+    await db.query("UPDATE suite_workbench.auth_users SET status='disabled'");
+    delivered = "";
+    assert.deepEqual(await send("reset_password"), { sent: true, cooldownSeconds: 60 });
+    assert.equal(delivered, "");
+    const placeholder = await db.query("SELECT created_at, consumed_at FROM suite_workbench.auth_email_codes WHERE purpose='reset_password'");
+    assert.deepEqual(placeholder.rows, [{ created_at: now, consumed_at: now }]);
+    await assert.rejects(send("reset_password"), { code: "EMAIL_CODE_COOLDOWN", details: { retryAfterSeconds: 60 } });
   });
 });

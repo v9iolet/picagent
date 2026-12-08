@@ -356,3 +356,45 @@ test("registration validates inputs before consuming a code and rejects occupied
   advance(60000);
   assertError(await send("register", email.toUpperCase()), 409, "EMAIL_ALREADY_IN_USE");
 });
+
+test("password reset returns the same missing and incorrect code errors for known and unknown emails", async () => {
+  const { post, send, mail, advance } = await emailFixture();
+  const existing = "reader@example.org";
+  const absent = "absent@example.org";
+  data(await send("register", existing));
+  data(await post("register", { username: "reader", email: existing, password: "reader-password", emailCode: mail[0].code }), 201);
+  data(await send("reset_password", existing));
+  data(await send("reset_password", absent));
+  assert.equal(mail.length, 2);
+  const correct = mail[1].code;
+  const wrong = correct === "000000" ? "000001" : "000000";
+  async function compareErrors(fields: Record<string, unknown>, expected: string) {
+    const errors = [];
+    for (const email of [existing, absent]) {
+      const result = await post("password/reset", { email, newPassword: "new-password", ...fields });
+      assertError(result, 400, expected);
+      assert.ok("error" in result.body);
+      errors.push(result.body.error);
+    }
+    assert.deepEqual(errors[0], errors[1]);
+  }
+  await compareErrors({}, "EMAIL_CODE_REQUIRED");
+  await compareErrors({ emailCode: " \t " }, "EMAIL_CODE_REQUIRED");
+  await compareErrors({ emailCode: wrong }, "INVALID_EMAIL_CODE");
+  advance(600000);
+  await compareErrors({ emailCode: wrong }, "INVALID_EMAIL_CODE");
+  assertError(await post("password/reset", { email: existing, newPassword: "new-password", emailCode: correct }), 400, "EMAIL_CODE_EXPIRED");
+});
+
+test("captcha and email OTP trim surrounding whitespace without charging blank inputs", async () => {
+  const { post, mail, challenge } = await emailFixture();
+  const email = "reader@example.org";
+  const { captchaId, captchaCode } = await challenge();
+  const requestCode = (id: string, code: string) => post("email/send-code", { email, purpose: "register", captchaId: id, captchaCode: code });
+  assertError(await requestCode("  ", captchaCode), 400, "CAPTCHA_REQUIRED");
+  assertError(await requestCode(captchaId, "  "), 400, "CAPTCHA_REQUIRED");
+  data(await requestCode(" " + captchaId + " ", " " + captchaCode + " "));
+  const register = (emailCode: string) => post("register", { username: "reader", email, password: "reader-password", emailCode });
+  for (let i = 0; i < 5; i++) assertError(await register("  "), 400, "EMAIL_CODE_REQUIRED");
+  assert.equal((await register(" " + mail[0].code + " ")).status, 201);
+});

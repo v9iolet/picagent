@@ -28,14 +28,21 @@ export async function withCodeTransaction<T>(repository: AuthRepository, work: (
   return result;
 }
 
+export function requireEmailCode(input: unknown) {
+  if (input != null && typeof input !== "string") throw new AuthError("INVALID_EMAIL_CODE");
+  const code = input?.trim();
+  if (!code) throw new AuthError("EMAIL_CODE_REQUIRED");
+  return code;
+}
+
 export async function consumeEmailCode(tx: AuthRepository, email: string, purpose: EmailPurpose, userId: string | null, input: unknown, now: Date) {
-  if (!input) throw new AuthError("EMAIL_CODE_REQUIRED");
+  const code = requireEmailCode(input);
   await tx.lockEmail(email, purpose);
   const row = await tx.latestCode(email, purpose);
   if (!row || row.consumedAt || row.userId !== userId) throw new AuthError("INVALID_EMAIL_CODE");
-  if (row.expiresAt <= now) throw new AuthError("EMAIL_CODE_EXPIRED");
-  const matched = typeof input === "string" && /^\d{6}$/.test(input) &&
-    timingSafeEqual(Buffer.from(digest(row.id, email, purpose, input), "hex"), Buffer.from(row.codeHash, "hex"));
+  const matched = /^\d{6}$/.test(code) &&
+    timingSafeEqual(Buffer.from(digest(row.id, email, purpose, code), "hex"), Buffer.from(row.codeHash, "hex"));
+  if (matched && row.expiresAt <= now) throw new AuthError("EMAIL_CODE_EXPIRED");
   await tx.recordAttempt(row.id, matched, now);
   if (!matched) throw new WrongCodeAttempt("INVALID_EMAIL_CODE");
 }

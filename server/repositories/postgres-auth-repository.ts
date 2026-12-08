@@ -100,9 +100,9 @@ export class PostgresAuthRepository implements AuthRepository {
     await this.db.query(`UPDATE suite_workbench.auth_email_codes SET consumed_at=$3
       WHERE email_normalized=$1 AND purpose=$2 AND consumed_at IS NULL`, [code.email, code.purpose, code.createdAt]);
     await this.db.query(`INSERT INTO suite_workbench.auth_email_codes
-      (id,email_normalized,purpose,user_id,code_hash,expires_at,ip_address,created_at)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-      [code.id, code.email, code.purpose, code.userId, code.codeHash, code.expiresAt, code.ipAddress, code.createdAt]);
+      (id,email_normalized,purpose,user_id,code_hash,expires_at,ip_address,created_at,consumed_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [code.id, code.email, code.purpose, code.userId, code.codeHash, code.expiresAt, code.ipAddress, code.createdAt, code.consumedAt]);
   }
 
   async recordAttempt(id: string, matched: boolean, now: Date) {

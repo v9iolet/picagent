@@ -1,5 +1,5 @@
 import { createEmailSender, type EmailSender } from "./email-sender.js";
-import { consumeEmailCode, newEmailCode, normalizedEmail, validPassword, withCodeTransaction } from "./email-code.js";
+import { consumeEmailCode, newEmailCode, normalizedEmail, requireEmailCode, validPassword, withCodeTransaction } from "./email-code.js";
 import { publicUser } from "./types.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { AuthError, type authErrorMessages } from "../errors/auth.js";
@@ -157,8 +157,10 @@ export class AuthService {
     });
   }
 
-  private async checkCaptcha(captchaId: unknown, captchaCode: unknown, now: Date) {
-    if (typeof captchaId !== "string" || !captchaId || typeof captchaCode !== "string" || !captchaCode.trim()) return "CAPTCHA_REQUIRED";
+  private async checkCaptcha(rawId: unknown, rawCode: unknown, now: Date) {
+    const captchaId = typeof rawId === "string" ? rawId.trim() : "";
+    const captchaCode = typeof rawCode === "string" ? rawCode.trim() : "";
+    if (!captchaId || !captchaCode) return "CAPTCHA_REQUIRED";
     const challenge = await this.repository.consumeCaptcha(captchaId, now);
     if (challenge.status === "expired") return "CAPTCHA_EXPIRED";
     const expected = Buffer.from(hashCaptchaCode(captchaId, captchaCode), "hex");
@@ -236,8 +238,9 @@ export class AuthService {
       this.sender.checkConfiguration?.();
       const recipient = purpose === "reset_password" ? owner : actor;
       const { code, row } = newEmailCode(email, purpose, recipient?.id ?? null, ip, now, ttl);
-      await tx.issueCode(row);
-      if (purpose !== "reset_password" || (owner?.status === "active" && !owner.deletedAt)) {
+      const shouldSend = purpose !== "reset_password" || (owner?.status === "active" && !owner.deletedAt);
+      await tx.issueCode({ ...row, consumedAt: shouldSend ? null : now });
+      if (shouldSend) {
         await this.sender.send(email, purpose, code, ttl);
       }
       return { sent: true, cooldownSeconds };
@@ -265,12 +268,13 @@ export class AuthService {
   async resetPassword(body: Record<string, unknown>) {
     const password = validPassword(body.newPassword);
     const email = normalizedEmail(body.email);
+    const emailCode = requireEmailCode(body.emailCode);
     const now = this.now();
     return withCodeTransaction(this.repository, async tx => {
       const account = await tx.findUserByEmail(email, { forUpdate: true });
       if (!account || account.deletedAt) throw new AuthError("INVALID_EMAIL_CODE");
       if (account.status === "disabled") throw new AuthError("ACCOUNT_DISABLED", 403);
-      await consumeEmailCode(tx, email, "reset_password", account.id, body.emailCode, now);
+      await consumeEmailCode(tx, email, "reset_password", account.id, emailCode, now);
       await tx.setPassword(account.id, hashPassword(password), now);
       await tx.revokeAllUserSessions(account.id, now);
       return { reset: true };
@@ -300,7 +304,9 @@ export class AuthService {
       }
       const password = validPassword(body.newPassword);
       if (password === body.currentPassword) throw new AuthError("SAME_PASSWORD");
-      if (account.email) await consumeEmailCode(tx, account.email, "change_password", account.id, body.emailCode, now);
+      if (account.email && account.emailVerified) {
+        await consumeEmailCode(tx, normalizedEmail(account.email), "change_password", account.id, body.emailCode, now);
+      }
       await tx.setPassword(account.id, hashPassword(password), now);
       await tx.revokeAllUserSessions(account.id, now, { exceptSessionId: session.id });
       return { changed: true };
