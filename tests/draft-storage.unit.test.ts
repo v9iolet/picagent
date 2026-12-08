@@ -173,7 +173,7 @@ test("草稿键区分访客、离线与每个账号，删除只影响当前分�
   assert.deepEqual(scopes.map(scope => scopedStorage(scope).getItem("draft")), ["offline", null, "user:a", "user:b"]);
 });
 
-test("内网 HTTP 缺少 Web Locks 和 randomUUID 时仍可认领访客草稿", async t => {
+test("内网 HTTP 缺少 Web Locks 和 randomUUID 时，同账号及跨账号并发只认领一次", async t => {
   const { claimGuestDraft, scopedStorage } = await import("../src/lib/draft-scope");
   const storage = {
     getItem(key: string) { return Object.hasOwn(this, key) ? Reflect.get(this, key) : null; },
@@ -190,21 +190,42 @@ test("内网 HTTP 缺少 Web Locks 和 randomUUID 时仍可认领访客草稿", 
   }
 
   const key = "picagent:home:message";
-  scopedStorage("guest").setItem(key, "访客草稿");
-  let moved = false;
-  await claimGuestDraft("home", "user:a", {
-    async movePrefix(from, to, journal, id) {
-      assert.equal(from, "guest/home/");
-      assert.equal(to, "user:a/home/");
-      assert.equal(JSON.parse(storage.getItem(journal)).id, id);
-      assert.ok(id);
-      moved = true;
-      return true;
-    },
-    async deleteBlob() {},
-  });
-  assert.ok(moved);
-  assert.equal(scopedStorage("user:a").getItem(key), "访客草稿");
-  assert.equal(scopedStorage("guest").getItem(key), null);
-  assert.equal(storage.getItem("picagent:claim:home"), null);
+  const journalKey = "picagent:claim:home";
+  for (const second of ["user:a", "user:b"] as const) {
+    const files = new Map([["guest/home/file", new Blob(["附件"])], ["user:b/home/file", new Blob(["B 的附件"])]]);
+    scopedStorage("guest").setItem(key, "访客草稿");
+    scopedStorage("user:b").setItem(key, "B 的草稿");
+    storage.setItem(journalKey, JSON.stringify({ owner: "user:b", id: "broken", entries: [] }));
+    let marker: string | undefined;
+    let moves = 0;
+    const store: NonNullable<Parameters<typeof claimGuestDraft>[2]> = {
+      async withClaimTransaction(journal, run) {
+        assert.equal(journal, journalKey);
+        run(marker, {
+          movePrefix(from, to) {
+            moves++;
+            const file = files.get(from + "file");
+            assert.ok(file);
+            files.set(to + "file", file);
+            files.delete(from + "file");
+          },
+          setMarker(id) {
+            assert.ok(id);
+            assert.equal(id, JSON.parse(storage.getItem(journal)).id);
+            marker = id;
+          },
+          clearMarker() { marker = undefined; },
+        });
+      },
+    };
+    await Promise.all([claimGuestDraft("home", "user:a", store), claimGuestDraft("home", second, store)]);
+    assert.equal(moves, 1);
+    assert.equal(await files.get("user:a/home/file")?.text(), "附件");
+    assert.equal(await files.get("user:b/home/file")?.text(), "B 的附件");
+    assert.equal(scopedStorage("user:b").getItem(key), "B 的草稿");
+    assert.equal(scopedStorage("user:a").getItem(key), "访客草稿");
+    assert.equal(scopedStorage("guest").getItem(key), null);
+    assert.equal(storage.getItem(journalKey), null);
+    assert.equal(marker, undefined);
+  }
 });

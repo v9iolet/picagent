@@ -55,45 +55,77 @@ interface DraftClaim {
   entries: [string, string][];
 }
 
+function readClaim(area: string, saved: string): DraftClaim | null {
+  const claim = JSON.parse(saved);
+  if (Array.isArray(claim?.entries) && !claim.entries.length) return null;
+  if (typeof claim?.owner !== "string" || !claim.owner.startsWith("user:") ||
+      typeof claim.id !== "string" || !claim.id || !Array.isArray(claim.entries) ||
+      !claim.entries.every((pair: unknown) => Array.isArray(pair) && pair.length === 2 &&
+        typeof pair[0] === "string" && pair[0].startsWith("picagent:" + area + ":") &&
+        pair[0].endsWith(":guest") && typeof pair[1] === "string")) {
+    throw new Error("草稿恢复记录损坏");
+  }
+  return claim;
+}
+
+const pendingClaims = new Map<string, Promise<void>>();
+
 export async function claimGuestDraft(area: string, scope: DraftScope,
-  blobStore: Pick<typeof blobs, "movePrefix" | "deleteBlob"> = blobs) {
+  blobStore: Pick<typeof blobs, "withClaimTransaction"> = blobs) {
   if (!scope.startsWith("user:")) return;
   const key = claimKey(area);
 
-  async function finish(claim: DraftClaim) {
-    if (!claim.owner.startsWith("user:") || !claim.id || !claim.entries.every(([source, value]) =>
-      source.startsWith("picagent:" + area + ":") && source.endsWith(":guest") && typeof value === "string")) {
-      throw new Error("草稿恢复记录损坏");
-    }
-    const source = "guest/" + area + "/";
-    const target = claim.owner + "/" + area + "/";
-    if (!await blobStore.movePrefix(source, target, key, claim.id)) throw new Error("无法恢复本地草稿");
-
-    const desired = new Map(claim.entries.map(([source, value]) => [source.slice(0, -"guest".length) + claim.owner, value]));
-    for (const [destination, value] of desired) localStorage.setItem(destination, value);
-    for (const previous of areaKeys(area, claim.owner)) {
-      if (!desired.has(previous)) localStorage.removeItem(previous);
-    }
-    for (const [source, value] of claim.entries) {
-      if (localStorage.getItem(source) === value) localStorage.removeItem(source);
-    }
-    localStorage.removeItem(key);
-    await blobStore.deleteBlob(key);
-  }
-
   async function claimCurrentDraft() {
-    // Finish the recorded owner's migration before claiming newer guest input.
-    // Exceptions leave the journal intact and are handled by DraftBoundary.
-    const saved = localStorage.getItem(key);
-    if (saved !== null) await finish(JSON.parse(saved));
+    let recovering: boolean;
+    do {
+      recovering = false;
+      let journal = "";
+      // Both phases acquire the same IDB store before inspecting localStorage.
+      // A competing tab can help finish a committed move, but cannot elect a second owner.
+      await blobStore.withClaimTransaction(key, (marker, tx) => {
+        const saved = localStorage.getItem(key);
+        let claim = saved === null ? null : readClaim(area, saved);
+        if (claim) {
+          recovering = true;
+          journal = saved!;
+        } else {
+          if (saved !== null) {
+            localStorage.removeItem(key);
+            tx.clearMarker();
+          }
+          const entries: DraftClaim["entries"] = areaKeys(area, "guest").map(source => [source, localStorage.getItem(source)!]);
+          if (!entries.length) return;
+          claim = { id: createIdempotencyKey(), owner: scope, entries };
+          journal = JSON.stringify(claim);
+          localStorage.setItem(key, journal);
+        }
+        if (marker === claim.id) return;
+        tx.movePrefix("guest/" + area + "/", claim.owner + "/" + area + "/");
+        tx.setMarker(claim.id);
+      });
+      if (!journal) return;
 
-    const entries: DraftClaim["entries"] = areaKeys(area, "guest").map(source => [source, localStorage.getItem(source)!]);
-    if (!entries.length) return;
-    const claim = { id: createIdempotencyKey(), owner: scope, entries };
-    localStorage.setItem(key, JSON.stringify(claim));
-    await finish(claim);
+      await blobStore.withClaimTransaction(key, (marker, tx) => {
+        if (localStorage.getItem(key) !== journal) return;
+        const claim: DraftClaim = JSON.parse(journal);
+        if (marker !== claim.id) return;
+        const desired = new Map(claim.entries.map(([source, value]) => [source.slice(0, -"guest".length) + claim.owner, value]));
+        for (const [destination, value] of desired) localStorage.setItem(destination, value);
+        for (const previous of areaKeys(area, claim.owner)) {
+          if (!desired.has(previous)) localStorage.removeItem(previous);
+        }
+        for (const [source, value] of claim.entries) {
+          if (localStorage.getItem(source) === value) localStorage.removeItem(source);
+        }
+        localStorage.removeItem(key);
+        tx.clearMarker();
+      });
+    } while (recovering);
   }
 
-  if (navigator.locks?.request) await navigator.locks.request(key, claimCurrentDraft);
-  else await claimCurrentDraft();
+  const previous = pendingClaims.get(area);
+  const next = (previous ?? Promise.resolve()).catch(() => {}).then(claimCurrentDraft);
+  pendingClaims.set(area, next);
+  try { await next; }
+  finally { if (pendingClaims.get(area) === next) pendingClaims.delete(area); }
 }

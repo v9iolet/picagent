@@ -47,6 +47,7 @@ export function useHomeDraft() {
   const [pendingTxtFiles, updateTexts] = useState<PendingTxtAttachment[]>([]);
   const [restoring, setRestoring] = useState(Boolean(metadata.images.length || metadata.texts.length));
   const [error, setError] = useState("");
+  const [textError, setTextError] = useState("");
   const pending = useRef(Promise.resolve());
 
   useEffect(() => {
@@ -97,9 +98,8 @@ export function useHomeDraft() {
   }
 
   function setMessage(value: string) {
-    if (!(value.trim() ? messageStore.write(value) : messageStore.remove())) {
-      setError("浏览器未能保存文本，刷新前请检查本地存储空间与权限。");
-    }
+    const saved = value.trim() ? messageStore.write(value) : messageStore.remove();
+    setTextError(saved ? "" : "浏览器未能保存文本，刷新前请检查本地存储空间与权限。");
     updateMessage(value);
   }
   async function clear() {
@@ -108,5 +108,5 @@ export function useHomeDraft() {
     if (!attachmentStore.remove()) return;
     await files.clearBlobs();
   }
-  return { message, setMessage, pendingImages, setPendingImages, pendingTxtFiles, setPendingTxtFiles, restoring, error, flush: () => pending.current, clear };
+  return { message, setMessage, pendingImages, setPendingImages, pendingTxtFiles, setPendingTxtFiles, restoring, error: textError || error, flush: () => pending.current, clear };
 }

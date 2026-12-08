@@ -820,3 +820,73 @@ test("认领记录损坏时可跳过恢复，访客草稿保留供稍后重试",
   assert.equal(await page.getByLabel("新品商品信息输入").inputValue(), "");
   assert.equal(await page.evaluate(() => localStorage.getItem("picagent:home:message:guest")), "保留的草稿");
 });
+
+test("内网 HTTP 跨标签页并发认领时，迟到的标签页不能覆写账号草稿和附件", async t => {
+  const { page, url } = await fixture(t);
+  const other = await page.context().newPage();
+  await page.context().addInitScript(() => Object.defineProperty(navigator, "locks", { value: undefined }));
+  await Promise.all([page.goto(url), other.goto(url)]);
+  for (const secondOwner of ["user:a", "user:b"]) {
+    await page.evaluate(async () => {
+      const { scopedStorage, scopedBlobs, claimGuestDraft } = await import("/src/lib/draft-scope.ts");
+      const { createIdbBlobStore } = await import("/src/lib/draft-storage.ts");
+      const store = createIdbBlobStore({ dbName: "picagent-drafts", storeName: "blobs" });
+      const key = "picagent:home:message";
+      scopedStorage("guest").setItem(key, "访客输入");
+      scopedStorage("user:b").setItem(key, "B 的输入");
+      await scopedBlobs("guest", "home").putBlob("file", new Blob(["访客附件"]));
+      await scopedBlobs("user:b", "home").putBlob("file", new Blob(["B 的附件"]));
+      let resume;
+      const gate = new Promise(resolve => { resume = resolve; });
+      let prepared;
+      const ready = new Promise(resolve => { prepared = resolve; });
+      window.resumeClaim = resume;
+      window.claimFinished = claimGuestDraft("home", "user:a", {
+        async withClaimTransaction(...args) {
+          await store.withClaimTransaction(...args);
+          prepared();
+          await gate;
+        },
+      });
+      await ready;
+    });
+    await other.evaluate(async owner => {
+      const { claimGuestDraft, scopedStorage } = await import("/src/lib/draft-scope.ts");
+      await claimGuestDraft("home", owner);
+      scopedStorage("user:a").setItem("picagent:home:message", "新编辑");
+    }, secondOwner);
+    const result = await page.evaluate(async () => {
+      window.resumeClaim();
+      await window.claimFinished;
+      const { scopedStorage, scopedBlobs } = await import("/src/lib/draft-scope.ts");
+      return Promise.all(["user:a", "user:b", "guest"].map(async owner => [
+        scopedStorage(owner).getItem("picagent:home:message"),
+        await (await scopedBlobs(owner, "home").getBlob("file"))?.text(),
+      ]));
+    });
+    assert.deepEqual(result, [["新编辑", "访客附件"], ["B 的输入", "B 的附件"], [null, undefined]]);
+  }
+});
+
+test("首页文本草稿恢复写入后清除保存失败提示", async t => {
+  const { page, url } = await fixture(t);
+  await page.goto(url);
+  const input = page.getByLabel("新品商品信息输入");
+  await input.waitFor();
+  await page.evaluate(() => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "picagent:home:message:guest") {
+        Storage.prototype.setItem = save;
+        throw new DOMException("模拟空间不足", "QuotaExceededError");
+      }
+      return save.call(this, key, value);
+    };
+  });
+  const error = page.getByText("浏览器未能保存文本，刷新前请检查本地存储空间与权限。");
+  await input.fill("第一次保存");
+  await error.waitFor();
+  await input.fill("再次保存");
+  await error.waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => localStorage.getItem("picagent:home:message:guest")), "再次保存");
+});
