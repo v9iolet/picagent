@@ -6,7 +6,7 @@ import type { UploadFile } from "./types.js";
 import type { StudioDependencies } from "./app-dependencies.js";
 import { createRouter, isApiPathname } from "./http/router.js";
 import { trustProxyFromEnv, type ConnectionMeta, type RequestHeaders } from "./auth/request-meta.js";
-import { isAuthPathname, publicAuthRoute } from "./routes/auth-routes.js";
+import { isAuthPathname, protectedAuthRoute, publicAuthRoute } from "./routes/auth-routes.js";
 import { createStudioServices } from "./services/studio-services.js";
 import { registerSuiteRoutes } from "./routes/suite-routes.js";
 import { registerReverseRoutes } from "./routes/reverse-routes.js";
@@ -90,6 +90,8 @@ export function createSuiteStudioApp(deps: StudioDependencies): SuiteStudioApp {
   }
 
   async function dispatchBusinessRequest(method: string, path: string, options: RequestOptions = {}): Promise<AppResponse> {
+    const accountRoute = protectedAuthRoute(method, path.split("?", 1)[0]);
+    if (accountRoute) return accountRoute(deps.authService, options, trustProxy);
     const routed = router.handle(method, path, options);
     if (routed) return routed;
     if (/^\/api\/listing-copies(?:[/?]|$)/.test(path)) return services.listing.request(method, path, options.body);

@@ -1,3 +1,6 @@
+import { createSuiteStudioApp } from "../server/app.js";
+import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
+import { MemoryStorage } from "../server/storage/memory-storage.js";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -15,12 +18,26 @@ function isolatedDatabase(client: Client, schema: string) {
   // Concurrent repository calls share one transaction. Queue individual statements, so their
   // continuations may interleave without issuing parallel queries on a single pg Client.
   let pending = Promise.resolve();
-  return {
+  const db = {
     query<Row extends QueryResultRow>(sql: string, values?: unknown[]) {
       assert.doesNotMatch(sql, /\bpublic\b"?\s*\.|\b(?:COMMIT|ROLLBACK|ABORT|END\s+(?:TRANSACTION|WORK)|SET\s+(?:LOCAL\s+|SESSION\s+)?search_path)\b|(?:^|;)\s*END\s*;/i);
       const result = pending.then(() => client.query<Row>(sql.replace(/\bsuite_workbench\b/g, schema), values));
       pending = result.then(() => {}, () => {});
       return result;
+    },
+  };
+  return {
+    ...db,
+    async connect() {
+      return {
+        query<Row extends QueryResultRow>(sql: string, values?: unknown[]) {
+          if (sql === "BEGIN") return client.query<Row>("SAVEPOINT auth_operation");
+          if (sql === "COMMIT") return client.query<Row>("RELEASE SAVEPOINT auth_operation");
+          if (sql === "ROLLBACK") return client.query<Row>("ROLLBACK TO SAVEPOINT auth_operation");
+          return db.query<Row>(sql, values);
+        },
+        release() {},
+      };
     },
   };
 }
@@ -36,6 +53,7 @@ async function withAuthSchema(run: (db: ReturnType<typeof isolatedDatabase>, sch
       await client.query(`SET LOCAL search_path TO ${schema}`);
       const db = isolatedDatabase(client, schema);
       await db.query(await readFile(migration, "utf8"));
+      await db.query(await readFile(new URL("../db/migrations/061_multi_user_auth.sql", import.meta.url), "utf8"));
       await run(db, schema);
     } finally {
       await client.query("ROLLBACK");
@@ -134,5 +152,46 @@ test("PG consumes a captcha once, distinguishes expiry and stores only hashes th
     assert.equal((await service.authenticateHeaders(other)).authenticated, true);
     time = Date.parse(second.expiresAt);
     assert.deepEqual(await service.authenticateHeaders(other), { authenticated: false, user: null });
+  });
+});
+
+test("061 permanently reserves soft-deleted identities and blocks disabled or deleted accounts and sessions", { skip }, async () => {
+  await withAuthSchema(async db => {
+    const repo = new PostgresAuthRepository(db);
+    let emailCode = "";
+    const service = new AuthService(repo, { generateCaptchaCode: () => "AB2Z",
+      emailSender: { async send(_to, _purpose, code) { emailCode = code; } } });
+    const app = createSuiteStudioApp({ repository: new MemorySuiteRepository(), storage: new MemoryStorage(), authService: service });
+    async function challenge() {
+      return { captchaCode: "AB2Z", captchaId: (await service.createCaptcha()).captchaId };
+    }
+    const email = "other@example.org";
+    const password = "example-password";
+    const username = "other";
+    await service.sendCode({ ...await challenge(), email, purpose: "register" }, {});
+    const stored = await db.query("SELECT id, code_hash FROM suite_workbench.auth_email_codes");
+    assert.equal(stored.rows[0].code_hash, createHash("sha256").update(`${stored.rows[0].id}:${email}:register:${emailCode}`).digest("hex"));
+    await assert.rejects(service.register({ email, password, username, emailCode: "wrong" }, {}), { code: "INVALID_EMAIL_CODE" });
+    assert.equal((await db.query("SELECT attempt_count FROM suite_workbench.auth_email_codes")).rows[0].attempt_count, 1);
+    const signedIn = await service.register({ email, password, username, emailCode }, {});
+    const headers = { cookie: signedIn.setCookie.split(";")[0] };
+    assert.equal((await service.authenticateHeaders(headers)).authenticated, true);
+    await db.query("UPDATE suite_workbench.auth_users SET status='disabled'");
+    const disabled = await app.request("POST", "/api/auth/login", { body: { identifier: email, password, ...await challenge() } });
+    assert.equal(disabled.status, 403);
+    assert.ok("error" in disabled.body && disabled.body.error.code === "ACCOUNT_DISABLED");
+    assert.equal((await app.request("GET", "/api/suites", { headers })).status, 401);
+    await assert.rejects(service.resetPassword({ email, newPassword: password, emailCode }), { code: "ACCOUNT_DISABLED" });
+    await db.query("UPDATE suite_workbench.auth_users SET status='active', deleted_at=now()");
+    const deleted = await app.request("POST", "/api/auth/login", { body: { username, password, ...await challenge() } });
+    assert.equal(deleted.status, 401);
+    assert.ok("error" in deleted.body && deleted.body.error.code === "INVALID_CREDENTIALS");
+    assert.equal((await app.request("GET", "/api/suites", { headers })).status, 401);
+    for (const [name, mail] of [[username.toUpperCase(), "unused@example.org"], ["unused", email.toUpperCase()]]) {
+      await assert.rejects(repo.transaction(tx => tx.createUser(name, null, mail, "fixture", new Date())), { status: 409 });
+    }
+    emailCode = "";
+    await service.sendCode({ ...await challenge(), email, purpose: "reset_password" }, {});
+    assert.equal(emailCode, "");
   });
 });

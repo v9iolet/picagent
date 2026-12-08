@@ -1,4 +1,19 @@
 export const authErrorMessages = {
+  INVALID_AUTH_INPUT: "账号信息格式不正确",
+  INVALID_EMAIL_CODE: "邮箱验证码错误或已使用",
+  EMAIL_CODE_REQUIRED: "请输入邮箱验证码",
+  EMAIL_CODE_EXPIRED: "邮箱验证码已过期",
+  EMAIL_CODE_COOLDOWN: "验证码发送过于频繁，请稍后再试",
+  TOO_MANY_EMAIL_CODE_REQUESTS: "验证码请求过多，请稍后再试",
+  EMAIL_ALREADY_IN_USE: "该邮箱已被注册或不可用",
+  USERNAME_ALREADY_IN_USE: "该用户名已被使用",
+  USER_EMAIL_NOT_BOUND: "当前账号尚未绑定邮箱",
+  USER_EMAIL_ALREADY_BOUND: "当前账号已绑定邮箱",
+  INVALID_CURRENT_PASSWORD: "原密码错误",
+  SAME_PASSWORD: "新密码不能与原密码相同",
+  ACCOUNT_DISABLED: "该账号已被管理员禁用，请联系管理员",
+  EMAIL_SERVICE_NOT_CONFIGURED: "邮件验证服务未配置，请联系管理员",
+  EMAIL_DELIVERY_FAILED: "验证邮件发送失败，请稍后重试",
   UNAUTHORIZED: "请先登录后再访问",
   INVALID_CREDENTIALS: "账号或密码错误",
   CAPTCHA_REQUIRED: "请输入图形验证码",
@@ -7,3 +22,9 @@ export const authErrorMessages = {
   TOO_MANY_LOGIN_ATTEMPTS: "登录尝试次数过多，请稍后再试",
   AUTH_FIELDS_REQUIRED: "请输入账号、密码和验证码",
 };
+
+export class AuthError extends Error {
+  constructor(readonly code: keyof typeof authErrorMessages, readonly status = 400, readonly details?: Record<string, unknown>) {
+    super(authErrorMessages[code]);
+  }
+}

@@ -1,10 +1,7 @@
 import { getJson, postJson } from "./http.js";
 
-export interface ApiAuthUser {
-  id: string;
-  username: string;
-  role: "admin";
-}
+export type { AuthUser as ApiAuthUser } from "../../shared/auth.js";
+import type { AuthUser as ApiAuthUser } from "../../shared/auth.js";
 
 export interface ApiAuthSession {
   authEnabled: boolean;
@@ -20,12 +17,11 @@ export interface ApiCaptchaChallenge {
   ttlSeconds: number;
 }
 
-export interface ApiLoginInput {
-  username: string;
+export type ApiLoginInput = ({ username: string } | { identifier: string }) & {
   password: string;
   captchaId: string;
   captchaCode: string;
-}
+};
 
 export interface ApiLoginResult {
   authenticated: true;
