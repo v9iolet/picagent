@@ -1,3 +1,4 @@
+import { createIdempotencyKey } from "../api/http";
 import { createIdbBlobStore, type KeepBlobKeysInput, type StorageLike } from "./draft-storage";
 
 export type DraftScope = "guest" | "offline" | `user:${string}`;
@@ -41,7 +42,11 @@ function areaKeys(area: string, scope: DraftScope) {
 const claimKey = (area: string) => "picagent:claim:" + area;
 
 export function hasPendingClaim(area: string) {
-  return Boolean(localStorage.getItem(claimKey(area))) || areaKeys(area, "guest").length > 0;
+  try {
+    return Boolean(localStorage.getItem(claimKey(area))) || areaKeys(area, "guest").length > 0;
+  } catch {
+    return false;
+  }
 }
 
 interface DraftClaim {
@@ -50,23 +55,19 @@ interface DraftClaim {
   entries: [string, string][];
 }
 
-export async function claimGuestDraft(area: string, scope: DraftScope) {
+export async function claimGuestDraft(area: string, scope: DraftScope,
+  blobStore: Pick<typeof blobs, "movePrefix" | "deleteBlob"> = blobs) {
   if (!scope.startsWith("user:")) return;
   const key = claimKey(area);
-  await navigator.locks.request(key, async () => {
-    // The journal pins the original recipient even when another account opens the
-    // page after a crash between the IndexedDB commit and the WebStorage writes.
-    const saved = localStorage.getItem(key);
-    const claim: DraftClaim = saved ? JSON.parse(saved) : {
-      id: crypto.randomUUID(),
-      owner: scope,
-      entries: areaKeys(area, "guest").map(source => [source, localStorage.getItem(source)!]),
-    };
-    if (!claim.entries.length) return;
-    if (!saved) localStorage.setItem(key, JSON.stringify(claim));
+
+  async function finish(claim: DraftClaim) {
+    if (!claim.owner.startsWith("user:") || !claim.id || !claim.entries.every(([source, value]) =>
+      source.startsWith("picagent:" + area + ":") && source.endsWith(":guest") && typeof value === "string")) {
+      throw new Error("草稿恢复记录损坏");
+    }
     const source = "guest/" + area + "/";
     const target = claim.owner + "/" + area + "/";
-    if (!await blobs.movePrefix(source, target, key, claim.id)) throw new Error("无法恢复本地草稿，请刷新重试。");
+    if (!await blobStore.movePrefix(source, target, key, claim.id)) throw new Error("无法恢复本地草稿");
 
     const desired = new Map(claim.entries.map(([source, value]) => [source.slice(0, -"guest".length) + claim.owner, value]));
     for (const [destination, value] of desired) localStorage.setItem(destination, value);
@@ -77,6 +78,22 @@ export async function claimGuestDraft(area: string, scope: DraftScope) {
       if (localStorage.getItem(source) === value) localStorage.removeItem(source);
     }
     localStorage.removeItem(key);
-    await blobs.deleteBlob(key);
-  });
+    await blobStore.deleteBlob(key);
+  }
+
+  async function claimCurrentDraft() {
+    // Finish the recorded owner's migration before claiming newer guest input.
+    // Exceptions leave the journal intact and are handled by DraftBoundary.
+    const saved = localStorage.getItem(key);
+    if (saved !== null) await finish(JSON.parse(saved));
+
+    const entries: DraftClaim["entries"] = areaKeys(area, "guest").map(source => [source, localStorage.getItem(source)!]);
+    if (!entries.length) return;
+    const claim = { id: createIdempotencyKey(), owner: scope, entries };
+    localStorage.setItem(key, JSON.stringify(claim));
+    await finish(claim);
+  }
+
+  if (navigator.locks?.request) await navigator.locks.request(key, claimCurrentDraft);
+  else await claimCurrentDraft();
 }

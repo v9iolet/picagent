@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useDraftScope } from "../../context/DraftBoundary";
+import { createTextStorageStore, createWebStorageStore } from "../../lib/draft-storage";
 import { scopedBlobs, scopedStorage } from "../../lib/draft-scope";
 import type { ProductCardSupplierImageDraft } from "../products/ProductCardEditorForm";
 import type { PendingTxtAttachment } from "./onboarding-attachments";
@@ -28,10 +29,19 @@ async function asDataUrl(blob?: Blob) {
 
 export function useHomeDraft() {
   const scope = useDraftScope();
-  const [storage] = useState(() => scopedStorage(scope));
+  const [messageStore] = useState(() => createTextStorageStore({ storage: scopedStorage(scope), key: messageKey }));
+  const [attachmentStore] = useState(() => createWebStorageStore<Attachments>({
+    storage: scopedStorage(scope), key: filesKey,
+    decode(raw) {
+      const data = raw as Partial<Attachments> | null;
+      return Array.isArray(data?.images) && Array.isArray(data.texts)
+        && [...data.images, ...data.texts].every(item => typeof item?.localId === "string" && typeof item.filename === "string")
+        ? { images: data.images, texts: data.texts } : null;
+    },
+  }));
   const [files] = useState(() => scopedBlobs(scope, "home"));
-  const [message, updateMessage] = useState(() => storage.getItem(messageKey) ?? "");
-  const [metadata] = useState<Attachments>(() => JSON.parse(storage.getItem(filesKey) ?? "null") ?? empty);
+  const [message, updateMessage] = useState(() => messageStore.read() ?? "");
+  const [metadata] = useState<Attachments>(() => attachmentStore.read() ?? empty);
   const meta = useRef(metadata);
   const [pendingImages, updateImages] = useState<ProductCardSupplierImageDraft[]>([]);
   const [pendingTxtFiles, updateTexts] = useState<PendingTxtAttachment[]>([]);
@@ -61,8 +71,8 @@ export function useHomeDraft() {
     meta.current = next;
     pending.current = pending.current.catch(() => {}).then(async () => {
       if (additions.size && !await files.putBlobs(additions)) throw new Error("本地附件未能保存，请重试。");
-      if (next.images.length || next.texts.length) storage.setItem(filesKey, JSON.stringify(next));
-      else storage.removeItem(filesKey);
+      const saved = next.images.length || next.texts.length ? attachmentStore.write(next) : attachmentStore.remove();
+      if (!saved) throw new Error("浏览器未能保存附件列表，请检查存储空间与权限。");
       await files.pruneBlobs(new Set([...next.images, ...next.texts].map(item => item.localId)));
     });
     void pending.current.catch(err => setError(err.message));
@@ -87,14 +97,15 @@ export function useHomeDraft() {
   }
 
   function setMessage(value: string) {
-    if (value.trim()) storage.setItem(messageKey, value);
-    else storage.removeItem(messageKey);
+    if (!(value.trim() ? messageStore.write(value) : messageStore.remove())) {
+      setError("浏览器未能保存文本，刷新前请检查本地存储空间与权限。");
+    }
     updateMessage(value);
   }
   async function clear() {
     await pending.current;
-    storage.removeItem(filesKey);
-    storage.removeItem(messageKey);
+    messageStore.remove();
+    if (!attachmentStore.remove()) return;
     await files.clearBlobs();
   }
   return { message, setMessage, pendingImages, setPendingImages, pendingTxtFiles, setPendingTxtFiles, restoring, error, flush: () => pending.current, clear };

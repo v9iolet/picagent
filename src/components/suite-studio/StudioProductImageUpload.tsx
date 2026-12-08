@@ -55,7 +55,9 @@ export function StudioProductImageUpload<T extends OriginalPreview>({ images, bu
         {images.map((im) => (
           <div className="ss-thumb" key={im.id} draggable={Boolean(reorder) && !busy}
             onDragStart={event => event.dataTransfer.setData("text/plain", im.id)}
+            onDragEnd={() => setDrag(false)}
             onDrop={event => {
+              setDrag(false);
               const from = event.dataTransfer.getData("text/plain");
               if (from && reorder && !busy) { event.preventDefault(); event.stopPropagation(); reorder(from, im.id); }
             }}>

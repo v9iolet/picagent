@@ -46,7 +46,7 @@ export function ModelSettingsMessage({ message, code = "" }: { message: string; 
 }
 
 export function MissingModelNotice({ required }: { required: ModelCapability[] }) {
-  const { modelSettings, refreshModelSettings } = useModelSettings();
+  const { modelSettings, loading, error, refreshModelSettings } = useModelSettings();
   const missing = modelSettings ? required.filter(capability => !modelSettings.preferences[capability]) : [];
   const needsRefresh = missing.length > 0;
   useEffect(() => {
@@ -56,6 +56,6 @@ export function MissingModelNotice({ required }: { required: ModelCapability[] }
     return () => window.removeEventListener("focus", refresh);
   }, [needsRefresh, refreshModelSettings]);
   const labels = { image: "生图", vision: "视觉", video: "视频" };
-  return missing.length ? <p role="status" className="ss-note"><ModelSettingsMessage
+  return !loading && !error && missing.length > 0 ? <p role="status" className="ss-note"><ModelSettingsMessage
     message={`尚未配置默认${missing.map(capability => labels[capability]).join("与")}模型`} /></p> : null;
 }

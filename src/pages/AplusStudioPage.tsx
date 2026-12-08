@@ -9,7 +9,7 @@ import {
   APLUS_SIZE_PRESETS, isAplusPlanStale, normalizeAplusLanguage, validateAplusSizePresets,
 } from "../../shared/aplus";
 import { ApiHttpError, createIdempotencyKey, fetchApiResponse, productCardsApi, suiteApi, type ApiImage } from "../api/client";
-import { usePlatforms, useModelSettings } from "../context/AppConfigContext";
+import { modelSettingsReadNotice, usePlatforms, useModelSettings } from "../context/AppConfigContext";
 import { AppShell } from "../components/AppShell";
 import { GenerationHistoryDrawer } from "../components/generation-history/GenerationHistoryDrawer";
 import { formatHistoryTime } from "../components/generation-history/history-model";
@@ -93,7 +93,8 @@ function AplusWorkspace({
   const pending = usePendingOriginals("aplus");
   const scope = useDraftScope();
   const { guest, allowAction } = useGuestPreview();
-  const { modelSettings } = useModelSettings();
+  const settings = useModelSettings();
+  const { modelSettings } = settings;
   const [savedDraft] = useState(() => {
     const saved = readAplusWorkspace();
     return saved?.routeKey === routeKey ? saved.draft : null;
@@ -300,11 +301,19 @@ function AplusWorkspace({
     return result.images;
   }
 
+  function hasVisionModel() {
+    if (scope === "offline") return true;
+    const reason = modelSettingsReadNotice(settings) || (!modelSettings?.preferences.vision ? "请先配置默认视觉模型" : "");
+    if (reason) {
+      setNotice(reason);
+      if (settings.error) void settings.refreshModelSettings();
+    }
+    return !reason;
+  }
+
   function startPlan() {
     if (!allowAction(navigate)) return;
-    if (scope !== "offline" && !modelSettings?.preferences.vision) {
-      setNotice("请先配置默认视觉模型"); return;
-    }
+    if (!hasVisionModel()) return;
     if (!canPlan) return;
     void act("plan", async () => {
       const payload = makeAplusPayload(config, await preparedImages());
@@ -318,10 +327,7 @@ function AplusWorkspace({
   function aiWrite() {
     if (!allowAction(navigate)) return;
     if (busy || !(images.length + pending.entries.length) || !profile || !config.productCard) return;
-    if (scope !== "offline" && !modelSettings?.preferences.vision) {
-      setNotice("请先配置默认视觉模型");
-      return;
-    }
+    if (!hasVisionModel()) return;
     void act("ai-write", async () => {
       const { productInfo, truncated } = await aplusApi.aiWrite(makeAplusAiWritePayload(config, await preparedImages()));
       const current = draftRef.current;
@@ -528,6 +534,7 @@ function AplusWorkspace({
               <button type="button" disabled={Boolean(action)} onClick={() => { pending.clear(); onNew(); }}>＋ 新建</button>
             </div>
           </header>
+          {pending.storageError && <p role="alert">{pending.storageError}</p>}
           {notice && (
             <div className="ss-note" role="status">
               <span><ModelSettingsMessage message={notice} /></span>

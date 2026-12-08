@@ -1,23 +1,29 @@
 import { useEffect, useRef, useState } from "react";
 import { createIdempotencyKey, suiteApi, type ApiImage } from "../api/client";
 import { useDraftScope } from "../context/DraftBoundary";
+import { createWebStorageStore } from "../lib/draft-storage";
 import { scopedBlobs, scopedStorage } from "../lib/draft-scope";
 
 export type OriginalPreview = Pick<ApiImage, "id" | "originalFilename" | "thumbnailPreviewUrl">;
 interface Original { id: string; filename: string }
 export function usePendingOriginals(area: string) {
   const scope = useDraftScope();
-  const [storage] = useState(() => scopedStorage(scope));
+  const [metadata] = useState(() => createWebStorageStore<Original[]>({
+    storage: scopedStorage(scope), key: "picagent:" + area + ":pending-originals",
+    decode: raw => Array.isArray(raw) && raw.every(item =>
+      typeof item?.id === "string" && typeof item.filename === "string") ? raw : null,
+  }));
+  const [storageError, setStorageError] = useState("");
   const [blobs] = useState(() => scopedBlobs(scope, area));
-  const key = "picagent:" + area + ":pending-originals";
-  const [entries, setEntries] = useState<Original[]>(() => JSON.parse(storage.getItem(key) ?? "[]"));
+  const [entries, setEntries] = useState<Original[]>(() => metadata.read() ?? []);
   const [images, setImages] = useState<OriginalPreview[]>([]);
   const latest = useRef(entries);
   function save(next: Original[]) {
-    if (next.length) storage.setItem(key, JSON.stringify(next));
-    else storage.removeItem(key);
+    const saved = next.length ? metadata.write(next) : metadata.remove();
+    setStorageError(saved ? "" : "浏览器未能保存原图列表，刷新前请检查本地存储空间与权限。");
     latest.current = next;
     setEntries(next);
+    return saved;
   }
   useEffect(() => {
     let active = true;
@@ -42,8 +48,7 @@ export function usePendingOriginals(area: string) {
     save([...latest.current, ...added]);
   }
   function remove(id: string) {
-    save(latest.current.filter(item => item.id !== id));
-    void blobs.deleteBlob(id);
+    if (save(latest.current.filter(item => item.id !== id))) void blobs.deleteBlob(id);
   }
   function reorder(from: string, to: string) {
     const items = latest.current.slice();
@@ -55,7 +60,7 @@ export function usePendingOriginals(area: string) {
   }
   function clear() {
     const previous = latest.current;
-    save([]);
+    if (!save([])) return;
     for (const item of previous) void blobs.deleteBlob(item.id);
   }
   async function upload(name: string) {
@@ -70,10 +75,10 @@ export function usePendingOriginals(area: string) {
         uploaded.push(await suiteApi.upload(suite.id, new File([blob], item.filename, { type: blob.type }), uploaded.length + 1));
       }
     } catch (error) {
-      await suiteApi.delete(suite.id);
+      await suiteApi.delete(suite.id).catch(() => undefined);
       throw error;
     }
     return { suiteId: suite.id, images: uploaded };
   }
-  return { images, entries, add, remove, reorder, clear, upload };
+  return { images, entries, storageError, add, remove, reorder, clear, upload };
 }

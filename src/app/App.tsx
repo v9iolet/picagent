@@ -1,6 +1,6 @@
 import { DraftBoundary, DraftStoresProvider } from "../context/DraftBoundary";
 import { AppShell } from "../components/AppShell";
-import { authLink, isAdminPath, isAuthPath, isPreviewPath } from "../context/auth-navigation";
+import { NavigationContext, authLink, isAdminPath, isAuthPath, isPreviewPath } from "../context/auth-navigation";
 import { ToastProvider } from "../components/ui/ToastProvider";
 import { AppConfigProvider } from "../context/AppConfigContext";
 import { AuthProvider, sanitizeNextPath, useAuth } from "../context/AuthContext";
@@ -90,7 +90,7 @@ function GuardedApp() {
     </AppShell>
   );
   const area = draftAreaForPath(path);
-  return <Suspense fallback={loading}>
+  return <NavigationContext.Provider value={navigate}><Suspense fallback={loading}>
     {auth.authEnabled && onAuthPage
       ? <LoginPage key={path} path={path} reason={new URLSearchParams(search).get("reason")} nextPath={nextPath} navigate={navigate} />
       : <AppConfigProvider key={auth.user?.id ?? (auth.authEnabled ? "guest" : "offline")}>
@@ -100,7 +100,7 @@ function GuardedApp() {
             </DraftBoundary>
           </DraftStoresProvider>
         </AppConfigProvider>}
-  </Suspense>;
+  </Suspense></NavigationContext.Provider>;
 }
 
 function RoutePage({ path, search, navigate }: {

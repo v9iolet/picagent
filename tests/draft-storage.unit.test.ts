@@ -172,3 +172,39 @@ test("草稿键区分访客、离线与每个账号，删除只影响当前分�
   scopedStorage("guest").removeItem("draft");
   assert.deepEqual(scopes.map(scope => scopedStorage(scope).getItem("draft")), ["offline", null, "user:a", "user:b"]);
 });
+
+test("内网 HTTP 缺少 Web Locks 和 randomUUID 时仍可认领访客草稿", async t => {
+  const { claimGuestDraft, scopedStorage } = await import("../src/lib/draft-scope");
+  const storage = {
+    getItem(key: string) { return Object.hasOwn(this, key) ? Reflect.get(this, key) : null; },
+    setItem(key: string, value: string) { Reflect.set(this, key, value); },
+    removeItem(key: string) { Reflect.deleteProperty(this, key); },
+  };
+  for (const [key, value] of Object.entries({ navigator: {}, crypto: {}, localStorage: storage })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, key, original);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+  }
+
+  const key = "picagent:home:message";
+  scopedStorage("guest").setItem(key, "访客草稿");
+  let moved = false;
+  await claimGuestDraft("home", "user:a", {
+    async movePrefix(from, to, journal, id) {
+      assert.equal(from, "guest/home/");
+      assert.equal(to, "user:a/home/");
+      assert.equal(JSON.parse(storage.getItem(journal)).id, id);
+      assert.ok(id);
+      moved = true;
+      return true;
+    },
+    async deleteBlob() {},
+  });
+  assert.ok(moved);
+  assert.equal(scopedStorage("user:a").getItem(key), "访客草稿");
+  assert.equal(scopedStorage("guest").getItem(key), null);
+  assert.equal(storage.getItem("picagent:claim:home"), null);
+});

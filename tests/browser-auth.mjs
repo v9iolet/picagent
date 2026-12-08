@@ -1,3 +1,6 @@
+import { runWithOwnerUserId } from "../server/auth/request-actor.js";
+import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
+import { emptyProductCardFields } from "../shared/product-card.js";
 import { MemoryPlatformRepository } from "../server/repositories/memory-platform-repository.js";
 import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
 import { createRoleSessions } from "./role-sessions-fixture.js";
@@ -525,12 +528,51 @@ test("管理员从左侧用户管理完成开户、筛选、改密、禁用启�
   assert.equal(await row.getByRole("button").count(), 0);
 });
 
+test("访客从空态和写操作进入对应认证页，爆款视频辅助操作保留当前文档", async t => {
+  const { page, url } = await fixture(t, { viralVideoRepository: new MemoryViralVideoRepository() });
+  const goto = path => page.goto(new URL(path, url).href);
+  await goto("/assets");
+  await page.evaluate(() => { window.beforeEmptyStateLink = true; });
+  await page.locator(".guest-preview").getByRole("link", { name: "注册账号" }).click();
+  await page.waitForURL(new URL("/register?next=%2Fassets", url).href);
+  assert.equal(await page.evaluate(() => window.beforeEmptyStateLink), true);
+  const button = name => page.getByRole("button", { name, exact: true });
+  for (const [path, name] of [["/products", "新建商品卡"], ["/settings", "新增渠道"], ["/create/canvas", "新建空白画布"]]) {
+    await goto(path);
+    await button(name).click();
+    await page.waitForURL(new URL("/login?next=" + encodeURIComponent(path) + "&reason=action", url).href);
+  }
+  for (const action of ["AI 帮写", "AI 生成达人", "上传达人", "管理/新增钩子"]) {
+    await goto("/create/viral-video");
+    await page.evaluate(() => { window.beforeGuestAction = true; });
+    if (action === "上传达人") {
+      await button("我的达人").click();
+      await page.locator(".creator-upload").click();
+    } else if (action === "AI 生成达人") {
+      await button(action).click();
+      await page.locator(".creator-section > button").filter({ hasText: action }).click();
+    } else {
+      if (action === "管理/新增钩子") await page.getByText("开头钩子库", { exact: true }).click();
+      await button(action).click();
+    }
+    await page.waitForURL(new URL("/login?next=%2Fcreate%2Fviral-video&reason=action", url).href);
+    assert.equal(await page.evaluate(() => window.beforeGuestAction), true);
+  }
+});
+
 test("访客预览仅访问公开接口，五个入口刷新、登录认领与换号恢复草稿", async t => {
   const roles = await createRoleSessions();
   const repository = new MemorySuiteRepository();
   const storage = new MemoryStorage();
+  const cards = new MemoryProductCardRepository();
+  const reader = await roles.repo.findUserByUsername("reader");
+  const date = new Date().toISOString();
+  const card = await runWithOwnerUserId(reader.id, () => cards.create({
+    id: crypto.randomUUID(), fields: { ...emptyProductCardFields(), name: "测试商品卡" },
+    status: "published", revision: 1, images: [], sourceSessionId: null, createdAt: date, updatedAt: date,
+  }));
   const { page, url, calls } = await fixture(t, {
-    repository, storage,
+    repository, storage, productCardRepository: cards,
     platformRepository: new MemoryPlatformRepository([{ code: "amazon", name: "Amazon", marketScope: "overseas", sortOrder: 1, mainImageBackground: "pure_white_required" }]),
     authService: roles.service, viralVideoRepository: new MemoryViralVideoRepository(),
     modelSettings: new ModelSettings(new MemoryModelSettingsRepository()),
@@ -658,20 +700,69 @@ test("访客预览仅访问公开接口，五个入口刷新、登录认领与�
   await page.getByRole("button", { name: /一键生成套图/ }).click();
   assert.deepEqual(writes, []);
   await image.waitFor();
+  await goto("/create/aplus");
+  await image.waitFor();
+  await page.getByText(/尚未配置默认.*模型/).waitFor();
+  await page.getByRole("button", { name: "生成策划方案" }).click();
+  await page.getByText("请先配置默认视觉模型", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "关闭提示" }).click();
+  await page.getByRole("button", { name: /选择商品信息卡/ }).click();
+  const picker = page.getByRole("dialog", { name: "选择商品信息卡" });
+  await picker.locator(`[data-picker-card-id="${card.id}"]`).click();
+  await picker.getByRole("button", { name: "确认选择" }).click();
+  await page.getByRole("button", { name: "AI 帮写" }).click();
+  await page.getByText("请先配置默认视觉模型", { exact: false }).waitFor();
+  assert.deepEqual(writes, []);
   const reference = { channelId: "test", modelId: "offline" };
-  await page.route("**/api/model-settings", route => route.fulfill({ json: {
-    data: { channels: [], preferences: { image: reference, vision: reference, video: null } },
-  } }));
   for (const [path, action, endpoint] of [
     ["/create/suite", /一键生成套图/, "/api/suites/one-click-generate"],
     ["/create/aplus", "生成策划方案", "/api/aplus"],
   ]) {
     const start = calls.length;
+    const settingsGate = Promise.withResolvers();
+    const modelRoute = "**/api/model-settings";
+    await page.route(modelRoute, async route => {
+      await settingsGate.promise;
+      await route.fulfill({ json: {
+        data: { channels: [], preferences: { image: reference, vision: reference, video: null } },
+      } });
+    });
     await goto(path);
     await image.waitFor();
+    assert.equal(await page.getByLabel("商品卖点与生成要求").inputValue(), "测试草稿 " + path);
+    const settingsRead = page.waitForResponse(res => new URL(res.url()).pathname === "/api/model-settings");
+    try {
+      await page.getByRole("button", { name: action }).click();
+      await page.getByText("正在读取模型设置，请稍后再试。").waitFor();
+      assert.equal(await page.getByText(/请先配置默认|尚未配置默认/).count(), 0);
+      assert.equal(new URL(page.url()).pathname, path);
+    } finally { settingsGate.resolve(); }
+    await settingsRead;
+    if (path === "/create/suite") {
+      let attempts = 0;
+      const uploadPath = "**/input-images";
+      await page.route(uploadPath, route => {
+        if (route.request().method() === "POST" && ++attempts === 2) {
+          return route.fulfill({ status: 500, json: { error: { message: "第二张上传失败" } } });
+        }
+        return route.continue();
+      });
+      const deletion = page.waitForResponse(res => res.request().method() === "DELETE" && /\/api\/suites\/[^/]+$/.test(new URL(res.url()).pathname));
+      await page.getByRole("button", { name: action }).click();
+      assert.ok((await deletion).ok());
+      await page.getByText("第二张上传失败").waitFor();
+      assert.equal(attempts, 2);
+      assert.deepEqual(await runWithOwnerUserId(reader.id, () => repository.listSuites()), []);
+      await page.unroute(uploadPath);
+      await goto(path);
+      await image.waitFor();
+      assert.equal(await page.locator(".ss-thumb").count(), 2);
+      assert.equal(await page.getByLabel("商品卖点与生成要求").inputValue(), "测试草稿 " + path);
+    }
     const generated = page.waitForRequest(req => req.method() === "POST" && new URL(req.url()).pathname === endpoint);
     await page.getByRole("button", { name: action }).click();
     const payload = (await generated).postDataJSON();
+    await page.unroute(modelRoute);
     assert.ok(payload.suiteId);
     const originals = await repository.getInputImages(payload.suiteId);
     assert.deepEqual(originals.map(img => img.originalFilename), path === "/create/suite"
@@ -682,7 +773,7 @@ test("访客预览仅访问公开接口，五个入口刷新、登录认领与�
   assert.deepEqual(errors, []);
 });
 
-test("草稿认领在浏览器中断后只恢复到原账号，保留后续访客附件", async t => {
+test("草稿认领中断后先恢复到原账号，再认领后续访客输入与附件", async t => {
   const { page, url } = await fixture(t);
   await page.goto(url);
   const result = await page.evaluate(async () => {
@@ -708,8 +799,24 @@ test("草稿认领在浏览器中断后只恢复到原账号，保留后续访�
     return {
       error, a: scopedStorage("user:a").getItem(key), b: scopedStorage("user:b").getItem(key),
       guest: guest.getItem(key), first: await (await scopedBlobs("user:a", "home").getBlob("first"))?.text(),
-      second: await (await guestFiles.getBlob("second"))?.text(),
+      second: await (await scopedBlobs("user:b", "home").getBlob("second"))?.text(),
+      guestFile: await guestFiles.getBlob("second"),
     };
   });
-  assert.deepEqual(result, { error: "QuotaExceededError", a: "第一份草稿", b: null, guest: "新的访客输入", first: "first", second: "second" });
+  assert.deepEqual(result, { error: "QuotaExceededError", a: "第一份草稿", b: "新的访客输入", guest: null, first: "first", second: "second", guestFile: null });
+});
+
+test("认领记录损坏时可跳过恢复，访客草稿保留供稍后重试", async t => {
+  const { reader, service } = await createRoleSessions();
+  const { page, url } = await fixture(t, { authService: service });
+  const [name, value] = reader.cookie.split("=");
+  await page.context().addCookies([{ name, value, url }]);
+  await page.addInitScript(() => {
+    localStorage.setItem("picagent:home:message:guest", "保留的草稿");
+    localStorage.setItem("picagent:claim:home", "{");
+  });
+  await page.goto(url);
+  await page.getByRole("button", { name: "暂时跳过恢复，进入工作台" }).click();
+  assert.equal(await page.getByLabel("新品商品信息输入").inputValue(), "");
+  assert.equal(await page.evaluate(() => localStorage.getItem("picagent:home:message:guest")), "保留的草稿");
 });

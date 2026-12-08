@@ -11,7 +11,7 @@ import {
   type ApiImage,
 } from "../api/client";
 import { defaultImageOptions } from "../../shared/model-settings";
-import { useModelSettings, usePlatforms } from "../context/AppConfigContext";
+import { modelSettingsReadNotice, useModelSettings, usePlatforms } from "../context/AppConfigContext";
 import { productNameFor } from "../../shared/product-name";
 import { AppShell } from "../components/AppShell";
 import {
@@ -140,7 +140,8 @@ export function SuiteStudioPage({
   const [config, setConfig] = useState<Config>(() => boot.current.config),
     [configDirty, setConfigDirty] = useState<boolean>(() => boot.current.configDirty);
   const { platforms: profiles, error: platformsError } = usePlatforms();
-  const { modelSettings, error: settingsError } = useModelSettings();
+  const settings = useModelSettings();
+  const { modelSettings, error: settingsError } = settings;
   const options = modelSettings?.preferences.image ? currentImageOptions(modelSettings) : defaultImageOptions("", { preview: scope !== "offline" });
   const [images, setImages] = useState<ApiImage[]>(() => boot.current.images),
     [clone, setClone] = useState<boolean>(() => boot.current.clone),
@@ -712,8 +713,14 @@ export function SuiteStudioPage({
 
   const generate = async () => {
     if (!allowAction(navigate) || busy) return;
-    if (scope !== "offline" && (!modelSettings?.preferences.image || !modelSettings.preferences.vision)) {
-      setNotice("请先配置默认视觉与生图模型"); return;
+    if (scope !== "offline") {
+      const reason = modelSettingsReadNotice(settings) ||
+        ((!modelSettings?.preferences.image || !modelSettings.preferences.vision) ? "请先配置默认视觉与生图模型" : "");
+      if (reason) {
+        setNotice(reason);
+        if (settings.error) void settings.refreshModelSettings();
+        return;
+      }
     }
     let sourceSuiteId = currentSuiteId;
     let sourceImages = [...images];
@@ -851,6 +858,7 @@ export function SuiteStudioPage({
               )}
             </div>
           </div>
+          {pending.storageError && <p role="alert">{pending.storageError}</p>}
           {notice && (
             <div className="ss-note" role="alert">
               <ModelSettingsMessage message={notice} />

@@ -42,3 +42,9 @@ export function useModelSettings() {
   const { data, loading, error } = useConfigSnapshot(config.modelSettings, !auth?.authEnabled || auth.authenticated);
   return { modelSettings: data, loading, error, refreshModelSettings: config.refreshModelSettings };
 }
+
+export function modelSettingsReadNotice(settings: ReturnType<typeof useModelSettings>) {
+  if (settings.error) return "读取模型设置失败，请重试。";
+  if (settings.loading || !settings.modelSettings) return "正在读取模型设置，请稍后再试。";
+  return "";
+}
