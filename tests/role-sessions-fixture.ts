@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import { AuthService, loadAuthServiceOptionsFromEnv } from "../server/auth/auth-service.js";
+import { hashPassword } from "../server/auth/password.js";
+import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
+
+export async function createRoleSessions() {
+  const repo = new MemoryAuthRepository();
+  const password = "fixture-password";
+  const service = new AuthService(repo, {
+    ...loadAuthServiceOptionsFromEnv({}), adminPassword: password, generateCaptchaCode: () => "AB2Z",
+    emailSender: { async send() { assert.fail("此测试不应发送邮件"); } },
+  });
+  await service.ensureDefaultAdmin();
+  await repo.createUser("reader", null, "reader@example.org", hashPassword(password), new Date());
+  async function login(username: string) {
+    const { captchaId } = await service.createCaptcha();
+    const result = await service.login({ username, password, captchaId, captchaCode: "AB2Z" });
+    assert.ok(result.ok);
+    return { cookie: result.setCookie.split(";")[0] };
+  }
+  return { service, reader: await login("reader"), admin: await login("admin") };
+}

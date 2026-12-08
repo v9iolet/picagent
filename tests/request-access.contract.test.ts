@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createSuiteStudioApp, type AppResponse } from "../server/app.js";
-import { AuthService, loadAuthServiceOptionsFromEnv } from "../server/auth/auth-service.js";
-import { hashPassword } from "../server/auth/password.js";
+import { AuthService } from "../server/auth/auth-service.js";
+import { createRoleSessions } from "./role-sessions-fixture.js";
 import { getCurrentActor, type RequestActor } from "../server/auth/request-actor.js";
 import { parsePromptMarkdown } from "../server/prompt-library.js";
 import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
@@ -36,24 +36,6 @@ function denied(response: AppResponse | null, status: 401 | 403) {
   assert.equal(response.body.error.code, status === 401 ? "UNAUTHORIZED" : "FORBIDDEN");
   assert.equal(response.headers?.["cache-control"], "no-store");
   if (status === 403) assert.equal(response.body.error.message, "无权访问该资源");
-}
-
-async function sessions() {
-  const repo = new MemoryAuthRepository();
-  const password = "fixture-password";
-  const service = new AuthService(repo, {
-    ...loadAuthServiceOptionsFromEnv({}), adminPassword: password, generateCaptchaCode: () => "AB2Z",
-    emailSender: { async send() { assert.fail("此测试不应发送邮件"); } },
-  });
-  await service.ensureDefaultAdmin();
-  await repo.createUser("reader", null, "reader@example.org", hashPassword(password), new Date());
-  async function login(username: string) {
-    const { captchaId } = await service.createCaptcha();
-    const result = await service.login({ username, password, captchaId, captchaCode: "AB2Z" });
-    assert.ok(result.ok);
-    return { cookie: result.setCookie.split(";")[0] };
-  }
-  return { service, reader: await login("reader"), admin: await login("admin") };
 }
 
 test("访客字典与肖像白名单在 HTTP 和应用入口保持一致，拒绝在收取请求体之前发生", async t => {
@@ -99,7 +81,7 @@ test("访客字典与肖像白名单在 HTTP 和应用入口保持一致，拒�
 });
 
 test("普通用户无法读写模板与全局资源，管理员可读取、复制、编辑、发布和下线模板", async () => {
-  const { service, reader, admin } = await sessions();
+  const { service, reader, admin } = await createRoleSessions();
   const prompts = new MemoryPromptRepository();
   const [draft] = await prompts.importRecords(parsePromptMarkdown("### 计划模板\n\n```plain\n模板正文。\n```", "rbac.md"));
   await prompts.publishVersion(draft.templateVersionId);
@@ -166,7 +148,7 @@ test("普通用户无法读写模板与全局资源，管理员可读取、复�
 });
 
 test("普通用户通过发布模板生成个人达人，管理员上传的预设肖像对访客可读", async () => {
-  const { service, reader, admin } = await sessions();
+  const { service, reader, admin } = await createRoleSessions();
   const f = await creatorFixture({ authService: service });
   const body = { bytesBase64: f.portrait.toString("base64"), name: "示例", regionKeys: ["china"], profileSummary: "短发" };
   const system = data<{ id: string }>(await f.app.request("POST", base + "/system", { headers: admin, body }), 201);
@@ -184,7 +166,7 @@ test("普通用户通过发布模板生成个人达人，管理员上传的预�
 });
 
 test("身份来自已验证会话，HTTP 与应用内调用的异步仓储读取得到各自的身份", async () => {
-  const { service, reader, admin } = await sessions();
+  const { service, reader, admin } = await createRoleSessions();
   const actors: RequestActor[] = [];
   const platformRepository = { async find() { return null; }, async listEnabled() {
     await Promise.resolve();
