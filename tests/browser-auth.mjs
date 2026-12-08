@@ -178,6 +178,9 @@ test("管理员登录、一次性验证码、刷新保持会话、撤销和退�
   assert.equal(uploadStatus, 401);
   await uploadTab.waitForURL(loginUrl);
   await uploadTab.getByText("登录状态已失效，请重新登录").waitFor();
+  await uploadTab.getByRole("link", { name: /立即注册/ }).click();
+  await uploadTab.getByRole("link", { name: "返回登录" }).click();
+  assert.equal(await uploadTab.getByText("登录状态已失效，请重新登录").count(), 0);
   await uploadTab.close();
   const unauthorized = page.waitForResponse(r => r.url().includes("/api/product-cards") && r.status() === 401);
   await page.getByRole("link", { name: "商品库" }).click();
@@ -192,7 +195,32 @@ test("管理员登录、一次性验证码、刷新保持会话、撤销和退�
   await page.waitForURL(new URL("/products", url).href);
   const oldCookie = await cookieHeader();
   await page.getByRole("button", { name: "admin", exact: true }).click();
-  await logout.click();
+  const businessRequest = page.waitForRequest("**/api/suites");
+  let releaseBusiness;
+  const businessGate = new Promise(resolve => { releaseBusiness = resolve; });
+  await page.route("**/api/suites", async route => {
+    await businessGate;
+    await route.fulfill({ status: 401, json: {} });
+  });
+  const lateResponse = page.evaluate(async () => {
+    const { fetchApiResponse } = await import("/src/api/http.ts");
+    return (await fetchApiResponse("/api/suites")).status;
+  });
+  await businessRequest;
+  let finishLogout;
+  const logoutGate = new Promise(resolve => { finishLogout = resolve; });
+  await page.route("**/api/auth/logout", async route => {
+    await logoutGate;
+    await route.continue();
+  });
+  await Promise.all([page.waitForRequest("**/api/auth/logout"), logout.click()]);
+  releaseBusiness();
+  try {
+    assert.equal(await lateResponse, 401);
+    assert.equal(page.url(), new URL("/products", url).href);
+  } finally {
+    finishLogout();
+  }
   await page.getByText("预览模式", { exact: true }).waitFor();
   assert.equal(page.url(), new URL("/products", url).href);
   assert.equal(await page.getByText("登录状态已失效，请重新登录").count(), 0);
@@ -202,7 +230,7 @@ test("管理员登录、一次性验证码、刷新保持会话、撤销和退�
   assert.deepEqual(errors, []);
 });
 
-test("会话撤销后打开套图生成记录，feed 的 401 会跳回登录页", async t => {
+test("退出失败后仍处理会话撤销，生成记录的 401 会跳回登录页", async t => {
   const { page, url, authService, code } = await fixture(t);
   const captcha = await page.request.get(new URL("/api/auth/captcha", url).href);
   const { data: { captchaId } } = await captcha.json();
@@ -218,6 +246,12 @@ test("会话撤销后打开套图生成记录，feed 的 401 会跳回登录页"
   const drawer = page.getByRole("dialog", { name: "生成记录" });
   await drawer.getByText("暂无生成记录", { exact: true }).waitFor();
   await drawer.getByRole("button", { name: "关闭", exact: true }).click();
+
+  await page.route("**/api/auth/logout", route => route.fulfill({ status: 503, json: {} }));
+  await page.getByRole("button", { name: "admin", exact: true }).click();
+  await page.getByRole("button", { name: "退出登录" }).click();
+  await page.getByText("退出登录失败，请重试").waitFor();
+  await page.keyboard.press("Escape");
 
   const cookie = (await page.context().cookies()).find(c => c.name === "picagent_session");
   await authService.logout({ cookie: cookie.name + "=" + cookie.value });
@@ -238,6 +272,7 @@ test("访客预览、注册回跳、普通用户导航与管理员路由守卫",
   const email = "designer@example.test";
   const login = new URL("/login" + context, url).href;
   await page.goto(login);
+  const originalDocument = await page.evaluateHandle(() => document);
   await page.getByRole("link", { name: /立即注册/ }).click();
   assert.equal(page.url(), new URL("/register" + context, url).href);
   await page.getByText(/当前已填写的配置与所选图片已保留/).waitFor();
@@ -247,8 +282,19 @@ test("访客预览、注册回跳、普通用户导航与管理员路由守卫",
   for (const [label, path] of [["登录", "/login"], ["注册", "/register"]]) {
     assert.equal(await page.getByRole("link", { name: label, exact: true }).getAttribute("href"), path + "?next=%2Fcreate%2Fsuite");
   }
-  await page.goto(login);
-  await page.getByRole("link", { name: /立即注册/ }).click();
+  const registerLink = page.getByRole("link", { name: "注册", exact: true });
+  const modifierClick = page.evaluate(() => new Promise(resolve => {
+    document.addEventListener("click", event => {
+      resolve(event.defaultPrevented);
+      event.preventDefault(); // Observe whether React handled the click before the browser opens a tab.
+    }, { once: true });
+  }));
+  await registerLink.click({ modifiers: ["ControlOrMeta"] });
+  assert.equal(await modifierClick, false);
+  await page.getByRole("link", { name: "登录", exact: true }).click();
+  await page.getByRole("link", { name: /返回预览/ }).click();
+  await registerLink.click();
+  assert.ok(await originalDocument.evaluate(original => original === document));
   await page.locator('[name="email"]').fill(email);
   await page.locator('[name="username"]').fill("designer");
   await page.locator('[name="displayName"]').fill("设计师");
@@ -274,6 +320,13 @@ test("访客预览、注册回跳、普通用户导航与管理员路由守卫",
   await page.getByRole("alert").filter({ hasText: "两次输入的密码不一致" }).waitFor();
   assert.ok(!calls.some(call => call.path === "/api/auth/register"));
   await page.locator('[name="confirmPassword"]').fill("abc123456");
+  const username = page.locator('[name="username"]');
+  await username.fill("_designer");
+  await page.getByRole("button", { name: "注册账号" }).click();
+  assert.ok(await username.evaluate(input => input.validity.patternMismatch && input === document.activeElement));
+  await page.getByText(/用户名格式不正确，.*首字符为字母或数字/).waitFor();
+  assert.ok(!calls.some(call => call.path === "/api/auth/register"));
+  await username.fill("designer");
   await page.getByRole("button", { name: "注册账号" }).click();
   await page.waitForURL(new URL("/create/suite", url).href);
   await page.getByRole("button", { name: "设计师" }).click();
@@ -339,6 +392,20 @@ test("未绑定邮箱时凭原密码修改，绑定后使用邮箱验证码修�
     await dialog.getByRole("button", { name: /秒后重新获取/ }).waitFor();
     await dialog.locator('[name="emailCode"]').fill(mail.get(purpose + email));
   }
+  const menu = page.locator(".pa-account-menu");
+  await account.click();
+  await menu.getByText("admin · 管理员").click();
+  await menu.getByText("未绑定邮箱").click();
+  await page.locator(".pa-breadcrumbs").click();
+  await menu.waitFor({ state: "hidden" });
+  await account.click();
+  await menu.getByRole("button", { name: "绑定邮箱" }).focus();
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "hidden" });
+  assert.ok(await account.evaluate(button => button === document.activeElement));
+  await account.click();
+  await menu.getByRole("button", { name: "退出登录" }).press("Tab");
+  await menu.waitFor({ state: "hidden" });
   await openChange();
   assert.equal(await dialog.locator('[name="emailCode"]').count(), 0);
   await passwords("woshisheng_666", "changed12345");
@@ -359,6 +426,17 @@ test("未绑定邮箱时凭原密码修改，绑定后使用邮箱验证码修�
   await passwords("changed12345", "changedagain123");
   await dialog.getByRole("button", { name: "修改密码" }).click();
   await dialog.waitFor({ state: "hidden" });
+  await page.route("**/api/auth/session", async route => {
+    const response = await route.fetch();
+    const session = await response.json();
+    session.data.user.emailVerified = false;
+    await route.fulfill({ response, json: session });
+  });
+  await page.reload();
+  await openChange();
+  await dialog.getByLabel("当前密码").waitFor();
+  assert.equal(await dialog.locator('[name="emailCode"]').count(), 0);
+  await dialog.getByRole("button", { name: "关闭" }).click();
   await account.click();
   await page.getByRole("button", { name: "退出登录" }).click();
   await page.waitForURL(url);

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { AuthForm } from "../components/AuthForm";
 import { useToast } from "../components/ui/ToastProvider";
-import { authLink, isPreviewPath, type AuthPath } from "../context/auth-navigation";
+import { authLink, navigateOnClick, isPreviewPath, type AuthPath } from "../context/auth-navigation";
 import { BrandLogo } from "../components/BrandLogo";
 import { useAuth } from "../context/AuthContext";
 import "./LoginPage.css";
@@ -38,15 +38,16 @@ export function LoginPage({ path, reason, nextPath, navigate }: {
     document.title = title + " · PicAgent";
     return () => { document.title = previous; };
   }, [title]);
+  const linkTo = navigateOnClick(navigate);
   const link = (target: AuthPath) => authLink(target, nextPath, reason);
   return <main className="login-page">
     <StudioPanel />
     <section className="login-form-area" aria-labelledby="login-heading">
       <div className="login-card">
-        <a href={isPreviewPath(nextPath) ? nextPath : "/"}>← 返回预览</a>
+        <a onClick={linkTo} href={isPreviewPath(nextPath) ? nextPath : "/"}>← 返回预览</a>
         <h1 id="login-heading">{title}</h1>
         {reason === "action" && <p className="login-notice">请登录或注册后继续操作，当前已填写的配置与所选图片已保留</p>}
-        {auth.notice && <p className="login-notice" role="status">{auth.notice}</p>}
+        {mode === "login" && auth.notice && <p className="login-notice" role="status">{auth.notice}</p>}
         <AuthForm mode={mode} onSuccess={() => {
           if (mode === "reset_password") {
             showToast("密码已重置，请使用新密码登录", { tone: "success" });
@@ -54,9 +55,9 @@ export function LoginPage({ path, reason, nextPath, navigate }: {
           }
         }} />
         <nav className="auth-links" aria-label="账号服务">
-          {mode !== "login" && <a href={link("/login")}>返回登录</a>}
-          {mode !== "reset_password" && <a href={link("/forgot-password")}>忘记密码？</a>}
-          {mode !== "register" && <a href={link("/register")}>还没有账号？立即注册</a>}
+          {mode !== "login" && <a onClick={linkTo} href={link("/login")}>返回登录</a>}
+          {mode !== "reset_password" && <a onClick={linkTo} href={link("/forgot-password")}>忘记密码？</a>}
+          {mode !== "register" && <a onClick={linkTo} href={link("/register")}>还没有账号？立即注册</a>}
         </nav>
       </div>
     </section>

@@ -46,6 +46,10 @@ function GuardedApp() {
     if (!options?.replace) window.scrollTo({ top: 0 });
   }, []);
 
+  useEffect(() => {
+    if (path !== "/login" && auth.notice) auth.clearNotice();
+  }, [path, auth.notice, auth.clearNotice]);
+
   const onAuthPage = isAuthPath(path);
   const nextPath = sanitizeNextPath(onAuthPage ? new URLSearchParams(search).get("next") : path + search + hash);
   const redirectGuest = !onAuthPage && !isPreviewPath(path + search);
@@ -72,7 +76,7 @@ function GuardedApp() {
     <AppShell activeNav={path.startsWith("/admin") ? "users" : "templates"} navigate={navigate} crumbs={[{ label: "访问受限" }]}>
       <section className="pa-access-denied">
         <h1>403 · 无权访问此页面（仅管理员可用）</h1>
-        <button className="pa-topbar-btn" onClick={() => navigate("/")}>返回首页</button>
+        <button type="button" className="pa-topbar-btn" onClick={() => navigate("/")}>返回首页</button>
       </section>
     </AppShell>
   );

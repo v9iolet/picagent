@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { authApi, type ApiAuthSession, type RegisterInput, type ApiLoginInput } from "../api/auth";
 import { setUnauthorizedHandler } from "../api/http";
 
@@ -16,6 +16,7 @@ interface AuthState extends ApiAuthSession {
 }
 
 interface AuthValue extends AuthState {
+  clearNotice: () => void;
   retry: () => void;
   login: (input: ApiLoginInput) => Promise<void>;
   sendEmailCode: typeof authApi.sendEmailCode;
@@ -33,6 +34,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState(initialState);
   const [attempt, setAttempt] = useState(0);
 
+  const loggingOut = useRef(false);
+  const clearNotice = useCallback(() => setState(current => ({ ...current, notice: null })), []);
+
   useEffect(() => {
     let active = true;
     authApi.getSession().then(session => {
@@ -48,7 +52,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useLayoutEffect(() => {
     if (!state.authEnabled || !state.authenticated) return;
+    loggingOut.current = false;
     setUnauthorizedHandler(() => {
+      if (loggingOut.current) return;
       setUnauthorizedHandler(null);
       replaceLocation(authLink("/login", currentPath()));
       setState(current => ({ ...current, ...signedOut, notice: "登录状态已失效，请重新登录" }));
@@ -77,12 +83,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   async function logout() {
-    await authApi.logout();
+    loggingOut.current = true;
+    try {
+      await authApi.logout();
+    } catch (error) {
+      loggingOut.current = false;
+      throw error;
+    }
     if (!isPreviewPath(currentPath())) replaceLocation("/");
     setState(current => ({ ...current, ...signedOut, notice: null }));
   }
 
-  return <AuthContext.Provider value={{ ...state, retry, login, logout, register, bindEmail,
+  return <AuthContext.Provider value={{ ...state, clearNotice, retry, login, logout, register, bindEmail,
     sendEmailCode: authApi.sendEmailCode, resetPassword: authApi.resetPassword, changePassword: authApi.changePassword }}>{children}</AuthContext.Provider>;
 }
 

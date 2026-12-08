@@ -1,3 +1,15 @@
+import type { MouseEvent } from "react";
+
+export function navigateOnClick(navigate: (to: string) => void) {
+  return (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const href = event.currentTarget.getAttribute("href");
+    if (!href) return;
+    event.preventDefault();
+    navigate(href);
+  };
+}
+
 export type AuthPath = "/login" | "/register" | "/forgot-password";
 export function isAuthPath(path: string): path is AuthPath {
   return path === "/login" || path === "/register" || path === "/forgot-password";

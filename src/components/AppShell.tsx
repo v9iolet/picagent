@@ -1,9 +1,9 @@
-import { type MouseEvent, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import { useOptionalAuth } from "../context/AuthContext";
 import { Icon } from "../pages/shared";
 import { BrandLogo } from "./BrandLogo";
 import { AccountMenu } from "./AccountMenu";
-import { authLink, currentPath } from "../context/auth-navigation";
+import { authLink, currentPath, navigateOnClick } from "../context/auth-navigation";
 import "./AppShell.css";
 
 export type AppNavSection = "home" | "create" | "products" | "assets" | "templates" | "settings" | "users";
@@ -39,11 +39,7 @@ export function AppShell({
   const auth = useOptionalAuth();
   const guest = auth?.authEnabled && !auth.authenticated;
   const admin = auth?.user?.role === "admin";
-  const linkTo = (to: string) => (event: MouseEvent<HTMLAnchorElement>) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    navigate(to);
-  };
+  const linkTo = navigateOnClick(navigate);
 
   const navItems: Array<{ key: AppNavSection; label: string; to: string; icon: string }> = [
     { key: "home", label: "首页", to: "/", icon: "home" },
@@ -59,7 +55,7 @@ export function AppShell({
     <div className={`pa-shell ${fullHeight ? "pa-shell-full" : ""} ${className}`}>
       <header className="pa-topbar">
         <div className="pa-topbar-left">
-          <a className="pa-brand" href="/" onClick={linkTo("/")} title="PicAgent 首页">
+          <a className="pa-brand" href="/" onClick={linkTo} title="PicAgent 首页">
             <BrandLogo size={26} />
             <strong>PicAgent</strong>
           </a>
@@ -68,7 +64,7 @@ export function AppShell({
               <span className="pa-crumb" key={`${crumb.label}-${index}`}>
                 {index > 0 && <span className="pa-crumb-sep" aria-hidden="true">/</span>}
                 {crumb.to ? (
-                  <a href={crumb.to} onClick={linkTo(crumb.to)}>{crumb.label}</a>
+                  <a href={crumb.to} onClick={linkTo}>{crumb.label}</a>
                 ) : (
                   <strong>{crumb.label}</strong>
                 )}
@@ -79,13 +75,13 @@ export function AppShell({
         <div className="pa-topbar-center">{centerSlot}</div>
         <div className="pa-topbar-right">
           {rightSlot}
-          <span className={`pa-status-pill is-${guest ? "pass" : statusTone}`} role="status">
+          <span className={`pa-status-pill is-${guest ? "preview" : statusTone}`} role="status">
             <i aria-hidden="true" />
             <span>{guest ? "预览模式" : statusText}</span>
           </span>
           {guest && <div className="pa-topbar-account">
-            <a className="pa-topbar-btn primary" href={authLink("/login", currentPath())}>登录</a>
-            <a className="pa-topbar-btn" href={authLink("/register", currentPath())}>注册</a>
+            <a className="pa-topbar-btn primary" onClick={linkTo} href={authLink("/login", currentPath())}>登录</a>
+            <a className="pa-topbar-btn" onClick={linkTo} href={authLink("/register", currentPath())}>注册</a>
           </div>}
           {auth?.authEnabled && auth.authenticated && <AccountMenu />}
         </div>
@@ -97,7 +93,7 @@ export function AppShell({
             className={`pa-rail-item ${activeNav === item.key ? "is-active" : ""}`}
             href={item.to}
             aria-current={activeNav === item.key ? "page" : undefined}
-            onClick={linkTo(item.to)}
+            onClick={linkTo}
             title={item.label}
           >
             <Icon name={item.icon} />

@@ -52,7 +52,7 @@ export function AuthForm({ mode, onSuccess }: { mode: Mode; onSuccess: () => voi
   const login = mode === "login";
   const register = mode === "register";
   const change = mode === "change_password";
-  const needEmail = !login && (!change || !!auth.user?.email);
+  const needEmail = !login && (!change || Boolean(auth.user?.email && auth.user.emailVerified));
   const cooldown = Math.max(0, cooldownUntil - now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
@@ -124,7 +124,7 @@ export function AuthForm({ mode, onSuccess }: { mode: Mode; onSuccess: () => voi
     }
   }
 
-  const usernameHint = username && !/^[a-zA-Z0-9_-]{3,32}$/.test(username) ? "用户名格式不正确，" : "";
+  const usernameHint = username && !/^[A-Za-z0-9][A-Za-z0-9_-]{2,31}$/.test(username) ? "用户名格式不正确，" : "";
   return <form ref={form} onSubmit={submit}>
     {needEmail && <label>邮箱<input name="email" type="email" autoComplete="email" required
       readOnly={change || busy} defaultValue={change ? auth.user?.email ?? "" : ""} /></label>}
@@ -137,8 +137,8 @@ export function AuthForm({ mode, onSuccess }: { mode: Mode; onSuccess: () => voi
       <label>邮箱验证码<input name="emailCode" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} placeholder="6 位数字" required /></label>
     </>}
     {(login || register) && <label>{login ? "用户名或邮箱" : "用户名"}<input name="username" autoComplete="username" autoFocus={login}
-      required pattern={register ? "[A-Za-z0-9_\\-]{3,32}" : undefined} value={username} onChange={event => setUsername(event.target.value)} /></label>}
-    {register && <><small>{usernameHint}请使用 3–32 位字母、数字、下划线或连字符</small>
+      required pattern={register ? "[A-Za-z0-9][A-Za-z0-9_\\-]{2,31}" : undefined} value={username} onChange={event => setUsername(event.target.value)} /></label>}
+    {register && <><small>{usernameHint}请使用 3–32 位字母、数字、下划线或连字符，首字符为字母或数字</small>
       <label>显示昵称（可选）<input name="displayName" autoComplete="nickname" maxLength={40} /></label></>}
     {change && <label>当前密码<input name="currentPassword" type="password" required autoComplete="current-password" /></label>}
     {mode !== "bind_email" && <>
