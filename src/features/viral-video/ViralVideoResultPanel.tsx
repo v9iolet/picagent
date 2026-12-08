@@ -1,3 +1,4 @@
+import { ModelSettingsMessage } from "../../pages/shared";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { inFlight, viralVideoApi, type ViralBatchState, type ViralTask } from "../../api/viral-video";
 import { suiteApi } from "../../api/suites";
@@ -199,7 +200,7 @@ export function ViralVideoResultPanel({
           开头钩子库
         </button>
       </nav>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert"><ModelSettingsMessage message={error} /></p>}
       {tab === "library" ? (
         library
       ) : (
@@ -257,7 +258,7 @@ export function ViralVideoResultPanel({
               />
               {script && failed && (
                 <p role="alert">
-                  {batch.run.errorMessage || "编剧规划失败"}{" "}
+                  <ModelSettingsMessage code={batch.run.errorCode} message={batch.run.errorMessage || "编剧规划失败"} />{" "}
                   <button
                     type="button"
                     disabled={busy}

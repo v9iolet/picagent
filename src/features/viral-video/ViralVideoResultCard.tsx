@@ -1,3 +1,4 @@
+import { ModelSettingsMessage } from "../../pages/shared";
 import { useEffect, useState } from "react";
 import { currentVersion, inFlight, type ViralTask, type ViralVersion } from "../../api/viral-video";
 import { VIRAL_TYPES, VIRAL_SHORT_DRAMA_TYPES } from "../../../shared/viral-video";
@@ -90,7 +91,7 @@ export function ViralVideoResultCard({
       {inFlight(latest) && <VersionProgress key={latest.id} version={latest} />}
       {latest.status === "failed" && (
         <p role="alert">
-          <span>生成失败 · {latest.errorMessage || "视频服务未返回成片"}</span>
+          <span>生成失败 · <ModelSettingsMessage code={latest.errorCode ?? undefined} message={latest.errorMessage || "视频服务未返回成片"} /></span>
           <span className="vv-alert-actions">
             {Boolean(latest.providerTaskId?.trim()) && (
               <button type="button" disabled={actions.busy} onClick={sync}>同步上游结果</button>

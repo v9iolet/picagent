@@ -1,3 +1,4 @@
+import { ModelSettingsMessage } from "./shared";
 import { usePolling } from "../hooks/usePolling";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -489,7 +490,7 @@ function AplusWorkspace({
           </header>
           {notice && (
             <div className="ss-note" role="status">
-              <span>{notice}</span>
+              <ModelSettingsMessage message={notice} />
               <button type="button" aria-label="关闭提示" onClick={() => setNotice("")}>×</button>
             </div>
           )}
@@ -517,7 +518,7 @@ function AplusWorkspace({
           )}
           {failed && (
             <div className="ss-batch-error" role="alert">
-              <p>{state.pipeline?.errorMessage ?? (planningFailed ? "方案规划失败。" : "部分图片未生成。")}</p>
+              <p><ModelSettingsMessage code={state.pipeline?.errorCode ?? undefined} message={state.pipeline?.errorMessage ?? (planningFailed ? "方案规划失败。" : "部分图片未生成。")} /></p>
               {planningFailed && stale ? (
                 <small>配置已变更，请重新规划。</small>
               ) : (

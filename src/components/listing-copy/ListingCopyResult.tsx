@@ -2,7 +2,7 @@ import { usePolling } from "../../hooks/usePolling";
 import { useId, useState } from "react";
 import { listingFieldCounts, listingFieldEnabled, type ListingCount, type ListingRules } from "../../../shared/listing-config";
 import { listingCopyApi, type ApiListingContent, type ApiListingJob, type ApiListingSummary } from "../../api/client";
-import { Icon } from "../../pages/shared";
+import { Icon, ModelSettingsMessage } from "../../pages/shared";
 
 export const listingStatuses: Record<ApiListingSummary["status"], string> = {
   draft: "文案草稿",
@@ -20,7 +20,7 @@ export function listingMessage(error: unknown) {
     LISTING_INVALID_CONTENT: "文案格式不符合平台要求。",
     LISTING_RULES_NOT_CONFIGURED: "此平台尚未配置上架文案规则。",
     LISTING_TEMPLATE_NOT_PUBLISHED: "上架文案模板尚未发布。",
-    LLM_NOT_CONFIGURED: "请在配置中设置视觉模型。",
+    LLM_NOT_CONFIGURED: "尚未配置默认视觉模型。",
     LISTING_GENERATION_FAILED: "文案生成未完成，请重试。",
     INPUT_IMAGES_REQUIRED: "至少需要一张商品图。",
     INPUT_IMAGE_LIMIT: "最多可上传 6 张商品图。",
@@ -170,7 +170,9 @@ export function ListingCopyResult({ job, blocked, domestic, rules, save, regener
         {job.status !== "draft" && <button disabled={!canWrite || !job.inputImages.length}
           onClick={() => { setSelected(undefined); regenerate(); }}>重新生成</button>}
       </div>
-      {job.status === "failed" && <p role="alert" className="lc-error">{listingMessage(job.errorCode ?? "LISTING_GENERATION_FAILED")}</p>}
+      {job.status === "failed" && <p role="alert" className="lc-error">
+        <ModelSettingsMessage code={job.errorCode ?? undefined} message={listingMessage(job.errorCode ?? "LISTING_GENERATION_FAILED")} />
+      </p>}
       {version && <>
         <VersionEditor key={version.id} content={version.content} domestic={domestic} rules={rules} editable={canWrite && version.id === latest?.id}
           save={save} />

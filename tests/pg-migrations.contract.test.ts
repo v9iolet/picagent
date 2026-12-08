@@ -1,3 +1,5 @@
+import { runWithRequestActor, runWithOwnerUserId } from "../server/auth/request-actor.js";
+import { createModelChannelNetwork } from "../server/providers/model-channel-network.js";
 import { exerciseWorkspaceIsolation } from "./workspace-isolation-fixture.js";
 import { VIRAL_TYPES, VIRAL_SHORT_DRAMA_TYPES, isViralLeafType } from "../shared/viral-video.js";
 import { exerciseViralBatch } from "./viral-video-repository.js";
@@ -301,10 +303,12 @@ test("063 保留历史视频模型偏好，已归属的爆款视频幂等键可�
     const suiteId = randomUUID();
     const batch = { suiteId, inputSnapshot: {}, productCardSnapshot: null, hookSnapshot: null, creatorSnapshot: null, planSnapshot: null };
     const start = { key, name: "重建批次", run: runningPipeline(suiteId), suites, pipelines };
-    assert.equal(await video.startBatch(batch, [], start), legacySuite.id);
-    await suites.deleteSuite(legacySuite.id);
-    assert.equal(await video.startBatch(batch, [], start), suiteId);
-    assert.equal(await video.startBatch(batch, [], start), suiteId);
+    await runWithOwnerUserId(adminId, async () => {
+      assert.equal(await video.startBatch(batch, [], start), legacySuite.id);
+      await suites.deleteSuite(legacySuite.id);
+      assert.equal(await video.startBatch(batch, [], start), suiteId);
+      assert.equal(await video.startBatch(batch, [], start), suiteId);
+    });
     await backfillDefaultAdminWorkspace(pool, adminId);
     assert.deepEqual((await pool.query("SELECT owner_user_id, resource_id FROM suite_workbench.idempotency_keys")).rows,
       [{ owner_user_id: adminId, resource_id: suiteId }]);
@@ -1197,9 +1201,9 @@ test("043 and 050–053 publish all 19 A+ Markdown templates and preserve user p
 });
 
 test("053 fills the missing video preference and preserves configured defaults on replay", { skip }, async () => {
-  await withMigratedSchemas(async ({ pool }) => {
+  await withMigratedSchemas(({ pool }) => runWithRequestActor({ kind: "offline_test" }, async () => {
     const repository = new PostgresModelSettingsRepository(pool);
-    const settings = new ModelSettings(repository);
+    const settings = new ModelSettings(repository, createModelChannelNetwork({ allowPrivateBaseUrl: true }));
     const path = "/api/model-settings";
     const created = await settings.request("POST", path + "/channels", {
       name: "商品视频", protocol: "openai-compatible", baseUrl: "https://channel.test", apiKey: "offline",
@@ -1216,7 +1220,7 @@ test("053 fills the missing video preference and preserves configured defaults o
     await pool.query(migration);
     assert.deepEqual((await repository.read()).preferences, { image: ref, vision: null, video: ref });
     assert.equal((await settings.resolve("video"))?.model, "multimedia");
-  });
+  }));
 });
 
 test("PG replica repository normalizes null remark, creates replica tasks, recovers replica_analyzing runs, and keeps 032 prompt import idempotent", { skip }, async () => {
@@ -3990,6 +3994,52 @@ test("PG 同步原版本在事务内恢复批次，并发请求只成功一次",
   });
 });
 
+test("重启按两个在途批次的所属账号恢复轮询与取片", { skip }, async () => {
+  await withConcurrentMigratedSchemas(async ({ pool }) => {
+    const videos = new PostgresViralVideoRepository(pool);
+    const suites = new PostgresSuiteRepository(pool);
+    const runs = new PostgresPipelineRepository(pool);
+    const settings = new ModelSettings(new PostgresModelSettingsRepository(pool));
+    const calls: string[] = [];
+    for (const username of ["user_a", "user_b"]) {
+      const userId = randomUUID();
+      await pool.query("INSERT INTO suite_workbench.auth_users(id,username,password_hash,role) VALUES($1,$2,'unused','user')", [userId, username]);
+      await runWithOwnerUserId(userId, async () => {
+        const channel = { name: username, protocol: "openai-compatible", apiKey: "key-" + username,
+          baseUrl: "https://1.1.1.1", models: [{ id: "movie", capabilities: ["video"] }] };
+        // Two simultaneous first writes must keep both channels.
+        const replies = await Promise.all([channel, { ...channel, name: "备用" }].map(
+          input => settings.request("POST", "/api/model-settings/channels", input)));
+        assert.ok(replies.every(reply => reply.status === 201));
+        const saved = await new PostgresModelSettingsRepository(pool).read();
+        assert.equal(saved.channels.length, 2);
+        const primary = saved.channels.find(c => c.name === username)!;
+        const suiteId = randomUUID();
+        const batch = { suiteId, inputSnapshot: {}, productCardSnapshot: null, creatorSnapshot: null, hookSnapshot: null, planSnapshot: null };
+        const image = { id: randomUUID(), suiteId, ordinal: 1, filename: "p.png", mimeType: "image/png", sha256: "a".repeat(64),
+          width: 24, height: 24, objectKey: "p", thumbnailObjectKey: "t" };
+        await videos.startBatch(batch, [image], { name: username, key: username, run: runningPipeline(suiteId), suites, pipelines: runs });
+        const taskId = randomUUID();
+        await videos.addTask({ id: taskId, suiteId, ordinal: 1, title: "测试", scriptType: "demo", storyboardSummary: "商品", postCopy: null });
+        await videos.addVersion({ id: randomUUID(), suiteId, taskId, versionNo: 1, status: "running", videoPrompt: "展示",
+          promptTemplateSnapshot: {}, inputSnapshot: {}, modelId: "movie", providerTaskId: username,
+          submittedAt: new Date().toISOString(), channelSnapshot: { channelId: primary.id, channelName: username, baseUrl: channel.baseUrl } });
+      });
+    }
+    const app = createSuiteStudioApp({ repository: suites, storage: new MemoryStorage(), pipelineRepository: runs,
+      viralVideoRepository: videos, modelSettings: new ModelSettings(new PostgresModelSettingsRepository(pool)),
+      videoProvider: {
+        async submitTask() { throw new Error("恢复任务不应重新提交"); },
+        async queryTask({ providerTaskId, channel }) { calls.push("poll/" + providerTaskId + "/" + channel.apiKey); return { status: "completed" }; },
+        async downloadVideo({ providerTaskId, channel }) { calls.push("download/" + providerTaskId + "/" + channel.apiKey); return { bytes: Buffer.from("video"), mimeType: "video/mp4" }; },
+      } });
+    try {
+      await app.resumeInFlightViralVideoTasks();
+      await waitUntil(() => videos.listInFlightVersions(), rows => rows.length === 0, 3000);
+      assert.deepEqual(calls.sort(), ["download/user_a/key-user_a", "download/user_b/key-user_b", "poll/user_a/key-user_a", "poll/user_b/key-user_b"]);
+    } finally { await app.dispose(); }
+  });
+});
 
 test("商品建档与图片库 HTTP 接口按 PG 工作区隔离", { skip }, async () => {
   await withMigratedSchemas(({ pool }) => exerciseWorkspaceIsolation(pool));

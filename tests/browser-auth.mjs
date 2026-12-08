@@ -1,3 +1,5 @@
+import { createRoleSessions } from "./role-sessions-fixture.js";
+import { MemoryModelSettingsRepository, ModelSettings } from "../server/model-settings.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright";
@@ -19,7 +21,7 @@ test("登录回跳只接受站内路径，保留业务页的查询参数和锚�
   assert.equal(sanitizeNextPath("/assets?q=studio#first"), "/assets?q=studio#first");
 });
 
-async function fixture(t) {
+async function fixture(t, deps = {}) {
   let time = Date.now();
   const codes = ["AB2Z", "D3EF", "GH4J", "K5LM", "N6PQ", "R7ST"];
   let index = 0;
@@ -32,7 +34,7 @@ async function fixture(t) {
     generateCaptchaCode: () => (currentCode = codes[index++ % codes.length]),
   });
   await authService.ensureDefaultAdmin();
-  const api = createSuiteStudioApp({ authService, repository: new MemorySuiteRepository(), storage: new MemoryStorage() });
+  const api = createSuiteStudioApp({ authService, repository: new MemorySuiteRepository(), storage: new MemoryStorage(), ...deps });
   const calls = [];
   const vite = await createServer({
     cacheDir: "node_modules/.vite-browser-auth",
@@ -263,6 +265,36 @@ test("退出失败后仍处理会话撤销，生成记录的 401 会跳回登录
   await page.waitForURL(new URL("/login?next=%2Fcreate%2Fsuite", url).href);
   await page.getByRole("status").filter({ hasText: "登录状态已失效，请重新登录" }).waitFor();
   assert.deepEqual(errors, []);
+});
+
+test("普通用户从首页草稿打开个人模型配置，返回后保留输入并刷新缺失能力", async t => {
+  const { reader, service } = await createRoleSessions();
+  const { page, url } = await fixture(t, { authService: service, modelSettings: new ModelSettings(new MemoryModelSettingsRepository()) });
+  const [name, value] = reader.cookie.split("=");
+  await page.context().addCookies([{ name, value, url }]);
+  await page.goto(url);
+  const draft = page.getByPlaceholder(/^输入商品名称/);
+  await draft.fill("水杯草稿");
+  const notice = page.getByRole("status").filter({ hasText: "尚未配置默认视觉模型" });
+  const [settings] = await Promise.all([page.waitForEvent("popup"), notice.getByRole("link").click()]);
+  await settings.waitForURL(new URL("/settings", url).href);
+  const base = new URL("/api/model-settings/", url);
+  const saved = await settings.request.post(new URL("channels", base).href, { data: {
+    name: "测试", protocol: "openai-compatible", baseUrl: "https://1.1.1.1", apiKey: "fixture",
+    models: [{ id: "vision", capabilities: ["vision"] }],
+  } });
+  assert.equal(saved.status(), 201);
+  const { data } = await saved.json();
+  const updated = await settings.request.patch(new URL("preferences", base).href, { data: {
+    vision: { channelId: data.channels[0].id, modelId: "vision" },
+  } });
+  assert.equal(updated.status(), 200);
+  await settings.close();
+  await page.bringToFront();
+  await draft.focus();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await notice.waitFor({ state: "hidden" });
+  assert.equal(await draft.inputValue(), "水杯草稿");
 });
 
 test("访客预览、注册回跳、普通用户导航与管理员路由守卫", async t => {

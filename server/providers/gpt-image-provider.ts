@@ -1,3 +1,4 @@
+import { modelChannelNetwork } from "./model-channel-network.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { downloadImageUrl } from "./download-image-url.js";
@@ -97,7 +98,7 @@ export class GptImageProvider implements ImageProvider {
     });
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
-    const post = (protocol: ImageProtocol, endpoint: URL) => fetch(endpoint, {
+    const post = (protocol: ImageProtocol, endpoint: URL) => modelChannelNetwork.fetch(endpoint, {
       ...buildImageRequest(protocol, endpoint, request, images, this.apiKey),
       redirect: "error",
       method: "POST",

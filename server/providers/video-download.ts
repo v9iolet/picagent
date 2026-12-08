@@ -1,3 +1,4 @@
+import { modelChannelNetwork, PrivateModelUrlError } from "./model-channel-network.js";
 import type { Dispatcher } from "undici";
 import type { VideoDownloadRequest, VideoDownloadResult } from "../types.js";
 import { createPublicUrlDispatcher } from "./public-url-network.js";
@@ -33,8 +34,13 @@ async function readVideo(response: Response): Promise<VideoDownloadResult> {
   return { bytes, mimeType: bytes.toString("latin1", 8, 12) === "qt  " ? "video/quicktime" : "video/mp4" };
 }
 
-export async function downloadProviderVideo(request: VideoDownloadRequest, content: URL, fetcher: typeof fetch, dispatcher: Dispatcher = publicDispatcher, timeoutMs = defaultDownloadTimeoutMs) {
-  let url = publicVideoUrl(request.downloadUrl ?? content.href, content);
+export async function downloadProviderVideo(request: VideoDownloadRequest, content: URL, fetcher: typeof fetch, dispatcher?: Dispatcher, timeoutMs = defaultDownloadTimeoutMs) {
+  const initial = URL.parse(request.downloadUrl ?? content.href, content);
+  if (!initial) throw new VideoProviderError("UNSAFE_VIDEO_URL", "视频地址无效");
+  // The gateway's authenticated content endpoint uses the same policy as submit and poll.
+  // Signed media URLs returned by the gateway use the separate media download policy.
+  const isContent = (url: URL) => url.origin === content.origin && url.pathname === content.pathname && !url.username && !url.password;
+  let url = isContent(initial) ? initial : publicVideoUrl(initial.href);
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = request.signal ? AbortSignal.any([timeout, request.signal]) : timeout;
   for (let hop = 0; hop <= 5; hop++) {
@@ -42,9 +48,11 @@ export async function downloadProviderVideo(request: VideoDownloadRequest, conte
     if (url.origin === content.origin && url.pathname === content.pathname) {
       headers.set("authorization", `Bearer ${request.channel.apiKey}`);
     }
-    const init = { headers, signal, dispatcher, redirect: "manual" as const };
-    const response = await fetcher(url, init).catch((error: unknown) => {
-      if (error instanceof Error && error.cause instanceof Error && error.cause.message === "INVALID_PROVIDER_RESPONSE") {
+    const requestInit = { headers, signal, redirect: "manual" as const, ...(dispatcher && { dispatcher }) };
+    const response = await (isContent(url)
+      ? modelChannelNetwork.fetch(url, requestInit, fetcher)
+      : fetcher(url, { ...requestInit, dispatcher: dispatcher ?? publicDispatcher } as RequestInit)).catch((error: unknown) => {
+      if (error instanceof PrivateModelUrlError || (error instanceof Error && error.cause instanceof Error && error.cause.message === "INVALID_PROVIDER_RESPONSE")) {
         throw new VideoProviderError("UNSAFE_VIDEO_URL", "视频主机解析到不安全的地址");
       }
       throw error;

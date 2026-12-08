@@ -175,6 +175,7 @@ async function toThumbnailBytes(bytes: Buffer, fallbackMimeType: string): Promis
 }
 
 export interface ReplicaPipelineDependencies {
+  missingCreationModel?(): Promise<AppResponse | null>;
   repository: SuiteRepository;
   storage: StorageAdapter;
   replicaRepository: ReplicaRepository;
@@ -444,6 +445,8 @@ export function createReplicaPipeline(deps: ReplicaPipelineDependencies) {
     if (!idempotencyKey?.trim()) return fail("MISSING_IDEMPOTENCY_KEY", 400);
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
 
+    const missing = await deps.missingCreationModel?.();
+    if (missing) return missing;
     const body = asRecord(payload);
 
     // 1. Validate references (1..6, valid image, remark <= 200, unique sha256)

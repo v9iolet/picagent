@@ -1,3 +1,4 @@
+import { ModelSettingsMessage } from "../../pages/shared";
 import { useState } from "react";
 import { createGenerationActions, suiteApi, type ApiPlatformProfile } from "../../api/client";
 import { readProductCardSnapshot } from "../../../shared/product-card";
@@ -367,7 +368,7 @@ export function BatchResults({
       {progressModel && (
         <StudioProgressBar {...progressModel} progressLabel="套图生成进度" stepsLabel="生成阶段进度" />
       )}
-      {errorMessage && !running && <p className="ss-note">{errorMessage}</p>}
+      {errorMessage && !running && <p className="ss-note"><ModelSettingsMessage message={errorMessage} code={run?.errorCode ?? undefined} /></p>}
       {run?.status === "waiting_base_refine_decision" && (
         <div className="ss-pause">
           <b>白底精修失败</b>

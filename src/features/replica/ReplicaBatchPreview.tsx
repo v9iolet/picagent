@@ -1,3 +1,4 @@
+import { ModelSettingsMessage } from "../../pages/shared";
 import { useEffect, useState } from "react";
 import { readProductCardSnapshot } from "../../../shared/product-card";
 import { createGenerationActions, suiteApi } from "../../api/client";
@@ -424,7 +425,7 @@ export function ReplicaBatchPreview({
 
       {canResume && (
         <div className="ss-pause rp-resume-bar" role="alert">
-          <span>{run?.errorMessage || "复刻批次未完成，可继续执行。"}</span>
+          <span><ModelSettingsMessage code={run?.errorCode ?? undefined} message={run?.errorMessage || "复刻批次未完成，可继续执行。"} /></span>
           <button type="button" disabled={busy} onClick={handleResumeBatch}>
             {resumeLabel}
           </button>

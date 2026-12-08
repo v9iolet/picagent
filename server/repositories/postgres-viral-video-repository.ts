@@ -1,3 +1,4 @@
+import { getCurrentActor } from "../auth/request-actor.js";
 import type { CreatorRecord, CreatorQuery } from "../viral-video/creator-record.js";
 import { PostgresHookRepository } from "./viral-hook-repository.js";
 import { validateBatchImages, type BatchStart, type ScriptTransition, type ViralVideoRepository, type ViralBatch, type ViralProductImage, type ViralTask, type ViralVersion, type ViralFeedSummary } from "./viral-video-repository.js";
@@ -54,20 +55,22 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
     try {
       await client.query("BEGIN");
       if (start) {
+        const actor = getCurrentActor();
+        const owner = actor.kind === "user" ? actor.userId : null;
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", ["viral_video.create:" + start.key]);
-        const { rows: [existing] } = await client.query<{id: string | null; owner_user_id: string | null}>(`
-          SELECT s.id, k.owner_user_id FROM suite_workbench.idempotency_keys k
+        const { rows: [existing] } = await client.query<{id: string | null}>(`
+          SELECT s.id FROM suite_workbench.idempotency_keys k
           LEFT JOIN suite_workbench.suites s ON s.id=k.resource_id AND s.deleted_at IS NULL
-          WHERE k.scope='viral_video.create' AND k.key=$1`, [start.key]);
+          WHERE k.scope='viral_video.create' AND k.key=$1 AND k.owner_user_id IS NOT DISTINCT FROM $2::uuid`, [start.key,owner]);
         if (existing?.id) {
           await client.query("COMMIT");
           return existing.id;
         }
-        await client.query(`INSERT INTO suite_workbench.suites(id,name,status,origin,created_at,updated_at) VALUES($1,$2,'draft','viral_video',now(),now())`, [batch.suiteId,start.name]);
+        await client.query(`INSERT INTO suite_workbench.suites(id,name,status,origin,created_at,updated_at,owner_user_id) VALUES($1,$2,'draft','viral_video',now(),now(),$3)`, [batch.suiteId,start.name,owner]);
         await client.query(`INSERT INTO suite_workbench.idempotency_keys(scope,key,resource_id,owner_user_id)
           VALUES('viral_video.create',$1,$2,$3)
           ON CONFLICT ((COALESCE(owner_user_id, '00000000-0000-0000-0000-000000000000'::uuid)), scope, key)
-          DO UPDATE SET resource_id=excluded.resource_id`, [start.key,batch.suiteId,existing?.owner_user_id ?? null]);
+          DO UPDATE SET resource_id=excluded.resource_id`, [start.key,batch.suiteId,owner]);
         await client.query(`INSERT INTO suite_workbench.suite_pipeline_runs(id,suite_id,idempotency_key,status,current_phase,config_json)
           VALUES($1,$2,$3,'running','viral_scripting',$4)`, [start.run.id,batch.suiteId,start.key,start.run.config]);
       }
@@ -110,15 +113,15 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
   listVersions(taskId: string) {
     return this.readVersions("task_id=$1 ORDER BY version_no", [taskId]);
   }
-  private async readVersions(predicate: string, values: string[]) {
+  private async readVersions(predicate: string, values: string[], includeOwner = false) {
     const { rows } = await this.pool.query<Omit<ViralVersion, "createdAt" | "submittedAt" | "completedAt"> & { createdAt: Date; submittedAt: Date | null; completedAt: Date | null }>(
-      `SELECT id, task_id AS "taskId", suite_id AS "suiteId", version_no AS "versionNo", status,
+      `SELECT ${includeOwner ? '(SELECT owner_user_id FROM suite_workbench.suites WHERE id=v.suite_id) AS "ownerUserId",' : ''} id, task_id AS "taskId", suite_id AS "suiteId", version_no AS "versionNo", status,
         video_prompt AS "videoPrompt", prompt_template_snapshot_json AS "promptTemplateSnapshot", input_snapshot_json AS "inputSnapshot",
         rendered_prompt AS "renderedPrompt", provider_task_id AS "providerTaskId", channel_snapshot_json AS "channelSnapshot", model_id AS "modelId",
         video_object_key AS "videoObjectKey", poster_object_key AS "posterObjectKey", mime_type AS "mimeType", byte_size::float8 AS "byteSize",
         duration_seconds AS "durationSeconds", aspect_ratio AS "aspectRatio", resolution, error_code AS "errorCode", error_message AS "errorMessage",
         created_at AS "createdAt", submitted_at AS "submittedAt", completed_at AS "completedAt"
-       FROM suite_workbench.viral_video_versions WHERE ${predicate}`, values);
+       FROM suite_workbench.viral_video_versions v WHERE ${predicate}`, values);
     return rows.map(row => ({ ...row, createdAt: row.createdAt.toISOString(), submittedAt: row.submittedAt?.toISOString() ?? null, completedAt: row.completedAt?.toISOString() ?? null }));
   }
   async addTask(task: ViralTask, db: Pick<typeof this.pool, "query"> = this.pool) {
@@ -219,7 +222,7 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
   }
   listInFlightVersions() {
     return this.readVersions(`status='running' AND btrim(provider_task_id)<>'' AND suite_id IN
-      (SELECT id FROM suite_workbench.suites WHERE origin='viral_video' AND deleted_at IS NULL)`, []);
+      (SELECT id FROM suite_workbench.suites WHERE origin='viral_video' AND deleted_at IS NULL)`, [], true);
   }
   async getFeedSummary(suiteId: string) {
     const result = await this.pool.query<ViralFeedSummary>(`WITH completed AS (

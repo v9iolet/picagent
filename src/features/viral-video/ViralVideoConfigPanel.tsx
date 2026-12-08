@@ -1,3 +1,5 @@
+import { ModelSettingsMessage } from "../../pages/shared";
+import { useOptionalAuth } from "../../context/AuthContext";
 import { useState } from "react";
 import { defaultVideoOptions } from "../../../shared/model-settings";
 import {
@@ -45,6 +47,7 @@ export function ViralVideoConfigPanel({
   preferences,
   submit,
 }: Props) {
+  const auth = useOptionalAuth();
   const { modelSettings, loading, error } = useModelSettings();
   const ref = modelSettings?.preferences.video;
   const model = modelSettings?.channels
@@ -112,7 +115,7 @@ export function ViralVideoConfigPanel({
     <aside className="ss-panel" aria-label="爆款视频配置">
       <fieldset className="ss-scroll" disabled={Boolean(busy)}>
         <h1>爆款视频</h1>
-        {!loading && !model && (
+        {!auth?.authEnabled && !loading && !model && (
           <p className="vv-banner">
             请先配置默认视频模型。{" "}
             <a
@@ -317,7 +320,7 @@ export function ViralVideoConfigPanel({
             {model.id} · {resolution}
           </small>
         )}
-        {notice && <p role="alert">{notice}</p>}
+        {notice && <p role="alert"><ModelSettingsMessage message={notice} /></p>}
         {healthRetry ? (
           <p role="alert">
             读取公网存储配置失败{" "}
