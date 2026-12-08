@@ -1,5 +1,8 @@
+import { createEmailSender, type EmailSender } from "./email-sender.js";
+import { consumeEmailCode, newEmailCode, normalizedEmail, requireEmailCode, validPassword, withCodeTransaction } from "./email-code.js";
+import { publicUser } from "./types.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import type { authErrorMessages } from "../errors/auth.js";
+import { AuthError, type authErrorMessages } from "../errors/auth.js";
 import { generateCaptchaCode, hashCaptchaCode, renderCaptchaSvg } from "./captcha.js";
 import { hashPassword, verifyPassword } from "./password.js";
 import { forwardedHttps as isSecureRequest, header } from "./request-meta.js";
@@ -20,6 +23,9 @@ export interface AuthServiceOptions {
   cookieSecure: "auto" | boolean;
   maxLoginFailures: number;
   rateLimitWindowMs: number;
+  emailSender?: EmailSender;
+  emailCodeTtlSeconds: number;
+  emailCodeCooldownSeconds: number;
   now?: () => Date;
   generateCaptchaCode?: () => string;
 }
@@ -33,6 +39,8 @@ export function loadAuthServiceOptionsFromEnv(env = process.env): AuthServiceOpt
   const password = env.AUTH_ADMIN_PASSWORD?.trim();
   const secure = env.AUTH_COOKIE_SECURE?.trim().toLowerCase();
   return {
+    emailCodeTtlSeconds: positiveInteger(env.AUTH_EMAIL_CODE_TTL_SECONDS, 600),
+    emailCodeCooldownSeconds: positiveInteger(env.AUTH_EMAIL_CODE_COOLDOWN_SECONDS, 60),
     adminUsername: env.AUTH_ADMIN_USERNAME?.trim() || "admin",
     adminPassword: password || "woshisheng_666",
     syncAdminPassword: Boolean(password),
@@ -50,6 +58,7 @@ function hashToken(token: string) {
 }
 
 export interface LoginInput {
+  identifier?: string;
   username?: string;
   password?: string;
   captchaId?: string;
@@ -60,17 +69,21 @@ export interface LoginInput {
 }
 
 export type LoginResult =
-  | { ok: false; code: keyof typeof authErrorMessages; status: 400 | 401 | 429 }
+  | { ok: false; code: keyof typeof authErrorMessages; status: 400 | 401 | 403 | 429 }
   | { ok: true; user: AuthUser; expiresAt: string; setCookie: string };
 
 export class AuthService {
   private readonly options: AuthServiceOptions;
   private readonly now: () => Date;
   private readonly failures = new Map<string, number[]>();
+  private readonly sender: EmailSender;
+  private readonly sendRequests = new Map<string, number[]>();
+  private nextSendCleanup = 0;
   private nextFailureCleanup = 0;
 
   constructor(private readonly repository: AuthRepository, options: Partial<AuthServiceOptions> = {}) {
     this.options = { ...loadAuthServiceOptionsFromEnv(), ...options };
+    this.sender = options.emailSender ?? createEmailSender();
     this.now = options.now ?? (() => new Date());
   }
 
@@ -105,8 +118,9 @@ export class AuthService {
   }
 
   async login(input: LoginInput): Promise<LoginResult> {
-    const username = typeof input.username === "string" ? input.username.trim() : "";
-    if (!username || typeof input.password !== "string" || !input.password) {
+    const username = (input.identifier ?? input.username)?.trim() ?? "";
+    const password = input.password;
+    if (!username || typeof password !== "string" || !password) {
       return { ok: false, code: "AUTH_FIELDS_REQUIRED", status: 400 };
     }
     const captchaId = typeof input.captchaId === "string" ? input.captchaId.trim() : "";
@@ -120,39 +134,183 @@ export class AuthService {
       return { ok: false, code: "TOO_MANY_LOGIN_ATTEMPTS", status: 429 };
     }
 
+    const captchaError = await this.checkCaptcha(captchaId, input.captchaCode, now);
+    if (captchaError) return { ok: false, code: captchaError, status: 400 };
+    return this.repository.transaction(async repo => {
+      const account = await (username.includes("@") ? repo.findUserByEmail(username, { forUpdate: true }) : repo.findUserByUsername(username, { forUpdate: true }));
+      // A parallel login may have recorded a failure while this request was waiting on storage.
+      const checkedAt = this.now();
+      const failures = this.recentFailures(ip, checkedAt.getTime());
+      if (failures.length >= this.options.maxLoginFailures) {
+        return { ok: false, code: "TOO_MANY_LOGIN_ATTEMPTS", status: 429 };
+      }
+      const validPassword = verifyPassword(password, account?.passwordHash ?? dummyPasswordHash);
+      if (!validPassword || !account || account.deletedAt) {
+        this.failures.set(ip, [...failures, checkedAt.getTime()]);
+        return { ok: false, code: "INVALID_CREDENTIALS", status: 401 };
+      }
+      if (account.status === "disabled") return { ok: false, code: "ACCOUNT_DISABLED", status: 403 };
+      await repo.recordLogin(account.id, checkedAt);
+      const signedIn = await this.signIn(repo, account, input, checkedAt);
+      this.failures.delete(ip);
+      return signedIn;
+    });
+  }
+
+  private async checkCaptcha(rawId: unknown, rawCode: unknown, now: Date) {
+    const captchaId = typeof rawId === "string" ? rawId.trim() : "";
+    const captchaCode = typeof rawCode === "string" ? rawCode.trim() : "";
+    if (!captchaId || !captchaCode) return "CAPTCHA_REQUIRED";
     const challenge = await this.repository.consumeCaptcha(captchaId, now);
-    if (challenge.status === "expired") return { ok: false, code: "CAPTCHA_EXPIRED", status: 400 };
-    const expected = Buffer.from(hashCaptchaCode(captchaId, input.captchaCode), "hex");
+    if (challenge.status === "expired") return "CAPTCHA_EXPIRED";
+    const expected = Buffer.from(hashCaptchaCode(captchaId, captchaCode), "hex");
     const stored = challenge.status === "ok" ? Buffer.from(challenge.codeHash, "hex") : null;
     if (!stored || stored.length !== expected.length || !timingSafeEqual(expected, stored)) {
-      return { ok: false, code: "INVALID_CAPTCHA", status: 400 };
+      return "INVALID_CAPTCHA";
     }
 
-    const account = await this.repository.findUserByUsername(username);
-    // A parallel login may have recorded a failure while this request was waiting on storage.
-    const checkedAt = this.now();
-    const failures = this.recentFailures(ip, checkedAt.getTime());
-    if (failures.length >= this.options.maxLoginFailures) {
-      return { ok: false, code: "TOO_MANY_LOGIN_ATTEMPTS", status: 429 };
-    }
-    const validPassword = verifyPassword(input.password, account?.passwordHash ?? dummyPasswordHash);
-    if (!validPassword || !account || account.username !== this.options.adminUsername) {
-      this.failures.set(ip, [...failures, checkedAt.getTime()]);
-      return { ok: false, code: "INVALID_CREDENTIALS", status: 401 };
-    }
+    return null;
+  }
+
+  private async signIn(repo: AuthRepository, account: AuthUser, input: LoginInput, checkedAt: Date) {
     const token = randomBytes(32).toString("hex");
     const expiresAt = new Date(checkedAt.getTime() + this.options.sessionTtlHours * 60 * minute);
-    await this.repository.createSession({
+    await repo.createSession({
       userId: account.id, tokenHash: hashToken(token), expiresAt, now: checkedAt,
       ipAddress: input.ipAddress, userAgent: input.userAgent,
     });
-    this.failures.delete(ip);
     return {
-      ok: true,
-      user: { id: account.id, username: account.username, role: account.role },
+      ok: true as const,
+      user: publicUser(account),
       expiresAt: expiresAt.toISOString(),
       setCookie: this.buildSessionCookie(token, input.isSecureRequest ?? false),
     };
+  }
+
+  private limitEmailRequests(ip: string, now: number) {
+    const cutoff = now - 10 * minute;
+    if (now >= this.nextSendCleanup) {
+      for (const [key, entries] of this.sendRequests) if (entries.every(t => t <= cutoff)) this.sendRequests.delete(key);
+      this.nextSendCleanup = now + 10 * minute;
+    }
+    const recent = this.sendRequests.get(ip)?.filter(t => t > cutoff) ?? [];
+    if (recent.length >= 10) throw new AuthError("TOO_MANY_EMAIL_CODE_REQUESTS", 429);
+    this.sendRequests.set(ip, [...recent, now]);
+  }
+
+  private async currentAccount(tx: AuthRepository, headers: Headers, now: Date) {
+    const token = this.parseSessionCookie(header(headers, "cookie"));
+    if (!token) throw new AuthError("UNAUTHORIZED", 401);
+    const hash = hashToken(token);
+    const session = await tx.findActiveSessionByTokenHash(hash, now);
+    if (!session) throw new AuthError("UNAUTHORIZED", 401);
+    // Recheck the session after acquiring the user row lock (reset and change hold the same lock).
+    const account = await tx.findUserByUsername(session.user.username, { forUpdate: true });
+    if (!account || !(await tx.findActiveSessionByTokenHash(hash, now))) throw new AuthError("UNAUTHORIZED", 401);
+    return { account, session };
+  }
+
+  async sendCode(body: Record<string, unknown>, headers: Headers, ip = "unknown") {
+    const now = this.now();
+    const captcha = await this.checkCaptcha(body.captchaId, body.captchaCode, now);
+    if (captcha) throw new AuthError(captcha);
+    this.limitEmailRequests(ip, now.getTime());
+    const { purpose } = body;
+    if (purpose !== "register" && purpose !== "bind_email" && purpose !== "change_password" && purpose !== "reset_password") {
+      throw new AuthError("INVALID_AUTH_INPUT");
+    }
+    const { emailCodeCooldownSeconds: cooldownSeconds, emailCodeTtlSeconds: ttl } = this.options;
+    return this.repository.transaction(async tx => {
+      // Retain expired rows long enough to distinguish expiry and enforce configured cooldowns.
+      await tx.pruneCodes(new Date(now.getTime() - Math.max(cooldownSeconds, 86400) * 1000));
+      const actor = purpose === "bind_email" || purpose === "change_password" ? (await this.currentAccount(tx, headers, now)).account : null;
+      if (purpose === "change_password" && (!actor?.email || !actor.emailVerified)) throw new AuthError("USER_EMAIL_NOT_BOUND");
+      const email = normalizedEmail(purpose === "change_password" ? actor?.email : body.email);
+      const owner = await tx.findUserByEmail(email);
+      await tx.lockEmail(email, purpose);
+      const latest = await tx.latestCode(email, purpose);
+      if (latest) {
+        const retryAfterSeconds = Math.ceil((latest.createdAt.getTime() + cooldownSeconds * 1000 - now.getTime()) / 1000);
+        if (retryAfterSeconds > 0) throw new AuthError("EMAIL_CODE_COOLDOWN", 429, { retryAfterSeconds });
+      }
+      if ((purpose === "register" || purpose === "bind_email") && owner) throw new AuthError("EMAIL_ALREADY_IN_USE", 409);
+      if (purpose === "bind_email" && actor?.email) throw new AuthError("USER_EMAIL_ALREADY_BOUND");
+      this.sender.checkConfiguration?.();
+      const recipient = purpose === "reset_password" ? owner : actor;
+      const { code, row } = newEmailCode(email, purpose, recipient?.id ?? null, ip, now, ttl);
+      const shouldSend = purpose !== "reset_password" || (owner?.status === "active" && !owner.deletedAt);
+      await tx.issueCode({ ...row, consumedAt: shouldSend ? null : now });
+      if (shouldSend) {
+        await this.sender.send(email, purpose, code, ttl);
+      }
+      return { sent: true, cooldownSeconds };
+    });
+  }
+
+  async register(body: Record<string, unknown>, meta: LoginInput) {
+    const username = typeof body.username === "string" ? body.username.trim() : "";
+    if (!/^[a-z0-9][a-z0-9_-]{2,31}$/i.test(username)) throw new AuthError("INVALID_AUTH_INPUT");
+    if (body.displayName != null && typeof body.displayName !== "string") throw new AuthError("INVALID_AUTH_INPUT");
+    const displayName = body.displayName?.trim() || null;
+    if (displayName && [...displayName].length > 40) throw new AuthError("INVALID_AUTH_INPUT");
+    const email = normalizedEmail(body.email);
+    const password = validPassword(body.password);
+    const now = this.now();
+    return withCodeTransaction(this.repository, async tx => {
+      if (await tx.findUserByUsername(username)) throw new AuthError("USERNAME_ALREADY_IN_USE", 409);
+      if (await tx.findUserByEmail(email)) throw new AuthError("EMAIL_ALREADY_IN_USE", 409);
+      await consumeEmailCode(tx, email, "register", null, body.emailCode, now);
+      const user = await tx.createUser(username, displayName, email, hashPassword(password), now);
+      return this.signIn(tx, user, meta, now);
+    });
+  }
+
+  async resetPassword(body: Record<string, unknown>) {
+    const password = validPassword(body.newPassword);
+    const email = normalizedEmail(body.email);
+    const emailCode = requireEmailCode(body.emailCode);
+    const now = this.now();
+    return withCodeTransaction(this.repository, async tx => {
+      const account = await tx.findUserByEmail(email, { forUpdate: true });
+      if (!account || account.deletedAt) throw new AuthError("INVALID_EMAIL_CODE");
+      if (account.status === "disabled") throw new AuthError("ACCOUNT_DISABLED", 403);
+      await consumeEmailCode(tx, email, "reset_password", account.id, emailCode, now);
+      await tx.setPassword(account.id, hashPassword(password), now);
+      await tx.revokeAllUserSessions(account.id, now);
+      return { reset: true };
+    });
+  }
+
+  async bindEmail(body: Record<string, unknown>, headers: Headers) {
+    const now = this.now();
+    return withCodeTransaction(this.repository, async tx => {
+      const { account, session } = await this.currentAccount(tx, headers, now);
+      const email = normalizedEmail(body.email);
+      if (await tx.findUserByEmail(email)) throw new AuthError("EMAIL_ALREADY_IN_USE", 409);
+      if (account.email) throw new AuthError("USER_EMAIL_ALREADY_BOUND");
+      await consumeEmailCode(tx, email, "bind_email", account.id, body.emailCode, now);
+      await tx.bindEmail(account.id, email, now);
+      await tx.revokeAllUserSessions(account.id, now, { exceptSessionId: session.id });
+      return { user: publicUser({ ...account, email, emailVerified: true }) };
+    });
+  }
+
+  async changePassword(body: Record<string, unknown>, headers: Headers) {
+    const now = this.now();
+    return withCodeTransaction(this.repository, async tx => {
+      const { account, session } = await this.currentAccount(tx, headers, now);
+      if (typeof body.currentPassword !== "string" || !verifyPassword(body.currentPassword, account.passwordHash)) {
+        throw new AuthError("INVALID_CURRENT_PASSWORD", 401);
+      }
+      const password = validPassword(body.newPassword);
+      if (password === body.currentPassword) throw new AuthError("SAME_PASSWORD");
+      if (account.email && account.emailVerified) {
+        await consumeEmailCode(tx, normalizedEmail(account.email), "change_password", account.id, body.emailCode, now);
+      }
+      await tx.setPassword(account.id, hashPassword(password), now);
+      await tx.revokeAllUserSessions(account.id, now, { exceptSessionId: session.id });
+      return { changed: true };
+    });
   }
 
   async authenticateHeaders(headers: Headers): Promise<AuthSessionSnapshot> {
@@ -160,7 +318,7 @@ export class AuthService {
     if (!token) return { authenticated: false, user: null };
     const now = this.now();
     const session = await this.repository.findActiveSessionByTokenHash(hashToken(token), now);
-    if (!session || session.user.username !== this.options.adminUsername) return { authenticated: false, user: null };
+    if (!session) return { authenticated: false, user: null };
     if (now.getTime() - session.lastSeenAt.getTime() >= 5 * minute) {
       await this.repository.touchSession(session.id, now);
     }

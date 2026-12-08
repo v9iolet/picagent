@@ -59,7 +59,7 @@ test("captcha codes use the configured alphabet, hash the challenge ID and rende
 
 test("environment defaults, explicit password sync and TTL parsing", () => {
   assert.deepEqual(loadAuthServiceOptionsFromEnv({}), {
-    adminUsername: "admin", adminPassword: "woshisheng_666", syncAdminPassword: false, captchaTtlSeconds: 180,
+    emailCodeTtlSeconds: 600, emailCodeCooldownSeconds: 60, adminUsername: "admin", adminPassword: "woshisheng_666", syncAdminPassword: false, captchaTtlSeconds: 180,
     sessionTtlHours: 168, cookieName: "picagent_session", cookieSecure: "auto", maxLoginFailures: 10, rateLimitWindowMs: 300000,
   });
   const options = loadAuthServiceOptionsFromEnv({
@@ -143,7 +143,7 @@ test("session cookies expose only the user, touch after five minutes, expire and
   const { service, repo, login, advance } = await fixture({ sessionTtlHours: 1 });
   const result = await login({ isSecureRequest: true });
   assert.ok(result.ok);
-  assert.deepEqual(Object.keys(result.user).sort(), ["id", "role", "username"]);
+  assert.deepEqual(Object.keys(result.user).sort(), ["displayName", "email", "emailVerified", "id", "role", "username"]);
   assert.match(result.setCookie, /^picagent_session=[a-f0-9]{64}; HttpOnly; SameSite=Lax; Path=\/; Max-Age=3600; Secure$/);
   assert.equal(Date.parse(result.expiresAt), start + 3600_000);
   const pair = result.setCookie.split(";")[0];
@@ -185,4 +185,18 @@ test("Secure follows the first forwarded protocol or an explicit override on bot
       }
     }
   }
+});
+
+test("a failed email delivery rolls back issuance and the caller can immediately retry", async () => {
+  let attempts = 0;
+  const { service } = await fixture({
+    emailSender: { async send() { if (++attempts === 1) throw new Error("delivery failed"); } },
+  });
+  async function send() {
+    const { captchaId } = await service.createCaptcha();
+    return service.sendCode({ purpose: "register", email: "test@example.org", captchaId, captchaCode: credentials.captchaCode }, {});
+  }
+  await assert.rejects(send(), /delivery failed/);
+  assert.deepEqual(await send(), { sent: true, cooldownSeconds: 60 });
+  assert.equal(attempts, 2);
 });
