@@ -5,7 +5,7 @@ import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline
 import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
 import { createSuiteStudioApp } from "../server/app.js";
 import type { AuthService } from "../server/auth/auth-service.js";
-import { getCurrentActor, type RequestActor } from "../server/auth/request-actor.js";
+import { getCurrentActor, runWithOwnerUserId, type RequestActor } from "../server/auth/request-actor.js";
 import { createRoleSessions } from "./role-sessions-fixture.js";
 import { waitUntil } from "../server/suite-pipeline.js";
 import { MemoryStorage } from "../server/storage/memory-storage.js";
@@ -175,14 +175,14 @@ test("普通用户提交套图后，后台规划、分类提示词和生图均�
   assert.ok(session.authenticated);
   const actors = new Map<string, RequestActor>();
   const submitted = Promise.withResolvers<void>();
-  const fixture = await pipelineFixture({
+  const fixture = await runWithOwnerUserId(session.user.id, () => pipelineFixture({
     beforePlan: () => { actors.set("plan", getCurrentActor()); },
     beforeCategory: async () => {
       await submitted.promise;
       actors.set("category", getCurrentActor());
     },
     beforeImage: async () => { actors.set("image", getCurrentActor()); },
-  });
+  }));
   const app = fixture.newApp(service);
   expectError(await app.request("GET", "/api/prompt-templates", { headers: reader }), 403, "FORBIDDEN");
   const response = await app.request("POST", "/api/suites/one-click-generate", {

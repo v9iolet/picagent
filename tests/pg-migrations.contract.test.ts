@@ -1,3 +1,4 @@
+import { exerciseWorkspaceIsolation } from "./workspace-isolation-fixture.js";
 import { VIRAL_TYPES, VIRAL_SHORT_DRAMA_TYPES, isViralLeafType } from "../shared/viral-video.js";
 import { exerciseViralBatch } from "./viral-video-repository.js";
 import { PostgresViralVideoRepository } from "../server/repositories/postgres-viral-video-repository.js";
@@ -245,6 +246,7 @@ test("063 将历史私有记录及渠道归属配置的管理员，保留共享�
       { channels: [], preferences: { image: null, vision: null, video: null } }, adminId,
     ]);
     const keys = [
+      ["reverse_reference_assets", "object_key, title, mime_type, prompt_snapshot_json"],
       ["library_resource_deletions", "resource_id"], ["idempotency_keys", "scope, key, resource_id"],
       ["image_edit_idempotency", "idempotency_key, snapshot_id, child_task_id, attempt_id"],
     ];
@@ -261,7 +263,7 @@ test("063 将历史私有记录及渠道归属配置的管理员，保留共享�
     await pool.query(await readFile("db/migrations/063_workspace_ownership.sql", "utf8"));
     await backfillDefaultAdminWorkspace(pool, await auth.ensureDefaultAdmin());
     assert.deepEqual(await migrationData(pool, schemas), beforeRestart);
-    await t.test("三张表同时存在管理员和无归属的同键记录时，回填保留管理员原记录", async () => {
+    await t.test("管理员和无归属记录同键时，回填保留管理员原记录", async () => {
       for (const [table, columns] of keys) {
         assert.equal(await copyKey(table, columns, null), 1, table);
         assert.equal(await copyKey(table, columns, null), 0, table);
@@ -3612,14 +3614,6 @@ test("040 migration upgrades legacy 001..039 database, drops category/sku_code, 
     assert.equal(indexNames.has("product_cards_name_lower_idx"), true);
     assert.equal(indexNames.has("product_cards_selling_points_gin_idx"), true);
 
-    // Verify existing card survives and is searchable by selling point via PostgresProductCardRepository
-    const cardRepo = new PostgresProductCardRepository(pool);
-    const foundBySp = await cardRepo.list({ status: "published", keyword: "316l 医用级" });
-    assert.equal(foundBySp.total, 1);
-    assert.equal(foundBySp.items[0].id, legacyCardId);
-    assert.equal("category" in foundBySp.items[0], false);
-    assert.equal("skuCode" in foundBySp.items[0], false);
-
     // Verify product.onboarding v1 was upgraded in-place to the latest 6+3 prompt & sha256
     const prompts = new PostgresPromptRepository(pool);
     const sourcePath = "prompt/normalized/product-onboarding.md";
@@ -3659,6 +3653,14 @@ test("040 migration upgrades legacy 001..039 database, drops category/sku_code, 
     await runMigrations(pool);
     await runMigrations(pool);
     assert.equal((await prompts.listVersions(runtime.templateId)).length, 1);
+    // Verify existing card survives and is searchable by selling point via PostgresProductCardRepository
+    const cardRepo = new PostgresProductCardRepository(pool);
+    const foundBySp = await cardRepo.list({ status: "published", keyword: "316l 医用级" });
+    assert.equal(foundBySp.total, 1);
+    assert.equal(foundBySp.items[0].id, legacyCardId);
+    assert.equal("category" in foundBySp.items[0], false);
+    assert.equal("skuCode" in foundBySp.items[0], false);
+
     assert.equal((await cardRepo.get(legacyCardId))?.name, "存量真空保温杯 500ml");
   } finally {
     try {
@@ -3986,4 +3988,9 @@ test("PG 同步原版本在事务内恢复批次，并发请求只成功一次",
     assert.deepEqual([run?.status, run?.currentPhase, run?.resumeCount, run?.completedAt, run?.errorCode, run?.errorMessage],
       ["running", "video_generating", 1, null, null, null]);
   });
+});
+
+
+test("商品建档与图片库 HTTP 接口按 PG 工作区隔离", { skip }, async () => {
+  await withMigratedSchemas(({ pool }) => exerciseWorkspaceIsolation(pool));
 });
