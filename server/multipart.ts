@@ -66,7 +66,7 @@ export function parseMultipartFile(body: Buffer, contentType: string): Multipart
 }
 
 // Kept outside index.ts so the actual HTTP dispatcher can run without PostgreSQL or MinIO.
-export async function dispatchInputImageUpload(app: SuiteStudioApp, path: string, body: Buffer, headers: Record<string, string | undefined>): Promise<AppResponse | null> {
+export async function dispatchInputImageUpload(app: Pick<SuiteStudioApp, "request" | "upload"> & Partial<Pick<SuiteStudioApp, "authorize">>, path: string, body: Buffer, headers: Record<string, string | undefined>): Promise<AppResponse | null> {
   const suiteUpload = path.match(/^\/api\/suites\/([^/]+)\/input-images$/);
   if (!suiteUpload && !/^\/api\/listing-copies\/[^/]+\/input-images$/.test(path) &&
       !/^\/api\/image-editor\/sessions\/[^/]+\/versions\/[^/]+\/restore-inputs$/.test(path)) return null;

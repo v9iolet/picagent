@@ -14,6 +14,7 @@ export const authErrorMessages = {
   ACCOUNT_DISABLED: "该账号已被管理员禁用，请联系管理员",
   EMAIL_SERVICE_NOT_CONFIGURED: "邮件验证服务未配置，请联系管理员",
   EMAIL_DELIVERY_FAILED: "验证邮件发送失败，请稍后重试",
+  FORBIDDEN: "无权访问该资源",
   UNAUTHORIZED: "请先登录后再访问",
   INVALID_CREDENTIALS: "账号或密码错误",
   CAPTCHA_REQUIRED: "请输入图形验证码",

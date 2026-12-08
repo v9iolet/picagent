@@ -71,13 +71,13 @@ test("without an auth service the offline app stays signed in and business route
   assert.deepEqual(logout.headers, { "cache-control": "no-store" });
 });
 
-test("only exact public auth routes are open, including before multipart parsing and direct file access", async () => {
+test("private routes require a session, including before multipart parsing and direct file access", async () => {
   const { app } = await fixture();
   const session = await app.request("GET", "/api/auth/session?refresh=1");
   assert.deepEqual(data(session), anonymous);
   assert.equal(session.headers?.["cache-control"], "no-store");
   for (const path of [
-    "/api/suites", "/api/platforms", "/api/model-settings", "/api/product-cards", "/api/listing-copies",
+    "/api/suites", "/api/model-settings", "/api/product-cards", "/api/listing-copies",
     "/api/product-onboarding/sessions", "/api/image-editor/capabilities", "/api/health", "/api/unknown",
     "/api/suites/s/input-images/i/original", "/api/suites/s/input-images/i/preview/original",
     "/api/suites/s/delivery/export", "/api/auth/session/", "/api/auth/session/extra", "/api/auth/login", "/api/auth/logout",

@@ -1,5 +1,10 @@
 import { registerHookRoutes } from "./routes/viral-video-hook-routes.js";
 import { hasValidUuids } from "./http/validators.js";
+import { getCurrentActor, requireAuthenticatedActor, resolveRequestActor, runWithRequestActor } from "./auth/request-actor.js";
+import { requireRouteAccess } from "./http/request-access.js";
+import { AuthError } from "./errors/auth.js";
+import { dispatchInputImageUpload } from "./multipart.js";
+import { dispatchJsonRequest } from "./http/json-request.js";
 import { fail } from "./api-errors.js";
 import type { AppResponse } from "./api-response.js";
 import type { UploadFile } from "./types.js";
@@ -31,6 +36,7 @@ export interface SuiteStudioApp {
   resumeInFlightViralVideoTasks(): Promise<void>;
   dispose(): Promise<void>;
   request(method: string, path: string, options?: RequestOptions): Promise<AppResponse>;
+  requestHttp(method: string, url: URL, headers: RequestHeaders, readBody: () => Promise<Buffer | null>, meta?: ConnectionMeta): Promise<AppResponse | null>;
   authorize(headers?: RequestHeaders): Promise<AppResponse | null>;
   upload(suiteId: string, file: UploadFile, headers?: RequestHeaders): Promise<AppResponse>;
   preview(suiteId: string, imageId: string, kind: "original" | "thumbnail", headers?: RequestHeaders): Promise<AppResponse>;
@@ -66,28 +72,51 @@ export function createSuiteStudioApp(deps: StudioDependencies): SuiteStudioApp {
 
   const viral = registerViralVideoRoutes(router, services);
 
-  async function authorize(headers: RequestHeaders = {}): Promise<AppResponse | null> {
-    if (!deps.authService || (await deps.authService.authenticateHeaders(headers)).authenticated) return null;
-    return { ...fail("UNAUTHORIZED", 401), headers: { "cache-control": "no-store" } };
-  }
-
-  function guarded(headers: RequestHeaders | undefined, run: () => Promise<AppResponse>) {
-    if (!deps.authService) return run();
-    return authorize(headers).then((denied) => denied ?? run());
-  }
-
-  function request(method: string, path: string, options: RequestOptions = {}): Promise<AppResponse> {
-    const pathname = path.split("?", 1)[0];
-    if (!isApiPathname(pathname)) return Promise.resolve(fail("NOT_FOUND", 404));
-    const route = publicAuthRoute(method, pathname);
-    const response = route
-      ? route(deps.authService, options, trustProxy)
-      : guarded(options.headers, () => dispatchBusinessRequest(method, path, options));
-    if (!isAuthPathname(pathname)) return response;
-    return response.then((result) => ({
-      ...result, headers: { ...result.headers, "cache-control": "no-store" },
+  function guarded<T>(headers: RequestHeaders = {}, access: () => void, run: () => Promise<T>): Promise<T | AppResponse> {
+    if (!deps.authService) return runWithRequestActor({ kind: "offline_test" }, run);
+    return resolveRequestActor(deps.authService, headers).then(actor => runWithRequestActor(actor, async () => {
+      try {
+        access();
+        return await run();
+      } catch (error) {
+        if (!(error instanceof AuthError)) throw error;
+        return { ...fail(error.code, error.status), headers: { "cache-control": "no-store" } };
+      }
     }));
   }
+
+  function authenticated<T>(headers: RequestHeaders | undefined, run: () => Promise<T>) {
+    return guarded(headers, requireAuthenticatedActor, run);
+  }
+
+  function dispatchRequest(method: string, path: string, options: RequestOptions = {}) {
+    const pathname = path.split("?", 1)[0];
+    if (!isAuthPathname(pathname)) return dispatchBusinessRequest(method, path, options);
+    const route = publicAuthRoute(method, pathname);
+    const response = route ? route(deps.authService, options, trustProxy) : dispatchBusinessRequest(method, path, options);
+    return response.then(result => ({ ...result, headers: { ...result.headers, "cache-control": "no-store" } }));
+  }
+
+  function request(method: string, path: string, options: RequestOptions = {}) {
+    if (!isApiPathname(path.split("?", 1)[0])) return Promise.resolve(fail("NOT_FOUND", 404));
+    return guarded(options.headers, () => requireRouteAccess(method, path), () => dispatchRequest(method, path, options));
+  }
+
+  const requestHttp: SuiteStudioApp["requestHttp"] = (method, url, headers, readBody, meta) => {
+    const path = url.pathname + url.search;
+    return guarded(headers, () => requireRouteAccess(method, path), async () => {
+      // Public GETs have no input. In particular, a private portrait is denied before consuming any bytes.
+      if (method === "GET" && getCurrentActor().kind === "guest") return dispatchRequest(method, path, { headers, ...meta });
+      const body = await readBody();
+      if (body === null) return null;
+      if (method === "POST") {
+        const uploaded = await dispatchInputImageUpload({ request: dispatchRequest, upload }, url.pathname, body, headers);
+        if (uploaded) return uploaded;
+        if (url.pathname === "/api/viral-video/hooks/upload") return dispatchRequest(method, path, { headers, body });
+      }
+      return dispatchJsonRequest(dispatchRequest, method, url, headers, body, meta);
+    });
+  };
 
   async function dispatchBusinessRequest(method: string, path: string, options: RequestOptions = {}): Promise<AppResponse> {
     const accountRoute = protectedAuthRoute(method, path.split("?", 1)[0]);
@@ -107,13 +136,13 @@ export function createSuiteStudioApp(deps: StudioDependencies): SuiteStudioApp {
   }
 
   return {
-    request, authorize, dispose: viral.dispose, resumeInFlightViralVideoTasks: viral.resumeInFlightViralVideoTasks,
-    upload: (id, file, headers) => guarded(headers, () => upload(id, file)),
-    preview: (id, imageId, kind, headers) => guarded(headers, () => preview(id, imageId, kind)),
-    previewBaseVersion: (id, imageId, versionId, headers) => guarded(headers, () => previewBaseVersion(id, imageId, versionId)),
-    previewTaskVersion: (id, versionId, delivery, headers) => guarded(headers, () => previewTaskVersion(id, versionId, delivery)),
-    previewLibraryResource: (id, headers) => guarded(headers, () => previewLibraryResource(id)),
-    previewReverseReference: (id, ref, kind, headers) => guarded(headers, () => previewReverseReference(id, ref, kind)),
-    previewReplicaReference: (id, ref, kind, headers) => guarded(headers, () => services.replicaPipeline.previewReference(id, ref, kind)),
+    request, requestHttp, authorize: (headers) => authenticated(headers, async () => null), dispose: viral.dispose, resumeInFlightViralVideoTasks: viral.resumeInFlightViralVideoTasks,
+    upload: (id, file, headers) => authenticated(headers, () => upload(id, file)),
+    preview: (id, imageId, kind, headers) => authenticated(headers, () => preview(id, imageId, kind)),
+    previewBaseVersion: (id, imageId, versionId, headers) => authenticated(headers, () => previewBaseVersion(id, imageId, versionId)),
+    previewTaskVersion: (id, versionId, delivery, headers) => authenticated(headers, () => previewTaskVersion(id, versionId, delivery)),
+    previewLibraryResource: (id, headers) => authenticated(headers, () => previewLibraryResource(id)),
+    previewReverseReference: (id, ref, kind, headers) => authenticated(headers, () => previewReverseReference(id, ref, kind)),
+    previewReplicaReference: (id, ref, kind, headers) => authenticated(headers, () => services.replicaPipeline.previewReference(id, ref, kind)),
   };
 }
