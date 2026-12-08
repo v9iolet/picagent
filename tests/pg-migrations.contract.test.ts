@@ -160,7 +160,7 @@ test("all migrations replay without changing data or the listing_copy template s
   });
 });
 
-test("063 将历史私有记录及渠道归属配置的管理员，保留共享素材、其他用户数据和管理员后续修改", { skip }, async () => {
+test("063 将历史私有记录及渠道归属配置的管理员，保留共享素材、其他用户数据和管理员后续修改", { skip }, async (t) => {
   await withMigratedSchemas(async ({ pool, schemas }) => {
     const suites = new PostgresSuiteRepository(pool);
     const library = new PostgresLibraryRepository(pool);
@@ -261,10 +261,24 @@ test("063 将历史私有记录及渠道归属配置的管理员，保留共享�
     await pool.query(await readFile("db/migrations/063_workspace_ownership.sql", "utf8"));
     await backfillDefaultAdminWorkspace(pool, await auth.ensureDefaultAdmin());
     assert.deepEqual(await migrationData(pool, schemas), beforeRestart);
-    for (const [table, columns] of keys) {
-      assert.equal(await copyKey(table, columns, null), 1, table);
-      assert.equal(await copyKey(table, columns, null), 0, table);
-    }
+    await t.test("三张表同时存在管理员和无归属的同键记录时，回填保留管理员原记录", async () => {
+      for (const [table, columns] of keys) {
+        assert.equal(await copyKey(table, columns, null), 1, table);
+        assert.equal(await copyKey(table, columns, null), 0, table);
+      }
+      for (const [table, timeColumn] of [
+        ["library_resource_deletions", "deleted_at"], ["idempotency_keys", "created_at"], ["image_edit_idempotency", "created_at"],
+      ]) {
+        await pool.query(`UPDATE suite_workbench.${table} SET ${timeColumn}='2000-01-01' WHERE owner_user_id IS NULL`);
+      }
+      await pool.query(`INSERT INTO suite_workbench.idempotency_keys (scope, key, resource_id)
+        SELECT 'other-scope', key, resource_id FROM suite_workbench.idempotency_keys WHERE owner_user_id=$1`, [adminId]);
+      await backfillDefaultAdminWorkspace(pool, adminId);
+      const { rows } = await pool.query(`DELETE FROM suite_workbench.idempotency_keys WHERE scope='other-scope'
+        RETURNING owner_user_id`);
+      assert.deepEqual(rows, [{ owner_user_id: adminId }]);
+      assert.deepEqual(await migrationData(pool, schemas), beforeRestart);
+    });
   });
 });
 
