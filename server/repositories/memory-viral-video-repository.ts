@@ -1,4 +1,4 @@
-import { isGuestRequest, runWithOwnerUserId, workspaceOwnerId } from "../auth/request-actor.js";
+import { isGuestRequest, runWithOwnerUserId, runWithRequestActor, workspaceOwnerId } from "../auth/request-actor.js";
 import { MemoryHookRepository } from "./viral-hook-repository.js";
 import { creatorSeeds } from "../viral-video/creator-seeds.js";
 import type { CreatorRecord, CreatorQuery } from "../viral-video/creator-record.js";
@@ -199,7 +199,10 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
     const visible = new Set<string>();
     for (const id of new Set(active.map(v => v.suiteId))) {
       const owner = this.batchOwners.get(id);
-      const suite = await (owner ? runWithOwnerUserId(owner, () => suites.getSuite(id)) : suites.getSuite(id));
+      const readSuite = () => suites.getSuite(id);
+      const suite = owner
+        ? await runWithOwnerUserId(owner, readSuite)
+        : await runWithRequestActor({ kind: "offline_test" }, readSuite);
       if (suite?.origin === "viral_video") visible.add(id);
     }
     return structuredClone(active.filter(v => visible.has(v.suiteId)).map(v => ({ ...v, ownerUserId: this.batchOwners.get(v.suiteId) })));

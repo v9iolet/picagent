@@ -16,6 +16,11 @@ export async function backfillDefaultAdminWorkspace(pool: Pool, adminUserId: str
       FROM suite_workbench.model_settings WHERE singleton
       ON CONFLICT (user_id) DO NOTHING`, [adminUserId]);
 
+    // Preserve historical plans and their referenced IDs when the admin already owns the replay key.
+    await client.query(`UPDATE suite_workbench.reverse_plans legacy SET idempotency_key = NULL
+      FROM suite_workbench.reverse_plans admin
+      WHERE legacy.owner_user_id IS NULL AND admin.owner_user_id = $1
+        AND legacy.idempotency_key = admin.idempotency_key`, [adminUserId]);
     // When both rows have the same key, keep the admin's existing record.
     for (const [table, sameKey] of [
       ["reverse_reference_assets", "legacy.object_key = admin.object_key"],

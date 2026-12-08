@@ -347,7 +347,13 @@ export function createAplusPlanningApi(deps: AplusPlanningDependencies) {
     const body = asRecord(payload);
     const card = await resolvePublishedProductCardSnapshot(body.productCardId, deps.productCards);
     if (!card.ok) return card.response;
-    if (isUuid(body.suiteId) && !await deps.repository.getSuite(body.suiteId)) return fail("INVALID_SUITE_ID", 404);
+    const sourceId = body.suiteId ?? previousSuiteId;
+    if (sourceId !== undefined && (!isUuid(sourceId) || !await deps.repository.getSuite(sourceId))) return fail("INVALID_SUITE_ID", 404);
+    if (Array.isArray(body.inputImageIds) && body.inputImageIds.length && workspaceOwnerId()) {
+      if (!sourceId) return fail("APLUS_INVALID_INPUT_IMAGES", 404);
+      const ownedIds = new Set((await deps.repository.getInputImages(sourceId)).map(image => image.id));
+      if (body.inputImageIds.some(id => !ownedIds.has(id))) return fail("APLUS_INVALID_INPUT_IMAGES", 404);
+    }
     const suiteKey = JSON.stringify([previousSuiteId ?? null, key]);
     const existingSuite = await deps.repository.findAplusSuiteByIdempotencyKey(suiteKey);
     const existingRun = existingSuite && await deps.pipelines.getLatestRun(existingSuite.id);

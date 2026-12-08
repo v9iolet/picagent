@@ -1,3 +1,4 @@
+import { isUuid } from "../http/validators.js";
 import { workspaceOwnerId } from "../auth/request-actor.js";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
@@ -27,6 +28,7 @@ export class PostgresReverseRepository implements ReverseRepository {
   }
 
   async getPlan(id: string) {
+    if (!isUuid(id)) return null;
     const result = await this.pool.query<any>(`SELECT id,mode,status,baseline_reference_id AS "baselineReferenceId",created_at AS "createdAt",updated_at AS "updatedAt"
       FROM suite_workbench.reverse_plans WHERE id=$1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid`, [id, workspaceOwnerId()]);
     return result.rows[0] ? this.hydratePlan(result.rows[0]) : null;

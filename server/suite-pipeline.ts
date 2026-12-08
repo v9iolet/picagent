@@ -1,3 +1,4 @@
+import { isUuid } from "./http/validators.js";
 import { runAsWorkspaceOwner } from "./auth/request-actor.js";
 import type { ViralVideoRepository, ViralFeedSummary } from "./repositories/viral-video-repository.js";
 import { randomUUID } from "node:crypto";
@@ -550,6 +551,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
           : typeof body.suiteId === "string"
             ? body.suiteId
             : null;
+    if (sourceId !== null && !isUuid(sourceId)) return fail("INVALID_SUITE_ID", 404);
     let suite = sourceId ? await deps.repository.getSuite(sourceId) : null;
     if (sourceId && !suite) return fail("INVALID_SUITE_ID", 404);
     const isClone = typeof body.cloneFrom === "string" || Boolean(cloneSpec);

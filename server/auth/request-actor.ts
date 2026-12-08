@@ -54,7 +54,7 @@ export function isRegularUser(): boolean {
 
 // Only the server entry point enables this. Standalone repository fixtures can run offline.
 let requireWorkspaceContext = false;
-export function enforceWorkspaceContext() { requireWorkspaceContext = true; }
+export function enforceWorkspaceContext(enabled = true) { requireWorkspaceContext = enabled; }
 
 export function runAsWorkspaceOwner<T>(job: () => T): T {
   const owner = workspaceOwnerId();

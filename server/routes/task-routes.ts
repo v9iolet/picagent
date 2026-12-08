@@ -288,6 +288,7 @@ export function registerTaskRoutes(router: Router, {
   router.post("/api/generation-attempts/:attemptId/retry", async ({ params, idempotencyKey }) => {
     if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
+    if (!hasValidUuids(params.attemptId)) return fail("INVALID_TASK_ATTEMPT", 404);
     const failed = await deps.taskRepository.getAttempt(params.attemptId);
     if (!failed) return fail("INVALID_TASK_ATTEMPT", 404);
     const slot = await deps.taskRepository.getSlot(failed.slotId); if (!slot) return fail("INVALID_TASK_BATCH", 404);
@@ -299,6 +300,7 @@ export function registerTaskRoutes(router: Router, {
 
   router.get("/api/generation-batches/:batchId", async ({ params }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
+    if (!hasValidUuids(params.batchId)) return fail("INVALID_TASK_BATCH", 404);
     const batch = await deps.taskRepository.getBatch(params.batchId);
     if (!batch || !await deps.repository.getSuite(batch.suiteId)) return fail("INVALID_TASK_BATCH", 404);
     const slots = (await deps.taskRepository.listSlots(batch.suiteId)).filter((slot) => slot.batchId === batch.id);

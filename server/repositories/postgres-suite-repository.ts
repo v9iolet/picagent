@@ -1,3 +1,4 @@
+import { isUuid } from "../http/validators.js";
 import { workspaceOwnerId } from "../auth/request-actor.js";
 import type { Pool, PoolClient } from "pg";
 import type {
@@ -112,6 +113,7 @@ export class PostgresSuiteRepository implements SuiteRepository {
   }
 
   async getSuite(id: string, client: Pool | PoolClient = this.pool) {
+    if (!isUuid(id)) return null;
     const result = await client.query<Suite>("SELECT id, name, status, origin, style_override AS \"styleOverride\", style_override_updated_at AS \"styleOverrideUpdatedAt\", created_at AS \"createdAt\", updated_at AS \"updatedAt\" FROM suite_workbench.suites WHERE id = $1 AND deleted_at IS NULL AND owner_user_id IS NOT DISTINCT FROM $2::uuid", [id, workspaceOwnerId()]);
     return result.rows[0] ? normalizeSuite(result.rows[0]) : null;
   }

@@ -1,4 +1,5 @@
-import { runAsWorkspaceOwner } from "../auth/request-actor.js";
+import { isUuid } from "../http/validators.js";
+import { runAsWorkspaceOwner, workspaceOwnerId } from "../auth/request-actor.js";
 import { planSnapshotView, isStructurePlanV2 } from "../suite-views.js";
 import { fail, errorMessages } from "../api-errors.js";
 import { ok, asRecord } from "../api-response.js";
@@ -37,6 +38,7 @@ export function registerPlanRoutes(router: Router, {
 }: StudioServices) {
   router.get("/api/plan-attempts/:attemptId", async ({ params }) => {
     if (!deps.planRepository) return fail("PLAN_REPOSITORY_NOT_CONFIGURED", 503);
+    if (!isUuid(params.attemptId)) return fail("INVALID_PLAN_ATTEMPT", 404);
     const attempt = await deps.planRepository.getAttempt(params.attemptId);
     if (!attempt || !await deps.repository.getSuite(attempt.suiteId)) return fail("INVALID_PLAN_ATTEMPT", 404);
     const snapshot = attempt.snapshotId ? await deps.planRepository.getSnapshot(attempt.snapshotId) : null;
@@ -148,6 +150,7 @@ export function registerPlanRoutes(router: Router, {
   });
 
   router.get("/api/category-prompt-requests/:requestId", async ({ params }) => {
+    if (!isUuid(params.requestId)) return fail("INVALID_CATEGORY_PROMPT_REQUEST", 404);
     const request = await categoryPromptRepository.getRequest(params.requestId);
     return request && await deps.repository.getSuite(request.suiteId) ? ok(categoryRequestView(request)) : fail("INVALID_CATEGORY_PROMPT_REQUEST", 404);
   });
@@ -169,16 +172,20 @@ export function registerPlanRoutes(router: Router, {
   router.post(/^\/api\/suites\/(?<suiteId>[^/]+)(?:\/plan)?\/category-prompts$/, async ({ params, idempotencyKey, body: requestBody }) => {
     if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
     if (!deps.planRepository) return fail("PLAN_REPOSITORY_NOT_CONFIGURED", 503);
-    if (!deps.promptRepository) return fail("PROMPT_REPOSITORY_NOT_CONFIGURED", 503);
-    const llmClient = await resolveVision();
-    if (!llmClient) return fail("CATEGORY_PROMPT_LLM_NOT_CONFIGURED", 503);
     const suite = await deps.repository.getSuite(params.suiteId);
     if (!suite) return fail("INVALID_SUITE_ID", 404);
     const body = asRecord(requestBody);
-    const snapshotId = typeof body.planSnapshotId === "string" ? body.planSnapshotId : undefined;
+    const snapshotId = body.planSnapshotId;
+    if (snapshotId !== undefined && !isUuid(snapshotId)) return fail("CATEGORY_PROMPT_NOT_CONFIRMED", workspaceOwnerId() ? 404 : 409);
     const requestedSnapshot = snapshotId ? await deps.planRepository.getSnapshot(snapshotId) : await deps.planRepository.getLatestSnapshot(suite.id);
-    const snapshot = requestedSnapshot ? await resolveCategorySourceSnapshot(requestedSnapshot) : null;
+    if (!requestedSnapshot || requestedSnapshot.suiteId !== suite.id) {
+      return fail("CATEGORY_PROMPT_NOT_CONFIRMED", snapshotId && workspaceOwnerId() ? 404 : 409);
+    }
+    const snapshot = await resolveCategorySourceSnapshot(requestedSnapshot);
     if (!snapshot || snapshot.suiteId !== suite.id || snapshot.phase !== "structure_plan" || snapshot.confirmationStatus !== "confirmed" || !isStructurePlanV2(snapshot.structure) || snapshot.structure.status !== "READY_FOR_REVIEW") return fail("CATEGORY_PROMPT_NOT_CONFIRMED", 409);
+    if (!deps.promptRepository) return fail("PROMPT_REPOSITORY_NOT_CONFIGURED", 503);
+    const llmClient = await resolveVision();
+    if (!llmClient) return fail("CATEGORY_PROMPT_LLM_NOT_CONFIGURED", 503);
     const allocations = categoryAllocationsForSnapshot(snapshot);
     if (!allocations.length) return fail("STRUCTURE_PLAN_INVALID", 409);
     const templateVersionId = typeof body.templateVersionId === "string" ? body.templateVersionId : "";

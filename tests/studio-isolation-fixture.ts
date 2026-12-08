@@ -1,3 +1,7 @@
+import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
+import { waitUntil } from "../server/suite-pipeline.js";
+import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
+import { PostgresPlanRepository } from "../server/repositories/postgres-plan-repository.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { buffer } from "node:stream/consumers";
@@ -43,12 +47,17 @@ export async function exerciseStudioIsolation(pool?: Pool) {
   const pipelines = pool ? new PostgresPipelineRepository(pool) : new MemoryPipelineRepository();
   const settings: ModelSettingsState = {
     channels: [{ id: "fixture", name: "离线渠道", protocol: "openai-compatible", apiKey: "fixture", baseUrl: "https://offline.invalid/v1",
-      models: [{ id: "vision", capabilities: ["vision"] }, { id: "minimax-h3", capabilities: ["video"] }] }],
-    preferences: { image: null, vision: { channelId: "fixture", modelId: "vision" }, video: { channelId: "fixture", modelId: "minimax-h3" } },
+      models: [{ id: "vision", capabilities: ["vision"] }, { id: "image", capabilities: ["image"] }, { id: "minimax-h3", capabilities: ["video"] }] }],
+    preferences: { image: { channelId: "fixture", modelId: "image" }, vision: { channelId: "fixture", modelId: "vision" }, video: { channelId: "fixture", modelId: "minimax-h3" } },
   };
+  const plans = pool ? new PostgresPlanRepository(pool) : new MemoryPlanRepository();
+  let emptyChannels = false;
   let channelReads = 0;
   const modelSettings = new ModelSettings({
-    async read() { channelReads++; return settings; },
+    async read() {
+      channelReads++;
+      return emptyChannels ? { channels: [], preferences: { image: null, vision: null, video: null } } : settings;
+    },
     async update() { throw new Error("测试不应修改渠道"); },
   });
   const storage = new MemoryStorage();
@@ -56,7 +65,7 @@ export async function exerciseStudioIsolation(pool?: Pool) {
   const image = { bytes: png, width: 256, height: 256, mimeType: "image/png" };
   const calls: Array<string | null> = [];
   const app = createSuiteStudioApp({ authService: sessions.service, repository: suites, taskRepository: tasks,
-    reverseRepository: reverse, viralVideoRepository: videos, pipelineRepository: pipelines, storage, modelSettings,
+    promptRepository: new MemoryPromptRepository(), planRepository: plans, reverseRepository: reverse, viralVideoRepository: videos, pipelineRepository: pipelines, storage, modelSettings,
     videoProvider: {
       async submitTask() { throw new Error("测试不应出片"); },
       async queryTask() { throw new Error("测试不应轮询"); },
@@ -78,6 +87,12 @@ export async function exerciseStudioIsolation(pool?: Pool) {
     assert.ok(actor.kind === "user");
     const { id } = data<{ id: string }>(await request("POST", "/api/suites", { name: actor.username, origin: "canvas" }), 201);
     const seeded = await runWithRequestActor(actor, () => seedVersions(id, suites, tasks, editor, storage, templateId));
+    const snapshot = await plans.appendRevision({
+      id: randomUUID(), suiteId: id, revisionNumber: 1, revisionKind: "human", parentSnapshotId: null,
+      templateVersionId: templateId, dynamicInput: {}, humanInput: {}, chunks: [], inputImageIds: [seeded.inputId],
+      baseVersionIds: [], provider: { name: "fixture", model: "fixture", isFake: true }, requestSummary: {},
+      rawOutputSummary: {}, schemaVersion: "suite-plan-v1", items: [], createdAt: new Date().toISOString(),
+    });
     const { plan } = await runWithRequestActor(actor, () => reverse.createPlan("shared-key"));
     const listing = data<{ id: string }>(await request("POST", "/api/listing-copies", { sourceSuiteId: id }), 201);
     const card = data<{ id: string }>(await request("POST", "/api/product-cards", { name: "商品", sellingPoints: ["防滑"], specifications: "500ml", materialsCraft: "不锈钢", audienceScenarios: "户外", packageContents: "杯子" }), 201);
@@ -104,6 +119,9 @@ export async function exerciseStudioIsolation(pool?: Pool) {
     const videoTask = randomUUID(), videoVersion = randomUUID();
     await runWithRequestActor(actor, async () => {
       const now = new Date().toISOString();
+      await pipelines.createRun({ id: randomUUID(), suiteId: origins[2].id, idempotencyKey: "previous-plan",
+        status: "failed", currentPhase: "aplus_planning", config: { inputSnapshot: { visualStyle: "auto" } },
+        errorCode: "APLUS_PLAN_FAILED", errorMessage: null, createdAt: now, updatedAt: now, completedAt: now });
       await pipelines.createRun({ id: randomUUID(), suiteId: videoSuite, idempotencyKey: "fixture", status: "running",
         currentPhase: "viral_scripting", config: {}, errorCode: null, errorMessage: null, createdAt: now, updatedAt: now, completedAt: null });
       await videos.createBatch({ suiteId: videoSuite, inputSnapshot: {}, productCardSnapshot: null, creatorSnapshot: null, hookSnapshot: null, planSnapshot: null }, []);
@@ -114,7 +132,7 @@ export async function exerciseStudioIsolation(pool?: Pool) {
       await videos.addVersion({ id: randomUUID(), suiteId: videoSuite, taskId: videoTask, versionNo: 2, status: "running", videoPrompt: "视频",
         promptTemplateSnapshot: {}, inputSnapshot: {}, providerTaskId: actor.userId });
     });
-    return { ...seeded, id, actor, cookie, request, plan, listing, creator, generatedId, hook, card, origins, videoSuite, videoTask, videoVersion };
+    return { ...seeded, id, actor, cookie, request, plan, snapshot, listing, creator, generatedId, hook, card, origins, videoSuite, videoTask, videoVersion };
   }));
   assert.equal(new Set(spaces.map(s => s.id)).size, 3);
   const resumed = await videos.listInFlightVersions(suites);
@@ -166,10 +184,32 @@ export async function exerciseStudioIsolation(pool?: Pool) {
       "/api/image-editor/tasks/" + own.childId + "/versions/" + own.editId + "/preview",
     ]) assert.equal((await request("GET", path)).raw?.toString(), own.id, path);
     const readsBeforeForbiddenRequests = channelReads;
+    for (const path of ["/api/generation-batches/bad-id", "/api/plan-attempts/bad-id", "/api/reverse-plans/bad-id"]) {
+      assert.equal((await request("GET", path)).status, 404, path);
+    }
+    assert.equal((await request("POST", "/api/suites/one-click-generate", { cloneFrom: "bad-id" })).status, 404);
     for (const other of spaces.filter(s => s !== own)) {
-      const hidden = async (method: string, path: string, body?: unknown) =>
-        assert.equal((await request(method, path, body)).status, 404, method + " " + path);
+      const hidden = async (method: string, path: string, body?: unknown, expectedCode?: string) => {
+        const response = await request(method, path, body);
+        assert.equal(response.status, 404, method + " " + path);
+        if (expectedCode) {
+          assert.ok("error" in response.body);
+          assert.equal(response.body.error.code, expectedCode);
+        }
+      };
       for (const s of [other, ...other.origins]) await hidden("GET", "/api/suites/" + s.id);
+      for (const missing of [false, true]) {
+        emptyChannels = missing;
+        for (const suffix of ["/category-prompts", "/plan/category-prompts"]) {
+          await hidden("POST", "/api/suites/" + own.id + suffix, { planSnapshotId: other.snapshot.id }, "CATEGORY_PROMPT_NOT_CONFIRMED");
+        }
+        const foreignImage = { suiteId: own.id, inputImageIds: [own.inputId, other.inputId] };
+        await hidden("POST", "/api/aplus", foreignImage, "APLUS_INVALID_INPUT_IMAGES");
+        await hidden("POST", "/api/aplus", { inputImageIds: [other.inputId] }, "APLUS_INVALID_INPUT_IMAGES");
+        await hidden("POST", "/api/aplus/" + own.origins[2].id + "/replan", foreignImage, "APLUS_INVALID_INPUT_IMAGES");
+        await hidden("POST", "/api/aplus/" + own.origins[2].id + "/replan", { inputImageIds: [other.inputId] }, "APLUS_INVALID_INPUT_IMAGES");
+      }
+      emptyChannels = false;
       const base = "/api/suites/" + other.id;
       for (const suffix of ["/structure-plan", "/workbench", "/delivery/export", "/input-images/" + other.inputId + "/original",
         "/input-images/" + other.inputId + "/base-versions/" + other.baseId.slice(5) + "/preview"]) await hidden("GET", base + suffix);
@@ -239,5 +279,28 @@ export async function exerciseStudioIsolation(pool?: Pool) {
   }));
   assert.equal(new Set(results).size, 3);
   assert.deepEqual(calls.sort(), spaces.map(s => s.actor.userId).sort());
+  // Use the normal authenticated generation route with a local image provider.
+  const generationOwners: Array<string | null> = [];
+  const generator = createSuiteStudioApp({ authService: sessions.service, repository: suites, taskRepository: tasks, storage,
+    provider: { async edit() { generationOwners.push(workspaceOwnerId()); return { bytes: png, mimeType: "image/png" }; } },
+  });
+  const generated = await Promise.all(spaces.slice(0, 2).map(async own => {
+    const submit = () => generator.request("POST", "/api/suite-tasks/" + own.taskId + "/generation",
+      { headers: { ...own.cookie, "idempotency-key": "same-image-key" } });
+    const { batchId } = data<{ batchId: string }>(await submit(), 202);
+    const batch = await waitUntil(() => tasks.getBatch(batchId), row => !!row && row.status !== "running", 5000);
+    assert.equal(batch?.suiteId, own.id);
+    assert.equal(batch?.status, "completed");
+    assert.equal(data<{ batchId: string }>(await submit()).batchId, batchId);
+    const version = (await tasks.listTaskVersions(own.taskId)).versions.find(row => row.id !== own.versionId);
+    assert.ok(version);
+    const path = "/api/suite-tasks/" + own.taskId + "/versions/" + version.id + "/preview";
+    assert.equal((await own.request("GET", path)).status, 200);
+    assert.equal((await spaces.find(other => other.id !== own.id)!.request("GET", path)).status, 404);
+    return batchId;
+  }));
+  assert.equal(new Set(generated).size, 2);
+  assert.deepEqual(generationOwners.sort(), spaces.slice(0, 2).map(s => s.actor.userId).sort());
+  await generator.dispose();
   await app.dispose();
 }
