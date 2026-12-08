@@ -6,12 +6,11 @@ import { resolve } from "node:path";
 import { Pool } from "pg";
 import { VibeApiVideoProvider } from "./providers/vibeapi-video-provider.js";
 import { createSuiteStudioApp } from "./app.js";
-import { AuthService } from "./auth/auth-service.js";
-import { PostgresAuthRepository } from "./repositories/postgres-auth-repository.js";
+import { initializeServerAuth } from "./auth/startup.js";
 import { isAuthPathname } from "./routes/auth-routes.js";
 import { isApiPathname } from "./http/router.js";
 import { loadServerConfig } from "./config.js";
-import { backfillDefaultAdminWorkspace, runMigrations } from "./migrations.js";
+import { runMigrations } from "./migrations.js";
 import { readBoundedRequestBody } from "./request-body-limit.js";
 import { createStaticAssetHandler } from "./http/static-assets.js";
 import { GptImageProvider } from "./providers/gpt-image-provider.js";
@@ -44,8 +43,7 @@ initializeObservability();
 const pool = new Pool({ ...config.postgres, max: Math.max(6, Number(process.env.PG_POOL_MAX) || 16), connectionTimeoutMillis: 30_000, idleTimeoutMillis: 60_000 });
 const minio = new MinioEndpointClient(config.minio);
 await runMigrations(pool, { recoverStaleAttempts: true });
-const authService = new AuthService(new PostgresAuthRepository(pool));
-await backfillDefaultAdminWorkspace(pool, await authService.ensureDefaultAdmin());
+const authService = await initializeServerAuth(pool);
 try {
   if (!(await minio.bucketExists(config.minio.bucket))) await minio.makeBucket(config.minio.bucket, config.minio.region);
 } catch {
@@ -131,7 +129,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
   const method = req.method ?? "GET";
   const headers = req.headers as Record<string, string>;
   const apiRequest = isApiPathname(requestUrl.pathname);
-  if (isAuthPathname(requestUrl.pathname)) res.setHeader("cache-control", "no-store");
+  if (isAuthPathname(requestUrl.pathname) || requestUrl.pathname.startsWith("/api/admin/")) res.setHeader("cache-control", "no-store");
   if (apiRequest) {
     const result = await app.requestHttp(method, requestUrl, headers, () => readBoundedRequestBody(req, res, requestUrl.pathname), {
       remoteAddress: req.socket.remoteAddress,

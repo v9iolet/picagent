@@ -12,6 +12,10 @@ export class MemorySuiteRepository implements SuiteRepository {
   private generationIdempotency = new Map<string, string>();
   private versions = new Map<string, BaseImageVersion>();
 
+  countOwned(userId: string) {
+    return [...this.suites.keys()].filter(id => this.owners.get(id) === userId).length;
+  }
+
   async createSuite(name: string, idempotencyKey?: string, origin: SuiteOrigin = "suite_studio", id: string = randomUUID()) {
     const scope = origin === "aplus" || origin === "viral_video" ? origin : "suite";
     const key = idempotencyKey ? JSON.stringify([workspaceOwnerId(), scope, idempotencyKey]) : undefined;

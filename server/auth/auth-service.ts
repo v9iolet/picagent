@@ -1,3 +1,5 @@
+import { accountNames } from "./account-input.js";
+import { AdminUsersService } from "./admin-users.js";
 import { createEmailSender, type EmailSender } from "./email-sender.js";
 import { consumeEmailCode, newEmailCode, normalizedEmail, requireEmailCode, validPassword, withCodeTransaction } from "./email-code.js";
 import { publicUser } from "./types.js";
@@ -73,6 +75,7 @@ export type LoginResult =
   | { ok: true; user: AuthUser; expiresAt: string; setCookie: string };
 
 export class AuthService {
+  readonly adminUsers: AdminUsersService;
   private readonly options: AuthServiceOptions;
   private readonly now: () => Date;
   private readonly failures = new Map<string, number[]>();
@@ -82,18 +85,25 @@ export class AuthService {
   private nextFailureCleanup = 0;
 
   constructor(private readonly repository: AuthRepository, options: Partial<AuthServiceOptions> = {}) {
+    this.adminUsers = new AdminUsersService(repository, options.now ?? (() => new Date()));
     this.options = { ...loadAuthServiceOptionsFromEnv(), ...options };
     this.sender = options.emailSender ?? createEmailSender();
     this.now = options.now ?? (() => new Date());
   }
 
-  async ensureDefaultAdmin(): Promise<string> {
+  async ensureDefaultAdmin(): Promise<string | null> {
     const { adminUsername, adminPassword, syncAdminPassword } = this.options;
     await this.repository.upsertAdminUser(adminUsername, hashPassword(adminPassword), {
       updateExistingPassword: syncAdminPassword,
     });
     const admin = await this.repository.findUserByUsername(adminUsername);
     if (admin?.role !== "admin") throw new Error("默认管理员用户名未对应管理员账号");
+    if (admin.deletedAt || admin.status !== "active") {
+      const activeAdmins = await this.repository.lockActiveAdmins();
+      if (!activeAdmins.some(id => id !== admin.id)) throw new Error("默认管理员已禁用或删除，且没有其他可用管理员");
+      console.warn(`默认管理员${admin.deletedAt ? "已删除" : "已禁用"}，仍有其他可用管理员，跳过历史数据回填`);
+      return null;
+    }
     return admin.id;
   }
 
@@ -251,11 +261,7 @@ export class AuthService {
   }
 
   async register(body: Record<string, unknown>, meta: LoginInput) {
-    const username = typeof body.username === "string" ? body.username.trim() : "";
-    if (!/^[a-z0-9][a-z0-9_-]{2,31}$/i.test(username)) throw new AuthError("INVALID_AUTH_INPUT");
-    if (body.displayName != null && typeof body.displayName !== "string") throw new AuthError("INVALID_AUTH_INPUT");
-    const displayName = body.displayName?.trim() || null;
-    if (displayName && [...displayName].length > 40) throw new AuthError("INVALID_AUTH_INPUT");
+    const { username, displayName } = accountNames(body);
     const email = normalizedEmail(body.email);
     const password = validPassword(body.password);
     const now = this.now();

@@ -29,7 +29,7 @@ export function authLink(path: AuthPath, next: string, reason?: string | null) {
 }
 
 export function isAdminPath(path: string, params: URLSearchParams) {
-  return path === "/templates" || path === "/admin/users" || (path === "/style-library" && params.get("tab") === "templates");
+  return path === "/templates" || /^\/admin\/users\/?$/.test(path) || (path === "/style-library" && params.get("tab") === "templates");
 }
 
 const previewPaths = new Set(["/", "/create/suite", "/create/canvas", "/create/replica", "/create/aplus",

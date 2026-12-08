@@ -364,7 +364,7 @@ test("访客预览、注册回跳、普通用户导航与管理员路由守卫",
   await page.getByRole("button", { name: "设计师" }).click();
   await page.getByText("designer · 普通用户").waitFor();
   assert.equal(await page.locator(".pa-rail-item").count(), 5);
-  for (const path of ["/templates", "/admin/users", "/style-library?tab=templates"]) {
+  for (const path of ["/templates", "/admin/users", "/admin/users/", "/style-library?tab=templates"]) {
     const start = calls.length;
     await page.goto(new URL(path, url).href);
     await page.getByRole("heading", { name: /403.*无权访问/ }).waitFor();
@@ -473,4 +473,52 @@ test("未绑定邮箱时凭原密码修改，绑定后使用邮箱验证码修�
   await page.getByRole("button", { name: "退出登录" }).click();
   await page.waitForURL(url);
   await page.getByText("预览模式", { exact: true }).waitFor();
+});
+
+test("管理员从左侧用户管理完成开户、筛选、改密、禁用启用与确认删除", async t => {
+  const { page, url, code } = await fixture(t);
+  await page.goto(new URL("/login", url).href);
+  await page.locator('[name="username"]').fill("admin");
+  await page.locator('[name="password"]').fill("woshisheng_666");
+  await page.locator('[name="captchaCode"]').fill(code());
+  await page.getByRole("button", { name: "登录工作台" }).click();
+  await page.locator(".pa-rail-item").filter({ hasText: "用户管理" }).click();
+  await page.waitForURL("**/admin/users");
+  await page.goto(new URL("/admin/users/", url).href);
+  const self = page.getByRole("row").filter({ hasText: "当前账号" });
+  for (const name of ["禁用", "强制下线", "删除"]) assert.ok(await self.getByRole("button", { name, exact: true }).isDisabled());
+  const dialog = page.getByRole("dialog");
+  const btn = (scope, name) => scope.getByRole("button", { name, exact: true });
+  await btn(page, "＋ 新建用户").click();
+  await dialog.getByLabel("用户名", { exact: true }).fill("tester");
+  await dialog.getByLabel("显示昵称（选填）").fill("Design");
+  await dialog.getByLabel("绑定邮箱（选填）").fill("tester@example.org");
+  await btn(dialog, "随机生成").click();
+  await btn(dialog, "创建账号").click();
+  await page.getByRole("searchbox").fill("SIGN");
+  await page.getByRole("searchbox").press("Enter");
+  await page.getByLabel("筛选角色").selectOption("user");
+  const row = page.getByRole("row").filter({ hasText: "@tester" });
+  await btn(row, "重置密码").click();
+  await btn(dialog, "确认重置密码").click();
+  await dialog.locator("output").waitFor();
+  await dialog.click({ position: { x: 1, y: 1 } });
+  assert.match(await dialog.locator("output").innerText(), /^[a-zA-Z0-9]{12}$/);
+  await btn(dialog, "完成").click();
+  await btn(row, "禁用").click();
+  await btn(dialog, "确认禁用").click();
+  await btn(page, "仅已禁用").click();
+  await btn(row, "启用").click();
+  await btn(dialog, "确认启用").click();
+  await page.getByText("未找到匹配的账号").waitFor();
+  await btn(page, "仅正常").click();
+  await btn(row, "删除").click();
+  assert.ok(await btn(dialog, "确认删除").isDisabled());
+  await dialog.getByLabel("输入用户名确认删除").fill("TESTER");
+  assert.ok(await btn(dialog, "确认删除").isDisabled());
+  await dialog.getByLabel("输入用户名确认删除").fill("tester");
+  await btn(dialog, "确认删除").click();
+  await btn(page, "已删除归档").click();
+  await row.waitFor();
+  assert.equal(await row.getByRole("button").count(), 0);
 });

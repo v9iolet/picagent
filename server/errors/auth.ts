@@ -1,4 +1,10 @@
 export const authErrorMessages = {
+  USER_NOT_FOUND: "账号不存在",
+  USER_ALREADY_DELETED: "账号已删除",
+  CANNOT_MODIFY_SELF: "不能禁用或删除当前登录的管理员账号",
+  LAST_ACTIVE_ADMIN_REQUIRED: "至少需要保留一名正常启用的管理员",
+  CANNOT_REVOKE_CURRENT_ADMIN_SESSION: "不能强制下线当前管理员",
+  USERNAME_CONFIRMATION_MISMATCH: "输入的用户名与目标账号不一致",
   INVALID_AUTH_INPUT: "账号信息格式不正确",
   INVALID_EMAIL_CODE: "邮箱验证码错误或已使用",
   EMAIL_CODE_REQUIRED: "请输入邮箱验证码",

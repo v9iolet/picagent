@@ -96,6 +96,10 @@ function compareDesc(a: StoredCardRecord, b: StoredCardRecord): number {
 export class MemoryProductCardRepository implements ProductCardRepository {
   private readonly cards = new Map<string, StoredCardRecord>();
 
+  countOwned(userId: string) {
+    return [...this.cards.values()].filter(card => card.ownerUserId === userId).length;
+  }
+
   private ownedRecord(id: string) {
     const record = this.cards.get(id);
     return record?.ownerUserId === workspaceOwnerId() ? record : undefined;

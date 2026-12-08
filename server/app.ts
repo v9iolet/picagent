@@ -1,3 +1,6 @@
+import { registerAdminUserRoutes } from "./routes/admin-user-routes.js";
+import { MemorySuiteRepository } from "./repositories/memory-suite-repository.js";
+import { MemoryProductCardRepository } from "./repositories/memory-product-card-repository.js";
 import { registerHookRoutes } from "./routes/viral-video-hook-routes.js";
 import { hasValidUuids } from "./http/validators.js";
 import { getCurrentActor, requireAuthenticatedActor, resolveRequestActor, runWithRequestActor } from "./auth/request-actor.js";
@@ -59,6 +62,10 @@ export function createSuiteStudioApp(deps: StudioDependencies): SuiteStudioApp {
   const { upload, preview, previewBaseVersion } = registerSuiteRoutes(router, services);
   const { previewReverseReference } = registerReverseRoutes(router, services);
   const { previewLibraryResource } = registerLibraryRoutes(router, services);
+  registerAdminUserRoutes(router, deps.authService?.adminUsers, id => ({
+    productCardCount: services.productCardRepository instanceof MemoryProductCardRepository ? services.productCardRepository.countOwned(id) : 0,
+    suiteBatchCount: deps.repository instanceof MemorySuiteRepository ? deps.repository.countOwned(id) : 0,
+  }));
   registerPromptRoutes(router, services);
   registerPlanRoutes(router, services);
   registerDeliveryRoutes(router, services);
