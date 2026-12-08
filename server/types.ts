@@ -54,6 +54,7 @@ export interface SuiteRepository {
   findViralSuiteByIdempotencyKey(key: string): Promise<Suite | null>;
   findAplusSuiteByIdempotencyKey(key: string): Promise<Suite | null>;
   listSuites(): Promise<Suite[]>;
+  listOwnedSuiteIdsIncludingDeleted(): Promise<string[]>;
   getSuite(id: string): Promise<Suite | null>;
   renameSuite?(suiteId: string, name: string, expectedName?: string): Promise<Suite | null>;
   deleteSuite?(suiteId: string): Promise<{ id: string } | null>;

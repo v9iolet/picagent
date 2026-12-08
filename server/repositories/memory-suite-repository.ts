@@ -26,6 +26,10 @@ export class MemorySuiteRepository implements SuiteRepository {
     return suite;
   }
   async listSuites() { return [...this.suites.values()].filter(suite => this.owners.get(suite.id) === workspaceOwnerId()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)); }
+  async listOwnedSuiteIdsIncludingDeleted() {
+    const owner = workspaceOwnerId();
+    return [...this.owners].filter(([, ownerId]) => ownerId === owner).map(([suiteId]) => suiteId);
+  }
   async getSuite(id: string) { return this.owners.get(id) === workspaceOwnerId() ? this.suites.get(id) ?? null : null; }
   async findAplusSuiteByIdempotencyKey(key: string) {
     const id = this.suiteIdempotency.get(JSON.stringify([workspaceOwnerId(), "aplus", key]));

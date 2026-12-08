@@ -333,7 +333,7 @@ export class MemoryLibraryRepository implements LibraryRepository {
 
     const owner = workspaceOwnerId();
     const suiteRepo = this.sources.suiteRepository;
-    const suites = new Set((await suiteRepo?.listSuites() ?? []).map(suite => suite.id));
+    const suites = new Set(await suiteRepo?.listOwnedSuiteIdsIncludingDeleted() ?? []);
     if (suiteRepo) {
       for (const suiteId of suites) {
         for (const image of await suiteRepo.getInputImages(suiteId)) {

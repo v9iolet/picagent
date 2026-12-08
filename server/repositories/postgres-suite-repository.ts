@@ -104,6 +104,13 @@ export class PostgresSuiteRepository implements SuiteRepository {
     return result.rows.map(normalizeSuite);
   }
 
+  async listOwnedSuiteIdsIncludingDeleted() {
+    const result = await this.pool.query<{ id: string }>(
+      "SELECT id FROM suite_workbench.suites WHERE owner_user_id IS NOT DISTINCT FROM $1::uuid", [workspaceOwnerId()],
+    );
+    return result.rows.map(row => row.id);
+  }
+
   async getSuite(id: string, client: Pool | PoolClient = this.pool) {
     const result = await client.query<Suite>("SELECT id, name, status, origin, style_override AS \"styleOverride\", style_override_updated_at AS \"styleOverrideUpdatedAt\", created_at AS \"createdAt\", updated_at AS \"updatedAt\" FROM suite_workbench.suites WHERE id = $1 AND deleted_at IS NULL AND owner_user_id IS NOT DISTINCT FROM $2::uuid", [id, workspaceOwnerId()]);
     return result.rows[0] ? normalizeSuite(result.rows[0]) : null;

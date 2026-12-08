@@ -15,8 +15,9 @@ export async function backfillDefaultAdminWorkspace(pool: Pool, adminUserId: str
       FROM suite_workbench.model_settings WHERE singleton
       ON CONFLICT (user_id) DO NOTHING`, [adminUserId]);
 
-    // Keep the admin's existing deletion marker or idempotency result for a shared key.
+    // When both rows have the same key, keep the admin's existing record.
     for (const [table, sameKey] of [
+      ["reverse_reference_assets", "legacy.object_key = admin.object_key"],
       ["library_resource_deletions", "legacy.resource_id = admin.resource_id"],
       ["idempotency_keys", "legacy.scope = admin.scope AND legacy.key = admin.key"],
       ["image_edit_idempotency", "legacy.idempotency_key = admin.idempotency_key"],

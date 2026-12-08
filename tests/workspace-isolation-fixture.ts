@@ -117,7 +117,7 @@ export async function exerciseWorkspaceIsolation(pool?: Pool) {
     const reverseBody = { objectKey: versions.objectKey, title: "反推", mimeType: "image/png", promptSnapshot: {} };
     const reverse = data<LibraryResource>(await request("POST", reversePath, reverseBody), 201);
     const session = data<ProductOnboardingSession>(await request("POST", sessions, { message: "新品", supplierImages }), 201);
-    const card = data<ProductCard>(await request("POST", cards, { ...fields, supplierImages }), 201);
+    const card = data<ProductCard>(await request("POST", cards, { ...fields, sellingPoints: ["双层"], supplierImages }), 201);
     const published = data<{ productCard: ProductCard }>(await request("POST", sessions + "/" + session.id + "/publish"));
     const references = "/api/suites/" + suiteId + "/library/references";
     const reference = data<{ id: string }>(await request("POST", references, { resourceId: versions.baseId, targetType: "task", targetId: versions.taskId }), 201);
@@ -141,6 +141,12 @@ export async function exerciseWorkspaceIsolation(pool?: Pool) {
     assert.equal(sessionPage.total, 1);
     assert.deepEqual((await list(cards)).items.map(c => c.id).sort(), [own.card.id, own.published.id].sort());
     assert.equal((await list(cards + "?limit=1")).total, 2);
+    const cardSearch = await list(cards + "?keyword=" + encodeURIComponent("轻便"));
+    assert.equal(cardSearch.total, 1);
+    assert.deepEqual(cardSearch.items.map(c => c.id), [own.published.id]);
+    const assetSearch = await list("/api/library/assets?query=" + encodeURIComponent("反推"));
+    assert.equal(assetSearch.total, 1);
+    assert.deepEqual(assetSearch.items.map(r => r.id), [own.reverse.id]);
     for (const other of workspaces.filter(item => item !== own)) {
       const hidden = async (method: string, path: string, body?: unknown) => {
         const result = await request(method, path, body);
@@ -207,10 +213,31 @@ export async function exerciseWorkspaceIsolation(pool?: Pool) {
     assert.deepEqual(data<{ id: string }[]>(await request("GET", references)).map(ref => ref.id), [reference.id]);
     data(await request("DELETE", references + "/" + reference.id));
   }
-  data(await workspaces[0].request("DELETE", resources + "/" + workspaces[0].reverse.id));
+  for (const own of workspaces) {
+    data(await own.request("POST", cards + "/" + own.card.id + "/archive"));
+    data(await own.request("POST", sessions, { message: "另一件新品" }), 201);
+  }
+  for (const own of workspaces) {
+    for (const [path, expectedId] of [[cards + "?status=archived", own.card.id], [sessions + "?status=completed", own.session.id]]) {
+      const page = data<{ items: { id: string }[]; total: number }>(await own.request("GET", path));
+      assert.equal(page.total, 1, path);
+      assert.deepEqual(page.items.map(item => item.id), [expectedId], path);
+    }
+  }
+  const first = workspaces[0];
+  const deletedAsset = resources + "/" + first.reverse.id;
+  data(await first.request("DELETE", deletedAsset));
+  assert.equal((await first.request("GET", deletedAsset)).status, 404);
+  data(await first.request("DELETE", "/api/suites/" + first.suiteId));
+  assert.equal((await first.request("GET", first.references)).status, 404);
   for (const [index, own] of workspaces.entries()) {
-    const result = data<{ total: number }>(await own.request("GET", "/api/library/assets"));
-    assert.equal(result.total, index === 0 ? 4 : 5);
+    const result = data<{ items: { id: string }[]; total: number }>(await own.request("GET", "/api/library/assets"));
+    const expected = index === 0 ? own.versions.ids : [...own.versions.ids, own.reverse.id];
+    assert.deepEqual(result.items.map(item => item.id).sort(), [...expected].sort());
+    assert.equal(result.total, expected.length);
+    for (const id of first.versions.ids) {
+      assert.equal((await own.request("GET", resources + "/" + id)).status, index === 0 ? 200 : 404);
+    }
   }
   // Imported assets can share a storage key. Retrying an import may update only the actor's row.
   const importedIds = new Set<string>();

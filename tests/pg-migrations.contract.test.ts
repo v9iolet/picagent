@@ -246,6 +246,7 @@ test("063 将历史私有记录及渠道归属配置的管理员，保留共享�
       { channels: [], preferences: { image: null, vision: null, video: null } }, adminId,
     ]);
     const keys = [
+      ["reverse_reference_assets", "object_key, title, mime_type, prompt_snapshot_json"],
       ["library_resource_deletions", "resource_id"], ["idempotency_keys", "scope, key, resource_id"],
       ["image_edit_idempotency", "idempotency_key, snapshot_id, child_task_id, attempt_id"],
     ];
@@ -262,7 +263,7 @@ test("063 将历史私有记录及渠道归属配置的管理员，保留共享�
     await pool.query(await readFile("db/migrations/063_workspace_ownership.sql", "utf8"));
     await backfillDefaultAdminWorkspace(pool, await auth.ensureDefaultAdmin());
     assert.deepEqual(await migrationData(pool, schemas), beforeRestart);
-    await t.test("三张表同时存在管理员和无归属的同键记录时，回填保留管理员原记录", async () => {
+    await t.test("管理员和无归属记录同键时，回填保留管理员原记录", async () => {
       for (const [table, columns] of keys) {
         assert.equal(await copyKey(table, columns, null), 1, table);
         assert.equal(await copyKey(table, columns, null), 0, table);
