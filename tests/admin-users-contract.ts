@@ -61,6 +61,10 @@ export async function exerciseAdminUsers(repo: AuthRepository, pool?: Pool) {
       VALUES(gen_random_uuid(),'private title','["point"]','spec','craft','audience','box',$1)`, [id]);
   } else {
     data(await app.request("POST", "/api/suites", { headers: { cookie: member, "idempotency-key": "suite" }, body: { name: "private title" } }), 201);
+    const removed = data<{ id: string }>(await app.request("POST", "/api/suites", {
+      headers: { cookie: member, "idempotency-key": "deleted-suite" }, body: { name: "deleted" },
+    }), 201);
+    data(await app.request("DELETE", "/api/suites/" + removed.id, { headers: { cookie: member } }));
     data(await app.request("POST", "/api/product-cards", { headers: { cookie: member }, body: {
       name: "private title", sellingPoints: ["point"], specifications: "spec", materialsCraft: "craft", audienceScenarios: "audience", packageContents: "box",
     } }), 201);

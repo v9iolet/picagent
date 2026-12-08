@@ -839,12 +839,12 @@ export function createProductOnboardingApi(deps: {
   async function handlePatchDraft(rawSessionId: string, body: unknown): Promise<AppResponse> {
     const sessionId = normalizeUuid(rawSessionId);
     if (!sessionId) return fail("PRODUCT_ONBOARDING_SESSION_NOT_FOUND", 404);
+    const existing = await deps.sessions.get(sessionId);
+    if (!existing) return fail("PRODUCT_ONBOARDING_SESSION_NOT_FOUND", 404);
     if (!isPlainObject(body)) {
       return fail("PRODUCT_CARD_VALIDATION_FAILED", 400, "草稿更新请求体必须是对象");
     }
 
-    const existing = await deps.sessions.get(sessionId);
-    if (!existing) return fail("PRODUCT_ONBOARDING_SESSION_NOT_FOUND", 404);
     if (existing.status === "completed") {
       return fail("PRODUCT_ONBOARDING_SESSION_COMPLETED", 409);
     }
@@ -1092,7 +1092,7 @@ export function createProductOnboardingApi(deps: {
 
     const key = variant === "original" ? image.originalObjectKey : image.thumbnailObjectKey;
     return previewStorageObject(deps.storage, key, {
-      data: null, missingCode: "INPUT_OBJECT_NOT_FOUND", readFailureCode: "INPUT_OBJECT_READ_FAILED",
+      headers: { "cache-control": "no-store" }, data: null, missingCode: "INPUT_OBJECT_NOT_FOUND", readFailureCode: "INPUT_OBJECT_READ_FAILED",
     });
   }
 
