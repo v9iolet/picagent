@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import sharp from "sharp";
 import { createSuiteStudioApp } from "../server/app.js";
+import { resolveRequestActor, runWithRequestActor } from "../server/auth/request-actor.js";
 import { ModelSettings, MemoryModelSettingsRepository } from "../server/model-settings.js";
 import { createModelChannelNetwork } from "../server/providers/model-channel-network.js";
 import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
@@ -47,10 +48,16 @@ test("三个账号分别调用个人渠道，新账号建档、生图、帮写�
   await prompts.importRecords([template]);
   await prompts.publishVersion(template.templateVersionId);
   const cards = new MemoryProductCardRepository();
-  const card = await cards.create({ id: randomUUID(), fields: { ...emptyProductCardFields(), name: "杯" },
-    status: "published", sourceSessionId: null, revision: 1, images: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
   const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: "red" } }).png().toBuffer();
-  const aiWrite = { images: [png.toString("base64")], productCardId: card.id };
+  async function aiWriteInput(headers: { cookie: string }) {
+    const actor = await resolveRequestActor(service, headers);
+    const card = await runWithRequestActor(actor, () => cards.create({
+      id: randomUUID(), fields: { ...emptyProductCardFields(), name: "杯" }, status: "published",
+      sourceSessionId: null, revision: 1, images: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    }));
+    return { images: [png.toString("base64")], productCardId: card.id };
+  }
+  const inputs = await Promise.all(actors.map(aiWriteInput));
   const app = createSuiteStudioApp({ authService: service, productCardRepository: cards, promptRepository: prompts,
     modelSettings: new ModelSettings(new MemoryModelSettingsRepository(), createModelChannelNetwork({ lookup: async () => [{ address: "1.1.1.1", family: 4 }] })),
     repository: new MemorySuiteRepository(), storage: new MemoryStorage() });
@@ -69,9 +76,10 @@ test("三个账号分别调用个人渠道，新账号建档、生图、帮写�
   for (const [index, headers] of actors.entries()) {
     const response = await app.request("GET", base, { headers });
     assert.deepEqual(response.body.data.channels.map(c => [c.baseUrl, c.hasApiKey]), [[`https://c${index}.test`, true]]);
-    assert.equal((await app.request("POST", "/api/viral-video/ai-write", { headers, body: aiWrite })).status, 200);
+    assert.equal((await app.request("POST", "/api/viral-video/ai-write", { headers, body: inputs[index] })).status, 200);
   }
   const fresh = await addReader("fresh");
+  const aiWrite = await aiWriteInput(fresh);
   const adminView = await app.request("GET", base, { headers: admin });
   const adminChannel = adminView.body.data.channels[0];
   for (const [method, path, body] of [
@@ -101,7 +109,7 @@ test("三个账号分别调用个人渠道，新账号建档、生图、帮写�
   assert.equal(noImage.body.error.code, "IMAGE_MODEL_NOT_CONFIGURED");
   await prompts.retireVersion(template.templateVersionId);
   for (const [index, headers] of actors.entries()) {
-    const result = await app.request("POST", "/api/viral-video/ai-write", { headers, body: aiWrite });
+    const result = await app.request("POST", "/api/viral-video/ai-write", { headers, body: inputs[index] });
     assert.equal(result.body.error.code, "PROMPT_TEMPLATE_NOT_FOUND");
     assert.equal(result.body.error.message, index === 0 ? "请前往模板库发布最新提示词模板" : "系统提示词模板暂未就绪，请联系管理员");
   }
