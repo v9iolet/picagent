@@ -1,3 +1,4 @@
+import { ModelSettingsMessage } from "./shared";
 import { usePolling } from "../hooks/usePolling";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { defaultImageOptions } from "../../shared/model-settings";
@@ -500,7 +501,7 @@ export function ReplicaStudioPage({
 
           {pageNotice && (
             <div className="ss-note" role="alert">
-              {pageNotice}
+              <ModelSettingsMessage message={pageNotice} />
               <button type="button" onClick={() => setPageNotice("")} aria-label="关闭提示">
                 ×
               </button>

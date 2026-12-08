@@ -1,3 +1,4 @@
+import { modelChannelNetwork } from "./model-channel-network.js";
 import sharp from "sharp";
 import { parseProviderJson } from "./provider-json.js";
 import type { ModelChannelSnapshot } from "../../shared/model-settings.js";
@@ -27,7 +28,7 @@ export class DashScopeOcrProvider implements OcrProvider {
     const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const prepared = await prepareOcrImagePayload(source);
-      const response = await fetch(new URL("chat/completions", this.baseUrl.endsWith("/") ? this.baseUrl : `${this.baseUrl}/`), { method: "POST", redirect: "error", signal: controller.signal, headers: { authorization: `Bearer ${this.apiKey}`, "content-type": "application/json" }, body: JSON.stringify({ model: this.model, temperature: 0, response_format: { type: "json_object" }, messages: [{ role: "system", content: "识别图片中所有可读文字。只返回 JSON：{\"blocks\":[{\"id\":\"string\",\"text\":\"string\",\"confidence\":0到1,\"bounds\":{\"x\":0到1,\"y\":0到1,\"width\":0到1,\"height\":0到1},\"rotation\":数字}]}。坐标以图片左上角为原点并归一化。" }, { role: "user", content: [{ type: "text", text: "请进行 OCR，返回所有文字块。" }, { type: "image_url", image_url: { url: `data:${prepared.mimeType};base64,${prepared.bytes.toString("base64")}` } }] }] }) });
+      const response = await modelChannelNetwork.fetch(new URL("chat/completions", this.baseUrl.endsWith("/") ? this.baseUrl : `${this.baseUrl}/`), { method: "POST", redirect: "error", signal: controller.signal, headers: { authorization: `Bearer ${this.apiKey}`, "content-type": "application/json" }, body: JSON.stringify({ model: this.model, temperature: 0, response_format: { type: "json_object" }, messages: [{ role: "system", content: "识别图片中所有可读文字。只返回 JSON：{\"blocks\":[{\"id\":\"string\",\"text\":\"string\",\"confidence\":0到1,\"bounds\":{\"x\":0到1,\"y\":0到1,\"width\":0到1,\"height\":0到1},\"rotation\":数字}]}。坐标以图片左上角为原点并归一化。" }, { role: "user", content: [{ type: "text", text: "请进行 OCR，返回所有文字块。" }, { type: "image_url", image_url: { url: `data:${prepared.mimeType};base64,${prepared.bytes.toString("base64")}` } }] }] }) });
       if (!response.ok) throw new Error(`OCR_HTTP_${response.status}`);
       const payload = parseProviderJson(await response.text(), this.apiKey, "OCR_INVALID_HTTP_RESPONSE") as { choices?: Array<{ message?: { content?: string } }> };
       const content = payload.choices?.[0]?.message?.content;

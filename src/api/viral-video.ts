@@ -37,7 +37,7 @@ const taskPath = (id: string, task: string) => batchPath(id) + "/tasks/" + encod
 export interface ViralBatchState {
   suiteId: string;
   name: string;
-  run: { status: string; currentPhase: string; errorMessage?: string };
+  run: { status: string; currentPhase: string; errorCode?: string; errorMessage?: string };
   suite: { createdAt: string };
   inputSnapshot: ViralVideoForm;
   productCardSnapshot: { name: string; revision: number } | null;

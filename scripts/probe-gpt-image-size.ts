@@ -4,6 +4,7 @@
  * high-res: three non-square 4K/2K sizes.
  * Each case makes one POST; no retries or image URL downloads.
  */
+import { runWithRequestActor } from "../server/auth/request-actor.js";
 import { createHash } from "node:crypto";
 import { appendFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
@@ -45,7 +46,7 @@ async function main() {
   const pool = new Pool({ ...loadPostgresConfig(), options: "-c default_transaction_read_only=on", max: 1, connectionTimeoutMillis: 30_000 });
   let state;
   try {
-    state = await new PostgresModelSettingsRepository(pool).read();
+    state = await runWithRequestActor({ kind: "offline_test" }, () => new PostgresModelSettingsRepository(pool).read());
   } finally {
     await pool.end();
   }

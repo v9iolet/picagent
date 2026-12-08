@@ -51,6 +51,7 @@ export interface ViralTask {
 }
 
 export interface ViralVersion {
+  ownerUserId?: string | null;
   id: string;
   taskId: string;
   suiteId: string;

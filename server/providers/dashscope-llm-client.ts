@@ -1,3 +1,4 @@
+import { modelChannelNetwork } from "./model-channel-network.js";
 import { parseProviderJson } from "./provider-json.js";
 import type { ModelChannelSnapshot } from "../../shared/model-settings.js";
 import { randomUUID } from "node:crypto";
@@ -189,7 +190,7 @@ export class DashScopeLlmClient implements LlmClient {
     });
     let archived = false;
     try {
-      const response = await fetch(new URL("chat/completions", this.baseUrl.endsWith("/") ? this.baseUrl : `${this.baseUrl}/`), {
+      const response = await modelChannelNetwork.fetch(new URL("chat/completions", this.baseUrl.endsWith("/") ? this.baseUrl : `${this.baseUrl}/`), {
         method: "POST", redirect: "error", signal: controller.signal,
         headers: { authorization: `Bearer ${this.apiKey}`, "content-type": "application/json" },
         body: JSON.stringify({ ...requestOptions, messages: [
@@ -309,7 +310,7 @@ export class DashScopeLlmClient implements LlmClient {
     });
     let archived = false;
     try {
-      const response = await fetch(endpoint, {
+      const response = await modelChannelNetwork.fetch(endpoint, {
         method: "POST",
         redirect: "error",
         signal: controller.signal,
@@ -432,7 +433,7 @@ export class DashScopeLlmClient implements LlmClient {
     });
     let archived = false;
     try {
-      const response = await fetch(endpoint, {
+      const response = await modelChannelNetwork.fetch(endpoint, {
         method: "POST",
         redirect: "error",
         signal: controller.signal,
@@ -511,7 +512,7 @@ export class DashScopeLlmClient implements LlmClient {
     ].join("\n");
     const observation = startGeneration("llm.image-translate", { system: systemPrompt, items: input.items, targetLanguage: input.targetLanguage }, { flow: "image-translate", provider: this.provider, model: this.model });
     try {
-      const response = await fetch(new URL("chat/completions", this.baseUrl.endsWith("/") ? this.baseUrl : `${this.baseUrl}/`), {
+      const response = await modelChannelNetwork.fetch(new URL("chat/completions", this.baseUrl.endsWith("/") ? this.baseUrl : `${this.baseUrl}/`), {
         method: "POST",
         redirect: "error",
         signal: controller.signal,

@@ -1,3 +1,4 @@
+import { getCurrentActor } from "../auth/request-actor.js";
 import type { Pool, PoolClient } from "pg";
 import type {
   BaseGenerationAttemptInput,
@@ -116,9 +117,10 @@ export class PostgresSuiteRepository implements SuiteRepository {
     return result.rows[0] ? this.getSuite(result.rows[0].resource_id) : null;
   }
   async findViralSuiteByIdempotencyKey(key: string) {
+    const actor = getCurrentActor();
     const result = await this.pool.query<{ resource_id: string }>(
-      "SELECT resource_id FROM suite_workbench.idempotency_keys WHERE scope = 'viral_video.create' AND key = $1",
-      [key],
+      "SELECT resource_id FROM suite_workbench.idempotency_keys WHERE scope = 'viral_video.create' AND key = $1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid",
+      [key, actor.kind === "user" ? actor.userId : null],
     );
     return result.rows[0] ? this.getSuite(result.rows[0].resource_id) : null;
   }

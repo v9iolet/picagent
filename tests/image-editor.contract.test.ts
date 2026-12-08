@@ -32,6 +32,9 @@ function provider(overrides: Partial<ImageEditProvider> = {}): ImageEditProvider
 
 async function settle() { await new Promise((resolve) => setTimeout(resolve, 10)); }
 
+// 此文件的模型网关是本地 HTTP 测试桩。
+process.env.MODEL_ALLOW_PRIVATE_BASE_URL = "true";
+
 test("mixed tools and multiple masks are rejected before submitting", async () => {
   const repository = new MemoryImageEditorRepository();
   const service = new ImageEditorService(repository, provider(), new MemoryStorage(), async () => source);

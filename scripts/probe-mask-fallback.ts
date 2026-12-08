@@ -1,3 +1,4 @@
+import { runWithRequestActor } from "../server/auth/request-actor.js";
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -33,7 +34,7 @@ const PAYLOADS = {
 async function resolveTarget() {
   const pool = new Pool({ ...loadPostgresConfig(), options: "-c default_transaction_read_only=on", max: 1, connectionTimeoutMillis: 30_000 });
   try {
-    const selected = await new ModelSettings(new PostgresModelSettingsRepository(pool)).resolve("image");
+    const selected = await runWithRequestActor({ kind: "offline_test" }, () => new ModelSettings(new PostgresModelSettingsRepository(pool)).resolve("image"));
     if (!selected) throw new Error("DEFAULT_IMAGE_MODEL_UNAVAILABLE");
     const endpoint = new URL("images/edits", selected.baseUrl.replace(/\/?$/, "/")).href;
     if (selected.model !== MODEL || endpoint !== ENDPOINT || selected.source.channelName !== CHANNEL) throw new Error("UNEXPECTED_PROBE_TARGET");

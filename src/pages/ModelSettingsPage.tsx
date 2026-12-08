@@ -370,9 +370,9 @@ export function ModelSettingsPage({ preferences, navigate }: { preferences: bool
               <h2 id="channels-title">模型渠道</h2>
               <InfoTip
                 label="模型渠道说明"
-                title="实例共用渠道"
+                title="当前账号的模型渠道"
                 align="start"
-                content="同一工作台实例共用这些模型渠道；新增渠道后可在「偏好设置」中选择默认模型。"
+                content="这些模型渠道仅供当前账号使用；新增渠道后可在「偏好设置」中选择默认模型。"
               />
             </div>
             <button type="button" className="settings-button settings-primary" disabled={busy} onClick={() => setDrawer(null)}>新增渠道</button>

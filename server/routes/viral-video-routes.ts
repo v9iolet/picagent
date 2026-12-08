@@ -124,7 +124,7 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
     }
     const channel = await deps.modelSettings?.resolve("video", { channelId: String(prev.channelSnapshot.channelId), modelId: prev.modelId });
     if (!channel || channel.source.baseUrl !== prev.channelSnapshot.baseUrl) {
-      return fail("VIDEO_MODEL_NOT_CONFIGURED", 503, "任务原视频渠道不可用");
+      return fail("VIDEO_MODEL_NOT_CONFIGURED", 503, "任务原视频渠道不可用，请前往配置检查默认视频模型和原渠道");
     }
     const reopened: ViralVersion = { ...prev, status: "running", submittedAt: now(), completedAt: null, errorCode: null, errorMessage: null };
     if (!await repo.reopenVersionForSync(reopened, runs)) return fail("INVALID_VIDEO_SYNC", 409, "请检查最新版本状态后再试");

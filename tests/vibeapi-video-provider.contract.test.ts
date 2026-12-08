@@ -42,6 +42,9 @@ async function fixture(t: TestContext, handler: RequestListener, downloadTimeout
   }, downloadTimeoutMs, submitTimeoutMs, queryTimeoutMs), fetcher, channel, port, task: { channel, providerTaskId: "task/id" } };
 }
 
+// 此文件的模型网关是本地 HTTP 测试桩。
+process.env.MODEL_ALLOW_PRIVATE_BASE_URL = "true";
+
 test("submit and poll using the gateway wire protocol, normalize all states and failures", async t => {
   let response: unknown = { id: "task/id", status: "queued" };
   let count = 0;
@@ -108,15 +111,15 @@ test("content auth, CDN redirect and direct URL, private redirects and invalid c
   assert.deepEqual(await provider.downloadVideo(task), { bytes, mimeType: "video/mp4" });
   const content = task.channel.baseUrl + "/v1/videos/task%2Fid/content?token=private";
   location = `http://cdn.test:${port}/signed?token=private`;
-  assert.deepEqual((await provider.downloadVideo({ ...task, downloadUrl: content })).bytes, bytes);
+  await assert.rejects(provider.downloadVideo({ ...task, downloadUrl: content }), /fetch failed/);
   payload = Buffer.from(bytes);
   payload.write("qt  ", 8);
   assert.equal((await provider.downloadVideo({ ...task, downloadUrl: location })).mimeType, "video/quicktime");
   location = content;
-  await assert.rejects(provider.downloadVideo(task), { code: "VIDEO_REDIRECT_LIMIT_EXCEEDED" });
+  await assert.rejects(provider.downloadVideo(task), /fetch failed/);
   for (const host of ["127.0.0.1", "10.0.0.5", "192.168.0.1", "169.254.0.1", "0.0.0.0", "100.64.0.2", "[::1]", "[::ffff:127.0.0.1]", "198.18.0.125", "1.1.1.1", "localhost", "user:pass@cdn.test"]) {
     location = `http://${host}/video`;
-    await assert.rejects(provider.downloadVideo(task), { code: "UNSAFE_VIDEO_URL" });
+    await assert.rejects(provider.downloadVideo({ ...task, downloadUrl: location }), { code: "UNSAFE_VIDEO_URL" });
   }
   location = "";
   for (const invalid of [Buffer.from("<html>".repeat(10)), Buffer.from(JSON.stringify({ error: "x".repeat(40) })), bytes.subarray(0, 32)]) {

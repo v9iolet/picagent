@@ -1,3 +1,4 @@
+import { getCurrentActor } from "../auth/request-actor.js";
 import { MemoryHookRepository } from "./viral-hook-repository.js";
 import { creatorSeeds } from "../viral-video/creator-seeds.js";
 import type { CreatorRecord, CreatorQuery } from "../viral-video/creator-record.js";
@@ -40,6 +41,7 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
     return true;
   }
 
+  private batchOwners = new Map<string, string>();
   private batches = new Map<string, ViralBatch>();
   private images = new Map<string, ViralProductImage>();
   private tasks = new Map<string, ViralTask & { currentVersionId: string | null }>();
@@ -48,6 +50,8 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
   async createBatch(batch: ViralBatch, images: ViralProductImage[]) {
     validateBatchImages(batch, images);
     if (this.batches.has(batch.suiteId) || images.some(i => this.images.has(i.id))) throw new Error("DUPLICATE_VIDEO_BATCH");
+    const actor = getCurrentActor();
+    if (actor.kind === "user") this.batchOwners.set(batch.suiteId, actor.userId);
     this.batches.set(batch.suiteId, structuredClone(batch));
     for (const image of images) this.images.set(image.id, structuredClone(image));
   }
@@ -191,7 +195,7 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
     for (const id of new Set(active.map(v => v.suiteId))) {
       if ((await suites.getSuite(id))?.origin === "viral_video") visible.add(id);
     }
-    return structuredClone(active.filter(v => visible.has(v.suiteId)));
+    return structuredClone(active.filter(v => visible.has(v.suiteId)).map(v => ({ ...v, ownerUserId: this.batchOwners.get(v.suiteId) })));
   }
   async getFeedSummary(suiteId: string) {
     const tasks = await this.listTasks(suiteId);

@@ -1,3 +1,4 @@
+import { getCurrentActor } from "./auth/request-actor.js";
 import { randomUUID } from "node:crypto";
 import { pipelineErrorMessages } from "../shared/suite-pipeline-errors.js";
 import type { AppResponse } from "./api-response.js";
@@ -29,6 +30,18 @@ export function fail(
   message?: string,
   extra?: { missingFields?: string[]; details?: Record<string, unknown> },
 ): AppResponse {
+  const actor = getCurrentActor();
+  if (actor.kind === "user") {
+    if (/^(?:.*_)?LLM_NOT_CONFIGURED$/.test(code) || code === "OCR_PROVIDER_UNAVAILABLE") code = "VISION_MODEL_NOT_CONFIGURED";
+    if (code.endsWith("IMAGE_PROVIDER_NOT_CONFIGURED")) code = "IMAGE_MODEL_NOT_CONFIGURED";
+    if (code === "VISION_MODEL_NOT_CONFIGURED" || code === "IMAGE_MODEL_NOT_CONFIGURED") {
+      status = 503;
+      message = code === "VISION_MODEL_NOT_CONFIGURED" ? "尚未配置默认视觉模型" : "尚未配置默认生图模型";
+    }
+    if (/TEMPLATE_(NOT_FOUND|OUTDATED|NOT_PUBLISHED)$/.test(code)) {
+      message = actor.role === "admin" ? "请前往模板库发布最新提示词模板" : "系统提示词模板暂未就绪，请联系管理员";
+    }
+  }
   return {
     status,
     body: {

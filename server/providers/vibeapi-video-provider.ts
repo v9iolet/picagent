@@ -1,3 +1,4 @@
+import { modelChannelNetwork } from "./model-channel-network.js";
 import { lookup } from "node:dns/promises";
 import { randomUUID } from "node:crypto";
 import type { Dispatcher } from "undici";
@@ -131,8 +132,8 @@ export class VibeApiVideoProvider implements VideoProvider {
     const headers = new Headers({ Authorization: `Bearer ${channel.apiKey}` });
     if (body) headers.set("Content-Type", "application/json");
     const timeout = AbortSignal.timeout(body ? this.submitTimeoutMs : this.queryTimeoutMs);
-    const response = await this.fetcher(url, { method: body ? "POST" : "GET", headers, body: JSON.stringify(body),
-      redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    const response = await modelChannelNetwork.fetch(url, { method: body ? "POST" : "GET", headers, body: JSON.stringify(body),
+      redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout }, this.fetcher);
     const text = await response.text();
     let data;
     try { data = object(parseProviderJson(text, channel.apiKey, "INVALID_VIDEO_RESPONSE")); }

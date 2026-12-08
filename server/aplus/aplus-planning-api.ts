@@ -31,6 +31,7 @@ import { aplusPlanningView, readAplusRunConfig, validateAplusPlanOutput, type Ap
 import { renderAplusAiWritePrompt, renderAplusPlanPrompt, resolveAplusPromptTemplate } from "./aplus-prompt.js";
 
 interface AplusPlanningDependencies {
+  missingCreationModel?(): Promise<AppResponse | null>;
   repository: SuiteRepository;
   storage: StorageAdapter;
   pipelines: PipelineRepository;
@@ -355,6 +356,8 @@ export function createAplusPlanningApi(deps: AplusPlanningDependencies) {
         return fail("APLUS_PLAN_ACTION_NOT_ALLOWED", 409);
       }
     }
+    const missing = await deps.missingCreationModel?.();
+    if (missing) return missing;
     const parsed = await readInputs(asRecord(payload), previousSuiteId);
     if (!parsed.ok) return parsed.response;
     const config = parsed.value;

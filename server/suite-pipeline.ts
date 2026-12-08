@@ -39,6 +39,7 @@ import {
 } from "./suite-views.js";
 
 interface SuitePipelineDependencies {
+  missingCreationModel?(): Promise<AppResponse | null>;
   repository: SuiteRepository;
   storage: StorageAdapter;
   platformRepository?: PlatformRepository;
@@ -565,6 +566,8 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
         return ok({ suiteId: suite.id, pipeline: existing }, existing.status === "running" ? 202 : 200);
       }
     }
+    const missing = await deps.missingCreationModel?.();
+    if (missing) return missing;
     const createdAt = now();
     const cardResult = await resolvePublishedProductCardSnapshot(
       rawProductCardId,

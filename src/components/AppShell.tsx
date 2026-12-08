@@ -1,6 +1,6 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
 import { useOptionalAuth } from "../context/AuthContext";
-import { Icon } from "../pages/shared";
+import { Icon, MissingModelNotice } from "../pages/shared";
 import { BrandLogo } from "./BrandLogo";
 import { useToast } from "./ui/ToastProvider";
 import "./AppShell.css";
@@ -119,6 +119,9 @@ export function AppShell({
         ))}
       </aside>
       <div className={`pa-content ${fullHeight ? "pa-content-full" : ""}`}>
+        {auth?.authEnabled && auth.authenticated && (activeNav === "home" || activeNav === "create") &&
+          <MissingModelNotice required={activeNav === "home" ? ["vision"]
+            : window.location.pathname.startsWith("/create/viral-video") ? ["vision", "video"] : ["vision", "image"]} />}
         {children}
       </div>
     </div>

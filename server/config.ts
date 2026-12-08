@@ -78,3 +78,7 @@ export function loadServerConfig() {
     },
   };
 }
+
+export function allowPrivateModelBaseUrl() {
+  return process.env.MODEL_ALLOW_PRIVATE_BASE_URL === "true";
+}

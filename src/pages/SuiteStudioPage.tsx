@@ -1,3 +1,4 @@
+import { ModelSettingsMessage } from "./shared";
 import { usePolling } from "../hooks/usePolling";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -824,7 +825,7 @@ export function SuiteStudioPage({
           </div>
           {notice && (
             <div className="ss-note" role="alert">
-              {notice}
+              <ModelSettingsMessage message={notice} />
               <button onClick={() => setNotice("")} aria-label="关闭提示">
                 ×
               </button>

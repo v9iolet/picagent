@@ -30,6 +30,9 @@ function setup(state: ModelSettingsState = { channels: [], preferences: { image:
   return { api: createApp(), settings, createApp };
 }
 
+// 此文件的模型网关是本地 HTTP 测试桩。
+process.env.MODEL_ALLOW_PRIVATE_BASE_URL = "true";
+
 test("HTTP settings writes require JSON and disable caching for both errors and success", async () => {
   const { api } = setup();
   const url = new URL(path + "/channels", "http://localhost");
