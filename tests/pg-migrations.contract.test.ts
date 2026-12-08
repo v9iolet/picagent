@@ -1,3 +1,5 @@
+import { exerciseAdminUsers } from "./admin-users-contract.js";
+
 import { VIRAL_TYPES, VIRAL_SHORT_DRAMA_TYPES, isViralLeafType } from "../shared/viral-video.js";
 import { exerciseViralBatch } from "./viral-video-repository.js";
 import { PostgresViralVideoRepository } from "../server/repositories/postgres-viral-video-repository.js";
@@ -3985,5 +3987,11 @@ test("PG 同步原版本在事务内恢复批次，并发请求只成功一次",
     const run = await runs.getLatestRun(suiteId);
     assert.deepEqual([run?.status, run?.currentPhase, run?.resumeCount, run?.completedAt, run?.errorCode, run?.errorMessage],
       ["running", "video_generating", 1, null, null, null]);
+  });
+});
+
+test("管理员用户管理 HTTP 契约（真实 PostgreSQL）", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    await exerciseAdminUsers(new PostgresAuthRepository(pool), pool);
   });
 });

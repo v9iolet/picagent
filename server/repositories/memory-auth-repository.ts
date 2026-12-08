@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { AuthRepository, AuthSession, Account, EmailCode, EmailPurpose, CaptchaConsumeResult, NewSession } from "../auth/types.js";
+import type { UserListQuery, ReadMemoryUsage, AuthRepository, AuthSession, Account, EmailCode, EmailPurpose, CaptchaConsumeResult, NewSession } from "../auth/types.js";
 
 import { publicUser } from "../auth/types.js";
 import { AuthError } from "../errors/auth.js";
@@ -14,8 +14,8 @@ export class MemoryAuthRepository implements AuthRepository {
   async upsertAdminUser(username: string, passwordHash: string, options: { updateExistingPassword?: boolean } = {}) {
     await this.pending;
     const user = this.users.get(username.toLowerCase());
-    if (!user) this.users.set(username.toLowerCase(), { id: randomUUID(), username, role: "admin", passwordHash, displayName: null, email: null, emailVerified: false, status: "active", deletedAt: null, lastLoginAt: null });
-    else if (options.updateExistingPassword && user.role === "admin") user.passwordHash = passwordHash;
+    if (!user) this.users.set(username.toLowerCase(), { id: randomUUID(), createdAt: new Date(), username, role: "admin", passwordHash, displayName: null, email: null, emailVerified: false, status: "active", deletedAt: null, lastLoginAt: null });
+    else if (options.updateExistingPassword && user.role === "admin" && !user.deletedAt && user.status === "active") user.passwordHash = passwordHash;
   }
 
   async findUserByUsername(username: string) {
@@ -37,6 +37,45 @@ export class MemoryAuthRepository implements AuthRepository {
     });
     this.pending = result.then(() => {}, () => {});
     return result;
+  }
+
+  async hasActiveAdminSession(id: string, sessionId: string, now: Date) {
+    const user = await this.lockUser(id);
+    return user?.role === "admin" && user.status === "active" && !user.deletedAt &&
+      [...this.sessions.values()].some(s => s.id === sessionId && s.user.id === id && !s.revokedAt && s.expiresAt > now);
+  }
+
+  async lockUser(id: string) { return [...this.users.values()].find(user => user.id === id) ?? null; }
+  async lockActiveAdmins() {
+    return [...this.users.values()].filter(u => u.role === "admin" && !u.deletedAt && u.status === "active").map(u => u.id);
+  }
+  async changeStatus(id: string, status: Account["status"]) { this.account(id).status = status; }
+  async softDeleteUser(id: string, now: Date) { this.account(id).deletedAt = now; }
+
+  async listAdminUsers(q: UserListQuery, now: Date, usage: ReadMemoryUsage) {
+    const users = [...this.users.values()];
+    const live = users.filter(u => !u.deletedAt);
+    const summary = {
+      totalActive: live.filter(u => u.status === "active").length,
+      totalDisabled: live.filter(u => u.status === "disabled").length,
+      totalAdmins: live.filter(u => u.role === "admin").length,
+    };
+    const keyword = q.query.toLowerCase();
+    const filtered = users.filter(u =>
+      (!q.id || q.id === u.id) && (q.role === "all" || q.role === u.role) &&
+      (q.status === "all" || (u.deletedAt ? q.status === "deleted" : q.status === "regular" || q.status === u.status)) &&
+      [u.username, u.displayName, u.email].some(s => s?.toLowerCase().includes(keyword))
+    ).sort((a,b) => +b.createdAt - +a.createdAt || a.id.localeCompare(b.id));
+    const items = filtered.slice((q.page - 1) * q.pageSize, q.page * q.pageSize).map(u => {
+      const sessions = [...this.sessions.values()].filter(s => s.user.id === u.id);
+      const latest = sessions.reduce<Date | null>((last, s) => !last || s.lastSeenAt > last ? s.lastSeenAt : last, null);
+      return {
+        ...publicUser(u), status: u.status, createdAt: u.createdAt.toISOString(), deletedAt: u.deletedAt?.toISOString() ?? null,
+        lastLoginAt: u.lastLoginAt?.toISOString() ?? null, lastSeenAt: latest?.toISOString() ?? null,
+        activeSessionCount: sessions.filter(s => !s.revokedAt && s.expiresAt > now).length, stats: usage(u.id),
+      };
+    });
+    return { items, summary, total: filtered.length, page: q.page, pageSize: q.pageSize };
   }
 
   async lockEmail() { /* Memory transactions execute serially. */ }
@@ -67,11 +106,11 @@ export class MemoryAuthRepository implements AuthRepository {
     return user ? { ...user } : null;
   }
 
-  async createUser(username: string, displayName: string | null, email: string, passwordHash: string, now: Date) {
+  async createUser(username: string, displayName: string | null, email: string | null, passwordHash: string, now: Date, adminCreatedRole?: Account["role"]) {
     if (this.users.has(username.toLowerCase())) throw new AuthError("USERNAME_ALREADY_IN_USE", 409);
-    if (await this.findUserByEmail(email)) throw new AuthError("EMAIL_ALREADY_IN_USE", 409);
-    const user: Account = { id: randomUUID(), username, displayName, email, emailVerified: true,
-      passwordHash, status: "active", deletedAt: null, lastLoginAt: now, role: "user" };
+    if (email && await this.findUserByEmail(email)) throw new AuthError("EMAIL_ALREADY_IN_USE", 409);
+    const user: Account = { id: randomUUID(), username, displayName, email, emailVerified: !!email, createdAt: now,
+      passwordHash, status: "active", deletedAt: null, lastLoginAt: adminCreatedRole ? null : now, role: adminCreatedRole ?? "user" };
     this.users.set(username.toLowerCase(), user);
     return user;
   }
@@ -90,9 +129,14 @@ export class MemoryAuthRepository implements AuthRepository {
   }
 
   async revokeAllUserSessions(id: string, now: Date, options?: { exceptSessionId?: string }) {
+    let count = 0;
     for (const session of this.sessions.values()) {
-      if (session.user.id === id && !session.revokedAt && session.id !== options?.exceptSessionId) session.revokedAt = now;
+      if (session.user.id === id && !session.revokedAt && session.expiresAt > now && session.id !== options?.exceptSessionId) {
+        session.revokedAt = now;
+        count++;
+      }
     }
+    return count;
   }
 
   async createCaptcha(id: string, codeHash: string, expiresAt: Date) {

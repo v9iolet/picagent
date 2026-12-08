@@ -1,3 +1,5 @@
+import { accountNames } from "./account-input.js";
+import { AdminUsersService } from "./admin-users.js";
 import { createEmailSender, type EmailSender } from "./email-sender.js";
 import { consumeEmailCode, newEmailCode, normalizedEmail, requireEmailCode, validPassword, withCodeTransaction } from "./email-code.js";
 import { publicUser } from "./types.js";
@@ -73,6 +75,7 @@ export type LoginResult =
   | { ok: true; user: AuthUser; expiresAt: string; setCookie: string };
 
 export class AuthService {
+  readonly adminUsers: AdminUsersService;
   private readonly options: AuthServiceOptions;
   private readonly now: () => Date;
   private readonly failures = new Map<string, number[]>();
@@ -82,6 +85,7 @@ export class AuthService {
   private nextFailureCleanup = 0;
 
   constructor(private readonly repository: AuthRepository, options: Partial<AuthServiceOptions> = {}) {
+    this.adminUsers = new AdminUsersService(repository, options.now ?? (() => new Date()));
     this.options = { ...loadAuthServiceOptionsFromEnv(), ...options };
     this.sender = options.emailSender ?? createEmailSender();
     this.now = options.now ?? (() => new Date());
@@ -94,6 +98,7 @@ export class AuthService {
     });
     const admin = await this.repository.findUserByUsername(adminUsername);
     if (admin?.role !== "admin") throw new Error("默认管理员用户名未对应管理员账号");
+    if (admin.deletedAt || admin.status !== "active") throw new Error("默认管理员已禁用或删除，请配置可用的默认管理员后再执行历史数据回填");
     return admin.id;
   }
 
@@ -251,11 +256,7 @@ export class AuthService {
   }
 
   async register(body: Record<string, unknown>, meta: LoginInput) {
-    const username = typeof body.username === "string" ? body.username.trim() : "";
-    if (!/^[a-z0-9][a-z0-9_-]{2,31}$/i.test(username)) throw new AuthError("INVALID_AUTH_INPUT");
-    if (body.displayName != null && typeof body.displayName !== "string") throw new AuthError("INVALID_AUTH_INPUT");
-    const displayName = body.displayName?.trim() || null;
-    if (displayName && [...displayName].length > 40) throw new AuthError("INVALID_AUTH_INPUT");
+    const { username, displayName } = accountNames(body);
     const email = normalizedEmail(body.email);
     const password = validPassword(body.password);
     const now = this.now();

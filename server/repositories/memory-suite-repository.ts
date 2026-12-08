@@ -1,7 +1,11 @@
+import { getCurrentActor } from "../auth/request-actor.js";
 import { randomUUID } from "node:crypto";
 import type { BaseGenerationAttemptInput, BaseGenerationSuccessInput, BaseImageVersion, GenerationAttempt, InputImage, Suite, SuiteOrigin, SuiteRepository } from "../types.js";
 
 export class MemorySuiteRepository implements SuiteRepository {
+  private owners = new Map<string, string>();
+  countOwned(id: string) { return [...this.owners.values()].filter(owner => owner === id).length; }
+
   private suites = new Map<string, Suite>();
   private images = new Map<string, InputImage>();
   private suiteIdempotency = new Map<string, string>();
@@ -18,6 +22,8 @@ export class MemorySuiteRepository implements SuiteRepository {
     if (existing) return existing;
     const now = new Date().toISOString();
     const suite = { id, name, status: "draft" as const, origin, createdAt: now, updatedAt: now };
+    const actor = getCurrentActor();
+    if (actor.kind === "user") this.owners.set(id, actor.userId);
     this.suites.set(suite.id, suite);
     if (key) this.suiteIdempotency.set(key, suite.id);
     return suite;
@@ -41,6 +47,7 @@ export class MemorySuiteRepository implements SuiteRepository {
   }
   async deleteSuite(suiteId: string) {
     if (!this.suites.has(suiteId)) return null;
+    this.owners.delete(suiteId);
     this.suites.delete(suiteId);
     return { id: suiteId };
   }

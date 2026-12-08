@@ -19,6 +19,7 @@ const PromptTemplatesPage = lazy(() => import("../pages/PromptTemplatesPage").th
 const ReplicaStudioPage = lazy(() => import("../pages/ReplicaStudioPage").then(module => ({ default: module.ReplicaStudioPage })));
 const ReversePage = lazy(() => import("../pages/ReversePage").then(module => ({ default: module.ReversePage })));
 
+const AdminUsersPage = lazy(() => import("../pages/AdminUsersPage"));
 const LoginPage = lazy(() => import("../pages/LoginPage").then(module => ({ default: module.LoginPage })));
 const readLocation = () => ({ path: window.location.pathname, search: window.location.search, hash: window.location.hash });
 
@@ -120,11 +121,7 @@ function RoutePage({ path, search, navigate }: {
     const selectedId = new URLSearchParams(search).get("selected")?.trim() || undefined;
     return <ProductLibraryPage initialSelectedId={selectedId} navigate={navigate} />;
   }
-  if (path === "/admin/users") return (
-    <AppShell activeNav="users" crumbs={[{ label: "用户管理" }]} navigate={navigate}>
-      <h1>用户管理</h1>
-    </AppShell>
-  );
+  if (path === "/admin/users") return <AdminUsersPage navigate={navigate} />;
   if (path === "/assets") return <ImageAssetsPage navigate={navigate} />;
   if (path === "/templates") return <PromptTemplatesPage navigate={navigate} />;
   if (path === "/style-library") {

@@ -1,5 +1,6 @@
+import type { AdminUserList } from "../../shared/admin-users.js";
 import type { QueryResult, QueryResultRow } from "pg";
-import type { AuthRepository, AuthSession, Account, EmailCode, EmailPurpose, CaptchaConsumeResult, NewSession } from "../auth/types.js";
+import type { UserListQuery, AuthRepository, AuthSession, Account, EmailCode, EmailPurpose, CaptchaConsumeResult, NewSession } from "../auth/types.js";
 
 import { publicUser } from "../auth/types.js";
 import { AuthError } from "../errors/auth.js";
@@ -11,7 +12,7 @@ interface Database {
 
 const accountColumns = `id, username, role, display_name AS "displayName", email,
   email_verified_at IS NOT NULL AS "emailVerified", password_hash AS "passwordHash",
-  status, deleted_at AS "deletedAt", last_login_at AS "lastLoginAt"`;
+  created_at AS "createdAt", status, deleted_at AS "deletedAt", last_login_at AS "lastLoginAt"`;
 
 export class PostgresAuthRepository implements AuthRepository {
   constructor(private readonly db: Database) {}
@@ -40,7 +41,7 @@ export class PostgresAuthRepository implements AuthRepository {
 
   async upsertAdminUser(username: string, passwordHash: string, options: { updateExistingPassword?: boolean } = {}) {
     const onConflict = options.updateExistingPassword
-      ? "DO UPDATE SET password_hash = EXCLUDED.password_hash, updated_at = now() WHERE auth_users.role = 'admin'"
+      ? "DO UPDATE SET password_hash = EXCLUDED.password_hash, updated_at = now() WHERE auth_users.role = 'admin' AND auth_users.status='active' AND auth_users.deleted_at IS NULL"
       : "DO NOTHING";
     await this.db.query(
       `INSERT INTO suite_workbench.auth_users (username, password_hash, role) VALUES ($1, $2, 'admin')
@@ -60,11 +61,68 @@ export class PostgresAuthRepository implements AuthRepository {
     return rows[0] ?? null;
   }
 
-  async createUser(username: string, displayName: string | null, email: string, hash: string, now: Date) {
+  async createUser(username: string, displayName: string | null, email: string | null, hash: string, now: Date, adminCreatedRole?: Account["role"]) {
     const { rows } = await this.db.query<Account>(`INSERT INTO suite_workbench.auth_users
       (username, display_name, email, password_hash, role, email_verified_at, last_login_at)
-      VALUES ($1,$2,$3,$4,'user',$5,$5) RETURNING ${accountColumns}`, [username, displayName, email, hash, now]);
+      VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING ${accountColumns}`,
+      [username, displayName, email, hash, adminCreatedRole ?? 'user', email ? now : null, adminCreatedRole ? null : now]);
     return rows[0];
+  }
+
+  async hasActiveAdminSession(id: string, sessionId: string, now: Date) {
+    const result = await this.db.query(`SELECT 1 FROM suite_workbench.auth_sessions s
+      JOIN suite_workbench.auth_users u ON u.id=s.user_id
+      WHERE u.id=$1 AND s.id=$2 AND s.revoked_at IS NULL AND s.expires_at>$3
+        AND u.role='admin' AND u.status='active' AND u.deleted_at IS NULL`, [id, sessionId, now]);
+    return result.rows.length > 0;
+  }
+
+  async lockUser(id: string) {
+    const result = await this.db.query<Account>(`SELECT ${accountColumns} FROM suite_workbench.auth_users WHERE id=$1 FOR UPDATE`, [id]);
+    return result.rows[0] ?? null;
+  }
+
+  async lockActiveAdmins() {
+    const result = await this.db.query<{ id: string }>(`SELECT id FROM suite_workbench.auth_users
+      WHERE role='admin' AND status='active' AND deleted_at IS NULL ORDER BY id FOR UPDATE`);
+    return result.rows.map(row => row.id);
+  }
+
+  async changeStatus(id: string, status: Account["status"], now: Date) {
+    await this.db.query("UPDATE suite_workbench.auth_users SET status=$2, updated_at=$3 WHERE id=$1", [id, status, now]);
+  }
+
+  async softDeleteUser(id: string, now: Date) {
+    await this.db.query("UPDATE suite_workbench.auth_users SET deleted_at=$2, updated_at=$2 WHERE id=$1", [id, now]);
+  }
+
+  async listAdminUsers(q: UserListQuery, now: Date): Promise<AdminUserList> {
+    const { rows } = await this.db.query<Pick<AdminUserList, "total" | "items" | "summary">>(`
+      WITH filtered AS (
+        SELECT id, username, display_name AS "displayName", email, email_verified_at IS NOT NULL AS "emailVerified",
+          role, status, deleted_at AS "deletedAt", created_at AS "createdAt", last_login_at AS "lastLoginAt"
+        FROM suite_workbench.auth_users
+        WHERE ($1::uuid IS NULL OR id=$1) AND ($2='all' OR role=$2)
+          AND ($3='all' OR ($3='deleted' AND deleted_at IS NOT NULL) OR (deleted_at IS NULL AND ($3='regular' OR status=$3)))
+          AND (strpos(lower(username),lower($4))>0 OR strpos(lower(display_name),lower($4))>0 OR strpos(lower(email),lower($4))>0)
+      ), page AS (
+        SELECT * FROM filtered ORDER BY "createdAt" DESC, id LIMIT $5 OFFSET $6
+      ), items AS (
+        SELECT p.*, s.*, jsonb_build_object(
+          'productCardCount', (SELECT count(*) FROM suite_workbench.product_cards WHERE owner_user_id=p.id),
+          'suiteBatchCount', (SELECT count(*) FROM suite_workbench.suites WHERE owner_user_id=p.id AND deleted_at IS NULL)
+        ) AS stats FROM page p CROSS JOIN LATERAL (
+          SELECT max(last_seen_at) AS "lastSeenAt", count(*) FILTER (WHERE revoked_at IS NULL AND expires_at>$7) AS "activeSessionCount"
+          FROM suite_workbench.auth_sessions WHERE user_id=p.id
+        ) s
+      )
+      SELECT (SELECT count(*)::int FROM filtered) AS total,
+        COALESCE((SELECT jsonb_agg(items ORDER BY "createdAt" DESC, id) FROM items), '[]') AS items,
+        jsonb_build_object('totalActive',count(*) FILTER (WHERE status='active'),
+          'totalDisabled',count(*) FILTER (WHERE status='disabled'), 'totalAdmins',count(*) FILTER (WHERE role='admin')) AS summary
+      FROM suite_workbench.auth_users WHERE deleted_at IS NULL`,
+      [q.id ?? null, q.role, q.status, q.query, q.pageSize, (q.page - 1) * q.pageSize, now]);
+    return { ...rows[0], page: q.page, pageSize: q.pageSize };
   }
 
   async bindEmail(id: string, email: string, now: Date) {
@@ -80,8 +138,9 @@ export class PostgresAuthRepository implements AuthRepository {
   }
 
   async revokeAllUserSessions(id: string, now: Date, options?: { exceptSessionId?: string }) {
-    await this.db.query(`UPDATE suite_workbench.auth_sessions SET revoked_at=$2
-      WHERE user_id=$1 AND revoked_at IS NULL AND id IS DISTINCT FROM $3::uuid`, [id, now, options?.exceptSessionId]);
+    const result = await this.db.query(`UPDATE suite_workbench.auth_sessions SET revoked_at=$2
+      WHERE user_id=$1 AND revoked_at IS NULL AND expires_at > $2 AND id IS DISTINCT FROM $3::uuid`, [id, now, options?.exceptSessionId]);
+    return result.rowCount ?? 0;
   }
 
   async lockEmail(email: string, purpose: EmailPurpose) {

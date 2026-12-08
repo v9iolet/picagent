@@ -1,3 +1,4 @@
+import { getCurrentActor } from "../auth/request-actor.js";
 import {
   buildProductCardImagePreviewUrl,
   type ProductCard,
@@ -16,6 +17,7 @@ import type {
 } from "../types.js";
 
 interface StoredCardRecord {
+  ownerUserId: string | null;
   id: string;
   status: ProductCardStatus;
   fields: ProductCardFields;
@@ -94,6 +96,8 @@ function compareDesc(a: StoredCardRecord, b: StoredCardRecord): number {
 export class MemoryProductCardRepository implements ProductCardRepository {
   private readonly cards = new Map<string, StoredCardRecord>();
 
+  countOwned(id: string) { return [...this.cards.values()].filter(card => card.ownerUserId === id).length; }
+
   async list(query: ProductCardListQuery = {}): Promise<ProductCardListResult> {
     const status = query.status ?? "published";
     const keyword = (query.keyword ?? "").trim().toLowerCase();
@@ -126,7 +130,9 @@ export class MemoryProductCardRepository implements ProductCardRepository {
   }
 
   async create(input: CreateProductCardRecordInput): Promise<ProductCard> {
+    const actor = getCurrentActor();
     const record: StoredCardRecord = {
+      ownerUserId: actor.kind === "user" ? actor.userId : null,
       id: input.id,
       status: input.status,
       fields: cloneFields(input.fields),

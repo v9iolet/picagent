@@ -131,7 +131,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
   const method = req.method ?? "GET";
   const headers = req.headers as Record<string, string>;
   const apiRequest = isApiPathname(requestUrl.pathname);
-  if (isAuthPathname(requestUrl.pathname)) res.setHeader("cache-control", "no-store");
+  if (isAuthPathname(requestUrl.pathname) || requestUrl.pathname.startsWith("/api/admin/")) res.setHeader("cache-control", "no-store");
   if (apiRequest) {
     const result = await app.requestHttp(method, requestUrl, headers, () => readBoundedRequestBody(req, res, requestUrl.pathname), {
       remoteAddress: req.socket.remoteAddress,

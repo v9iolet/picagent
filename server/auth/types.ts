@@ -1,3 +1,4 @@
+import type { AdminUserList, UserUsage } from "../../shared/admin-users.js";
 import type { AuthUser } from "../../shared/auth.js";
 export type { AuthUser } from "../../shared/auth.js";
 
@@ -35,6 +36,7 @@ export interface NewSession {
 
 export type EmailPurpose = "register" | "reset_password" | "bind_email" | "change_password";
 export interface Account extends AuthUser {
+  createdAt: Date;
   passwordHash: string;
   status: "active" | "disabled";
   deletedAt: Date | null;
@@ -57,7 +59,23 @@ export interface EmailCode {
   ipAddress: string;
 }
 
+export interface UserListQuery {
+  query: string;
+  role: "all" | Account["role"];
+  status: "regular" | "all" | "deleted" | Account["status"];
+  page: number;
+  pageSize: number;
+  id?: string;
+}
+
+export type ReadMemoryUsage = (id: string) => UserUsage;
 export interface AuthRepository {
+  listAdminUsers(query: UserListQuery, now: Date, memoryUsage: ReadMemoryUsage): Promise<AdminUserList>;
+  lockActiveAdmins(): Promise<string[]>;
+  hasActiveAdminSession(id: string, sessionId: string, now: Date): Promise<boolean>;
+  lockUser(id: string): Promise<Account | null>;
+  changeStatus(id: string, status: Account["status"], now: Date): Promise<void>;
+  softDeleteUser(id: string, now: Date): Promise<void>;
   transaction<T>(work: (repo: AuthRepository) => Promise<T>): Promise<T>;
   lockEmail(email: string, purpose: EmailPurpose): Promise<void>;
   latestCode(email: string, purpose: EmailPurpose): Promise<EmailCode | null>;
@@ -65,11 +83,11 @@ export interface AuthRepository {
   recordAttempt(id: string, matched: boolean, now: Date): Promise<void>;
   pruneCodes(before: Date): Promise<void>;
   findUserByEmail(email: string, options?: { forUpdate: boolean }): Promise<Account | null>;
-  createUser(username: string, displayName: string | null, email: string, passwordHash: string, now: Date): Promise<Account>;
+  createUser(username: string, displayName: string | null, email: string | null, passwordHash: string, now: Date, adminCreatedRole?: Account["role"]): Promise<Account>;
   setPassword(id: string, hash: string, now: Date): Promise<void>;
   bindEmail(id: string, email: string, now: Date): Promise<void>;
   recordLogin(id: string, now: Date): Promise<void>;
-  revokeAllUserSessions(id: string, now: Date, options?: { exceptSessionId?: string }): Promise<void>;
+  revokeAllUserSessions(id: string, now: Date, options?: { exceptSessionId?: string }): Promise<number>;
   upsertAdminUser(username: string, passwordHash: string, options?: { updateExistingPassword?: boolean }): Promise<void>;
   findUserByUsername(username: string, options?: { forUpdate: boolean }): Promise<Account | null>;
   createCaptcha(id: string, codeHash: string, expiresAt: Date): Promise<void>;

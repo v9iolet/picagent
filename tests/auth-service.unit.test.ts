@@ -208,3 +208,15 @@ test("a failed email delivery rolls back issuance and the caller can immediately
   assert.deepEqual(await send(), { sent: true, cooldownSeconds: 60 });
   assert.equal(attempts, 2);
 });
+
+test("失效的默认管理员无法接收历史数据，启动时也不会同步它的密码", async () => {
+  for (const archived of [false, true]) {
+    const repo = new MemoryAuthRepository();
+    const service = new AuthService(repo, { adminUsername: "root", adminPassword: "original-password", syncAdminPassword: true });
+    const id = await service.ensureDefaultAdmin();
+    const before = await repo.findUserByUsername("root");
+    await repo.transaction(tx => archived ? tx.softDeleteUser(id, new Date()) : tx.changeStatus(id, "disabled", new Date()));
+    await assert.rejects(service.ensureDefaultAdmin(), /默认管理员已禁用或删除/);
+    assert.equal((await repo.findUserByUsername("root"))?.passwordHash, before?.passwordHash);
+  }
+});
