@@ -1,14 +1,14 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
-import { authApi, type ApiAuthSession, type ApiLoginInput } from "../api/auth";
+import { authApi, type ApiAuthSession, type RegisterInput, type ApiLoginInput } from "../api/auth";
 import { setUnauthorizedHandler } from "../api/http";
 
-export function sanitizeNextPath(raw: string | null | undefined): string {
-  if (!raw?.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\") || /[\u0000-\u001f\u007f]/.test(raw)) return "/";
-  const target = new URL(raw, "https://picagent.invalid");
-  if (target.pathname.startsWith("//") || /^\/login(?:\/|$)/.test(target.pathname)) return "/";
-  return raw;
-}
+import { authLink, currentPath, isPreviewPath } from "./auth-navigation";
+export { sanitizeNextPath } from "./auth-navigation";
 
+function replaceLocation(path: string) {
+  window.history.replaceState({}, "", path);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
 const signedOut = { authenticated: false, user: null, expiresAt: undefined } as const;
 interface AuthState extends ApiAuthSession {
   status: "loading" | "ready" | "error";
@@ -18,6 +18,11 @@ interface AuthState extends ApiAuthSession {
 interface AuthValue extends AuthState {
   retry: () => void;
   login: (input: ApiLoginInput) => Promise<void>;
+  sendEmailCode: typeof authApi.sendEmailCode;
+  resetPassword: typeof authApi.resetPassword;
+  changePassword: typeof authApi.changePassword;
+  register: (input: RegisterInput) => Promise<void>;
+  bindEmail: (input: Parameters<typeof authApi.bindEmail>[0]) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -44,6 +49,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     if (!state.authEnabled || !state.authenticated) return;
     setUnauthorizedHandler(() => {
+      setUnauthorizedHandler(null);
+      replaceLocation(authLink("/login", currentPath()));
       setState(current => ({ ...current, ...signedOut, notice: "登录状态已失效，请重新登录" }));
     });
     return () => setUnauthorizedHandler(null);
@@ -59,12 +66,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setState({ ...result, authEnabled: true, status: "ready", notice: null });
   }
 
+  async function register(input: RegisterInput) {
+    const result = await authApi.register(input);
+    setState({ ...result, authEnabled: true, status: "ready", notice: null });
+  }
+
+  async function bindEmail(input: Parameters<typeof authApi.bindEmail>[0]) {
+    const { user } = await authApi.bindEmail(input);
+    setState(current => current.user?.id === user.id ? { ...current, user } : current);
+  }
+
   async function logout() {
     await authApi.logout();
+    if (!isPreviewPath(currentPath())) replaceLocation("/");
     setState(current => ({ ...current, ...signedOut, notice: null }));
   }
 
-  return <AuthContext.Provider value={{ ...state, retry, login, logout }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ ...state, retry, login, logout, register, bindEmail,
+    sendEmailCode: authApi.sendEmailCode, resetPassword: authApi.resetPassword, changePassword: authApi.changePassword }}>{children}</AuthContext.Provider>;
 }
 
 export function useOptionalAuth() {

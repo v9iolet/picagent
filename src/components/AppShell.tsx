@@ -1,35 +1,16 @@
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { type MouseEvent, type ReactNode } from "react";
 import { useOptionalAuth } from "../context/AuthContext";
 import { Icon } from "../pages/shared";
 import { BrandLogo } from "./BrandLogo";
-import { useToast } from "./ui/ToastProvider";
+import { AccountMenu } from "./AccountMenu";
+import { authLink, currentPath } from "../context/auth-navigation";
 import "./AppShell.css";
 
-export type AppNavSection = "home" | "create" | "products" | "assets" | "templates" | "settings";
+export type AppNavSection = "home" | "create" | "products" | "assets" | "templates" | "settings" | "users";
 
 export interface AppCrumb {
   label: string;
   to?: string;
-}
-
-function AdminAccount({ username, logout }: { username: string; logout: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
-  const { showToast } = useToast();
-  async function signOut() {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await logout();
-    } catch {
-      showToast("退出登录失败，请检查网络连接后重试。", { tone: "error" });
-    } finally {
-      setBusy(false);
-    }
-  }
-  return <div className="pa-topbar-account">
-    <span className="pa-admin-pill"><Icon name="shield" />{username}</span>
-    <button type="button" disabled={busy} onClick={signOut}>退出登录</button>
-  </div>;
 }
 
 export function AppShell({
@@ -56,6 +37,8 @@ export function AppShell({
   children: ReactNode;
 }) {
   const auth = useOptionalAuth();
+  const guest = auth?.authEnabled && !auth.authenticated;
+  const admin = auth?.user?.role === "admin";
   const linkTo = (to: string) => (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
@@ -67,8 +50,9 @@ export function AppShell({
     { key: "create", label: "创建", to: "/create/suite", icon: "grid" },
     { key: "products", label: "商品库", to: "/products", icon: "box" },
     { key: "assets", label: "图片库", to: "/assets", icon: "image" },
-    { key: "templates", label: "模板库", to: "/templates", icon: "files" },
+    ...((admin || !auth?.authEnabled) ? [{ key: "templates" as const, label: "模板库", to: "/templates", icon: "files" }] : []),
     { key: "settings", label: "配置", to: "/settings", icon: "sliders" },
+    ...(admin ? [{ key: "users" as const, label: "用户管理", to: "/admin/users", icon: "users" }] : []),
   ];
 
   return (
@@ -95,12 +79,15 @@ export function AppShell({
         <div className="pa-topbar-center">{centerSlot}</div>
         <div className="pa-topbar-right">
           {rightSlot}
-          <span className={`pa-status-pill is-${statusTone}`} role="status">
+          <span className={`pa-status-pill is-${guest ? "pass" : statusTone}`} role="status">
             <i aria-hidden="true" />
-            <span>{statusText}</span>
+            <span>{guest ? "预览模式" : statusText}</span>
           </span>
-          {auth?.authEnabled && auth.authenticated && auth.user &&
-            <AdminAccount username={auth.user.username} logout={auth.logout} />}
+          {guest && <div className="pa-topbar-account">
+            <a className="pa-topbar-btn primary" href={authLink("/login", currentPath())}>登录</a>
+            <a className="pa-topbar-btn" href={authLink("/register", currentPath())}>注册</a>
+          </div>}
+          {auth?.authEnabled && auth.authenticated && <AccountMenu />}
         </div>
       </header>
       <aside className="pa-rail" aria-label="主导航">
