@@ -87,11 +87,14 @@ export class AuthService {
     this.now = options.now ?? (() => new Date());
   }
 
-  async ensureDefaultAdmin(): Promise<void> {
+  async ensureDefaultAdmin(): Promise<string> {
     const { adminUsername, adminPassword, syncAdminPassword } = this.options;
     await this.repository.upsertAdminUser(adminUsername, hashPassword(adminPassword), {
       updateExistingPassword: syncAdminPassword,
     });
+    const admin = await this.repository.findUserByUsername(adminUsername);
+    if (admin?.role !== "admin") throw new Error("默认管理员用户名未对应管理员账号");
+    return admin.id;
   }
 
   async createCaptcha(): Promise<CaptchaChallenge> {

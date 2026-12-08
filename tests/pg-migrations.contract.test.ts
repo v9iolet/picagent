@@ -15,7 +15,9 @@ import { ImageEditorService } from "../server/image-editor.js";
 import { createImageEditorApi } from "../server/image-editor-api.js";
 import type { ListingImage, ListingJob, ListingVersion } from "../server/listing-copy.js";
 import { ModelSettings, PostgresModelSettingsRepository } from "../server/model-settings.js";
-import { runMigrations } from "../server/migrations.js";
+import { backfillDefaultAdminWorkspace, runMigrations } from "../server/migrations.js";
+import { AuthService } from "../server/auth/auth-service.js";
+import { PostgresAuthRepository } from "../server/repositories/postgres-auth-repository.js";
 import { requestImageEditorEdit } from "../server/providers/image-editor-provider.js";
 import { PostgresImageEditorRepository } from "../server/repositories/postgres-image-editor-repository.js";
 import { PostgresLibraryRepository } from "../server/repositories/postgres-library-repository.js";
@@ -155,6 +157,141 @@ test("all migrations replay without changing data or the listing_copy template s
     );
     assert.deepEqual(rows, [{ template_stage: "listing_copy", version_stage: "listing_copy" }]);
     assert.deepEqual(await migrationData(pool, schemas), first);
+  });
+});
+
+test("063 将历史私有记录及渠道归属配置的管理员，保留共享素材、其他用户数据和管理员后续修改", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool, schemas }) => {
+    const suites = new PostgresSuiteRepository(pool);
+    const library = new PostgresLibraryRepository(pool);
+    const accounts = new PostgresAuthRepository(pool);
+    const auth = new AuthService(accounts, {
+      adminUsername: "owner", adminPassword: "owner-password", syncAdminPassword: false,
+      generateCaptchaCode: () => "AB2Z", emailSender: { async send() { assert.fail("Unexpected email"); } },
+    });
+    const suite = await suites.createSuite("旧方案", "same-key");
+    const asset = await library.createReverseReferenceAsset({
+      suiteId: suite.id, title: "旧参考图", objectKey: "reference.jpg", mimeType: "image/jpeg", promptSnapshot: {},
+    });
+    const deletion = await library.deleteResource(asset.id);
+    assert.ok(deletion);
+    await pool.query(`
+      INSERT INTO suite_workbench.product_cards
+        (id, name, selling_points_json, specifications, materials_craft, audience_scenarios, package_contents)
+        VALUES (gen_random_uuid(), '旧商品', '["轻便"]', '1 kg', '钢', '户外', '单品');
+      INSERT INTO suite_workbench.product_onboarding_sessions (id) VALUES (gen_random_uuid());
+      INSERT INTO suite_workbench.reverse_plans (id, mode) VALUES (gen_random_uuid(), 'main');
+      INSERT INTO suite_workbench.viral_video_creators (source_kind, name, profile_summary)
+        VALUES ('personal_upload', '个人达人', '历史上传'), ('ai_generated', '生成达人', '历史生成');
+      INSERT INTO suite_workbench.viral_video_hooks (name, category_code, intro, video_source_kind, duration_seconds)
+        VALUES ('个人钩子', 'talking_hook', '开场', 'upload', 3);
+      WITH snapshot AS (
+        INSERT INTO suite_workbench.image_edit_snapshots
+          (id, source_card_id, source_version_id, parent_version_id, summary, operations_json, provider_json, schema_version, created_at)
+          VALUES (gen_random_uuid(), 'card', 'v1', 'v1', '旧编辑', '[]', '{}', 'v1', now()) RETURNING id
+      ), child AS (
+        INSERT INTO suite_workbench.image_edit_child_tasks
+          (id, source_card_id, source_version_id, parent_version_id, snapshot_id, summary, status, created_at, updated_at)
+          SELECT gen_random_uuid(), 'card', 'v1', 'v1', id, '旧编辑', 'failed', now(), now() FROM snapshot RETURNING id, snapshot_id
+      ), attempt AS (
+        INSERT INTO suite_workbench.image_edit_attempts
+          (id, child_task_id, snapshot_id, attempt_no, command_json, provider_json, status, created_at)
+          SELECT gen_random_uuid(), id, snapshot_id, 1, '{}', '{}', 'failed', now() FROM child RETURNING id, child_task_id, snapshot_id
+      )
+      INSERT INTO suite_workbench.image_edit_idempotency (idempotency_key, snapshot_id, child_task_id, attempt_id)
+        SELECT 'same-key', snapshot_id, child_task_id, id FROM attempt`);
+    const legacyState = {
+      channels: [{ id: "channel", baseUrl: "https://example.org", apiKey: "fixture-key" }],
+      preferences: { vision: { channelId: "channel", modelId: "vision" }, image: null },
+    };
+    await pool.query("UPDATE suite_workbench.model_settings SET state=$1 WHERE singleton", [legacyState]);
+
+    const adminId = await auth.ensureDefaultAdmin();
+    await backfillDefaultAdminWorkspace(pool, adminId);
+    assert.equal(adminId, (await accounts.findUserByUsername("owner"))?.id);
+    for (const table of ["suites", "product_cards", "product_onboarding_sessions", "reverse_plans",
+      "reverse_reference_assets", "library_resource_deletions", "idempotency_keys", "image_edit_idempotency"]) {
+      assert.deepEqual((await pool.query(`SELECT owner_user_id FROM suite_workbench.${table}`)).rows,
+        [{ owner_user_id: adminId }], table);
+    }
+    for (const [table, shared] of [
+      ["viral_video_creators", "source_kind = 'system_preset'"], ["viral_video_hooks", "is_builtin"],
+    ]) {
+      for (const [predicate, owner] of [[shared, null], [`NOT (${shared})`, adminId]]) {
+        const { rows } = await pool.query(`SELECT DISTINCT owner_user_id FROM suite_workbench.${table} WHERE ${predicate}`);
+        assert.deepEqual(rows, [{ owner_user_id: owner }], table);
+      }
+    }
+    assert.deepEqual((await pool.query("SELECT state FROM suite_workbench.model_settings")).rows, [{ state: legacyState }]);
+    assert.deepEqual((await pool.query("SELECT user_id, state FROM suite_workbench.user_model_settings")).rows, [{
+      user_id: adminId, state: { ...legacyState, preferences: { ...legacyState.preferences, video: null } },
+    }]);
+
+    const app = createSuiteStudioApp({ repository: suites, storage: new MemoryStorage(), libraryRepository: library, authService: auth });
+    const login = await auth.login({ username: "owner", password: "owner-password", captchaCode: "AB2Z",
+      captchaId: (await auth.createCaptcha()).captchaId });
+    assert.ok(login.ok);
+    const headers = { cookie: login.setCookie.split(";")[0] };
+    const retry = await app.request("DELETE", `/api/library/resources/${encodeURIComponent(asset.id)}`, { headers });
+    assert.equal(retry.status, 200);
+    assert.deepEqual(retry.body.data, { ...deletion, alreadyDeleted: true });
+    const batch = await app.request("POST", "/api/library/resources/batch-delete", { headers, body: { ids: [asset.id] } });
+    assert.equal(batch.status, 200);
+    assert.deepEqual(batch.body.data.alreadyDeletedIds, [asset.id]);
+
+    const other = await accounts.createUser("reader", null, "reader@example.org", "fixture", new Date());
+    await pool.query("INSERT INTO suite_workbench.product_onboarding_sessions (id, owner_user_id) VALUES ($1,$2)", [randomUUID(), other.id]);
+    await pool.query("UPDATE suite_workbench.user_model_settings SET state=$1 WHERE user_id=$2", [
+      { channels: [], preferences: { image: null, vision: null, video: null } }, adminId,
+    ]);
+    const keys = [
+      ["library_resource_deletions", "resource_id"], ["idempotency_keys", "scope, key, resource_id"],
+      ["image_edit_idempotency", "idempotency_key, snapshot_id, child_task_id, attempt_id"],
+    ];
+    async function copyKey(table: string, columns: string, owner: string | null) {
+      return (await pool.query(`INSERT INTO suite_workbench.${table} (owner_user_id, ${columns})
+        SELECT $1, ${columns} FROM suite_workbench.${table} WHERE owner_user_id=$2
+        ON CONFLICT DO NOTHING`, [owner, adminId])).rowCount;
+    }
+    for (const [table, columns] of keys) {
+      assert.equal(await copyKey(table, columns, other.id), 1, table);
+      assert.equal(await copyKey(table, columns, other.id), 0, table);
+    }
+    const beforeRestart = await migrationData(pool, schemas);
+    await pool.query(await readFile("db/migrations/063_workspace_ownership.sql", "utf8"));
+    await backfillDefaultAdminWorkspace(pool, await auth.ensureDefaultAdmin());
+    assert.deepEqual(await migrationData(pool, schemas), beforeRestart);
+    for (const [table, columns] of keys) {
+      assert.equal(await copyKey(table, columns, null), 1, table);
+      assert.equal(await copyKey(table, columns, null), 0, table);
+    }
+  });
+});
+
+test("063 保留历史视频模型偏好，已归属的爆款视频幂等键可在删除批次后重用", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const suites = new PostgresSuiteRepository(pool);
+    const pipelines = new PostgresPipelineRepository(pool);
+    const video = new PostgresViralVideoRepository(pool);
+    const key = "retry-video";
+    const legacySuite = await suites.createSuite("历史批次", key, "viral_video");
+    const legacyState = { preferences: { video: { channelId: "channel", modelId: "video" } }, channels: [{ id: "channel" }] };
+    await pool.query("UPDATE suite_workbench.model_settings SET state=$1 WHERE singleton", [legacyState]);
+    const auth = new AuthService(new PostgresAuthRepository(pool));
+    const adminId = await auth.ensureDefaultAdmin();
+    await backfillDefaultAdminWorkspace(pool, adminId);
+    assert.deepEqual((await pool.query("SELECT state FROM suite_workbench.user_model_settings")).rows, [{ state: legacyState }]);
+
+    const suiteId = randomUUID();
+    const batch = { suiteId, inputSnapshot: {}, productCardSnapshot: null, hookSnapshot: null, creatorSnapshot: null, planSnapshot: null };
+    const start = { key, name: "重建批次", run: runningPipeline(suiteId), suites, pipelines };
+    assert.equal(await video.startBatch(batch, [], start), legacySuite.id);
+    await suites.deleteSuite(legacySuite.id);
+    assert.equal(await video.startBatch(batch, [], start), suiteId);
+    assert.equal(await video.startBatch(batch, [], start), suiteId);
+    await backfillDefaultAdminWorkspace(pool, adminId);
+    assert.deepEqual((await pool.query("SELECT owner_user_id, resource_id FROM suite_workbench.idempotency_keys")).rows,
+      [{ owner_user_id: adminId, resource_id: suiteId }]);
   });
 });
 

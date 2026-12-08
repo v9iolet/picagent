@@ -759,8 +759,10 @@ export class PostgresLibraryRepository implements LibraryRepository {
     const result = await this.pool.query<{ resource_id: string; deleted_at: unknown; already_deleted: boolean }>(
       `WITH ins AS (
         INSERT INTO suite_workbench.library_resource_deletions (resource_id, deleted_at)
-        VALUES ($1, now())
-        ON CONFLICT (resource_id) DO NOTHING
+        SELECT $1, now() WHERE NOT EXISTS (
+          SELECT 1 FROM suite_workbench.library_resource_deletions WHERE resource_id = $1
+        )
+        ON CONFLICT DO NOTHING
         RETURNING resource_id, deleted_at, false AS already_deleted
       )
       SELECT resource_id, deleted_at, already_deleted FROM ins
@@ -788,7 +790,8 @@ export class PostgresLibraryRepository implements LibraryRepository {
     const inserted = await this.pool.query<{ resource_id: string }>(
       `INSERT INTO suite_workbench.library_resource_deletions (resource_id, deleted_at)
        SELECT id, now() FROM unnest($1::text[]) AS id
-       ON CONFLICT (resource_id) DO NOTHING
+       WHERE NOT EXISTS (SELECT 1 FROM suite_workbench.library_resource_deletions WHERE resource_id = id)
+       ON CONFLICT DO NOTHING
        RETURNING resource_id`,
       [validIds],
     );
