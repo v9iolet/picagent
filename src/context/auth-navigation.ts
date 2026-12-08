@@ -1,4 +1,6 @@
-import type { MouseEvent } from "react";
+import { createContext, type MouseEvent } from "react";
+
+export const NavigationContext = createContext<((url: string) => void) | undefined>(undefined);
 
 export function navigateOnClick(navigate: (to: string) => void) {
   return (event: MouseEvent<HTMLAnchorElement>) => {

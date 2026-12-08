@@ -373,21 +373,3 @@ function createWorkspaceStore(storage: StorageLike | "sessionStorage" | null): S
     },
   };
 }
-
-const lastSuite = createTextStorageStore({ storage: "sessionStorage", key: LAST_SUITE_STORAGE_KEY });
-
-export function readLastSuiteId(): string | null {
-  return readNormalizedId(lastSuite.read());
-}
-
-export function saveLastSuiteId(id: string): void {
-  const normalized = readNormalizedId(id);
-  if (!normalized) return;
-  lastSuite.write(normalized);
-}
-
-export function clearLastSuiteId(): void {
-  lastSuite.remove();
-}
-
-export const suiteWorkspaceStore = createWorkspaceStore("sessionStorage");

@@ -1,3 +1,4 @@
+import { useGuestPreview, GuestPreviewEmptyState } from "../GuestPreviewEmptyState";
 import { Modal } from "../ui/Modal";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -27,6 +28,7 @@ export function ProductCardPickerModal({
   onConfirm,
   title = "选择商品信息卡",
 }: ProductCardPickerModalProps) {
+  const { guest } = useGuestPreview();
   const [keywordInput, setKeywordInput] = useState("");
   const [activeKeyword, setActiveKeyword] = useState("");
   const [page, setPage] = useState(1);
@@ -46,7 +48,7 @@ export function ProductCardPickerModal({
 
   // Reset state whenever modal opens
   useEffect(() => {
-    if (!open) return;
+    if (!open || guest) return;
     setKeywordInput("");
     setActiveKeyword("");
     setPage(1);
@@ -59,7 +61,7 @@ export function ProductCardPickerModal({
 
   // Debounce keyword input
   useEffect(() => {
-    if (!open) return;
+    if (!open || guest) return;
     const trimmed = keywordInput.trim();
     if (trimmed === activeKeyword) return;
     const timer = window.setTimeout(() => {
@@ -71,7 +73,7 @@ export function ProductCardPickerModal({
 
   // Fetch published product cards
   useEffect(() => {
-    if (!open) return;
+    if (!open || guest) return;
     let active = true;
     const seq = ++listSeqRef.current;
     setLoadingList(true);
@@ -110,7 +112,7 @@ export function ProductCardPickerModal({
 
   // Fetch full 6+3 facts for highlighted card
   useEffect(() => {
-    if (!open) return;
+    if (!open || guest) return;
     if (!highlightedId) {
       setPreviewCard(null);
       setLoadingDetail(false);
@@ -155,6 +157,7 @@ export function ProductCardPickerModal({
 
   if (!open) return null;
 
+  if (guest) return <Modal size="lg" aria-label={title} onClose={onClose}><button onClick={onClose}>关闭</button><GuestPreviewEmptyState name="商品信息卡" description="选择已发布的商品信息卡以填入本次创作。" /></Modal>;
   const totalPages = Math.max(1, Math.ceil(total / PICKER_PAGE_SIZE));
   const canConfirm = Boolean(previewCard && previewCard.id === highlightedId && !loadingDetail);
 

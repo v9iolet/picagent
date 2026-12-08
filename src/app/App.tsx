@@ -1,5 +1,6 @@
+import { DraftBoundary, DraftStoresProvider } from "../context/DraftBoundary";
 import { AppShell } from "../components/AppShell";
-import { authLink, isAdminPath, isAuthPath, isPreviewPath } from "../context/auth-navigation";
+import { NavigationContext, authLink, isAdminPath, isAuthPath, isPreviewPath } from "../context/auth-navigation";
 import { ToastProvider } from "../components/ui/ToastProvider";
 import { AppConfigProvider } from "../context/AppConfigContext";
 import { AuthProvider, sanitizeNextPath, useAuth } from "../context/AuthContext";
@@ -25,6 +26,13 @@ const readLocation = () => ({ path: window.location.pathname, search: window.loc
 
 export function App() {
   return <AuthProvider><ToastProvider><GuardedApp /></ToastProvider></AuthProvider>;
+}
+
+function draftAreaForPath(path: string) {
+  if (path === "/") return "home";
+  const tool = path.split("/")[1] === "create" ? path.split("/")[2] : "";
+  if (tool === "suite" || tool === "replica") return tool + "-studio";
+  return tool === "aplus" || tool === "viral-video" ? tool : "";
 }
 
 function GuardedApp() {
@@ -81,13 +89,18 @@ function GuardedApp() {
       </section>
     </AppShell>
   );
-  return <Suspense fallback={loading}>
+  const area = draftAreaForPath(path);
+  return <NavigationContext.Provider value={navigate}><Suspense fallback={loading}>
     {auth.authEnabled && onAuthPage
       ? <LoginPage key={path} path={path} reason={new URLSearchParams(search).get("reason")} nextPath={nextPath} navigate={navigate} />
       : <AppConfigProvider key={auth.user?.id ?? (auth.authEnabled ? "guest" : "offline")}>
-          <RoutePage path={path} search={search} navigate={navigate} />
+          <DraftStoresProvider>
+            <DraftBoundary key={area} area={area}>
+              <RoutePage path={path} search={search} navigate={navigate} />
+            </DraftBoundary>
+          </DraftStoresProvider>
         </AppConfigProvider>}
-  </Suspense>;
+  </Suspense></NavigationContext.Provider>;
 }
 
 function RoutePage({ path, search, navigate }: {

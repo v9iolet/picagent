@@ -196,6 +196,42 @@ export function createIdbBlobStore({ dbName, storeName, version = 1, idbFactory 
   }
 
   return {
+    async withClaimTransaction(journalKey: string, run: (marker: unknown, operations: {
+      movePrefix(from: string, to: string): void;
+      setMarker(id: string): void;
+      clearMarker(): void;
+    }) => void) {
+      let failure: unknown;
+      const committed = await transact("readwrite", store => {
+        const marker = store.get(journalKey);
+        // The request callback runs only once this transaction owns the store.
+        marker.onsuccess = () => {
+          try {
+            run(marker.result, {
+              movePrefix(from, to) {
+                const request = store.openCursor(IDBKeyRange.bound(from, from + "\uffff"));
+                let first = true;
+                request.onsuccess = () => {
+                  const cursor = request.result;
+                  if (!cursor) return;
+                  if (first) store.delete(IDBKeyRange.bound(to, to + "\uffff"));
+                  first = false;
+                  store.put(cursor.value, to + String(cursor.key).slice(from.length));
+                  cursor.delete();
+                  cursor.continue();
+                };
+              },
+              setMarker: id => { store.put(id, journalKey); },
+              clearMarker: () => { store.delete(journalKey); },
+            });
+          } catch (error) {
+            failure = error;
+            store.transaction.abort();
+          }
+        };
+      });
+      if (!committed) throw failure ?? new Error("无法恢复本地草稿");
+    },
     getBlobs,
     async getBlob(key: string) {
       return (await getBlobs([key])).get(key) ?? null;

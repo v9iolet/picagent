@@ -1,10 +1,12 @@
+import { useGuestPreview } from "../../components/GuestPreviewEmptyState";
+import { type OriginalPreview } from "../../hooks/usePendingOriginals";
 import { useId, useState } from "react";
 import {
   APLUS_MODULES, APLUS_MODULE_LIMITS, APLUS_PRODUCT_INFO_MAX_LENGTH, APLUS_SIZE_PRESETS, validateAplusSizePresets,
 } from "../../../shared/aplus";
 import { VISUAL_STYLES, resolveVisualStyle } from "../../../shared/selling-point-layouts";
 import { SUPPORTED_OUTPUT_LANGUAGES } from "../../../shared/workbench-delivery";
-import type { ApiImage, ApiPlatformProfile } from "../../api/client";
+import type { ApiPlatformProfile } from "../../api/client";
 import { ProductCardPickerModal } from "../../components/product-card-picker/ProductCardPickerModal";
 import { SelectedProductCardBar } from "../../components/product-card-picker/SelectedProductCardBar";
 import { toSelectedProductCardSummary } from "../../components/product-card-picker/types";
@@ -19,11 +21,12 @@ const infoLimit = APLUS_PRODUCT_INFO_MAX_LENGTH;
 
 export function AplusConfigPanel({
   config, profiles, images, busy, blocked, submitting, aiWriting, aiWrite, stale, awaitingConfirmation,
-  onChange, onUpload, onUploadError, onRemove, onAiWrite, onUndoAiWrite, onSubmit, onViewPlan,
+  onChange, onUpload, reorder, onUploadError, onRemove, onAiWrite, onUndoAiWrite, onSubmit, onViewPlan,
 }: {
   config: AplusConfig;
   profiles: ApiPlatformProfile[];
-  images: ApiImage[];
+  images: OriginalPreview[];
+  reorder?: (from: string, to: string) => void;
   busy: boolean;
   blocked: string;
   submitting: boolean;
@@ -34,12 +37,13 @@ export function AplusConfigPanel({
   onChange: (config: AplusConfig) => void;
   onUpload: (files: File[]) => void;
   onUploadError: (message: string) => void;
-  onRemove: (image: ApiImage) => void;
+  onRemove: (image: OriginalPreview) => void;
   onAiWrite: () => void;
   onUndoAiWrite: () => void;
   onSubmit: () => void;
   onViewPlan: () => void;
 }) {
+  const { guest } = useGuestPreview();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [moduleNotice, setModuleNotice] = useState("");
   const infoId = useId();
@@ -63,7 +67,7 @@ export function AplusConfigPanel({
       <fieldset className="ss-scroll" disabled={busy}>
         <div className="ss-eyebrow">A+ STUDIO</div>
         <h1>A+详情</h1>
-        <StudioProductImageUpload images={images} busy={busy} canUpload upload={onUpload} onUploadError={onUploadError} remove={onRemove} />
+        <StudioProductImageUpload reorder={reorder} images={images} busy={busy} canUpload upload={onUpload} onUploadError={onUploadError} remove={onRemove} />
         <section>
           <h2>生成设置</h2>
           <div className="ss-fields">
@@ -165,11 +169,11 @@ export function AplusConfigPanel({
                 ? "客观商品事实已由所选商品信息卡自动注入，可在此补充本次画面侧重点、构图色调偏好或额外说明。"
                 : "请填写已确认的商品事实，例如产品名称、核心卖点、适用人群、期望场景和具体参数。不确定的信息可留空。"}
             />
-            {config.productCard && (
+            {(config.productCard || guest) && (
               <button
                 type="button"
                 className="aplus-ai-write"
-                disabled={busy || Boolean(aiWriteDisabledReason)}
+                disabled={busy || !guest && Boolean(aiWriteDisabledReason)}
                 aria-busy={aiWriting}
                 aria-describedby={aiWriteDisabledReason ? `${infoId}-ai-write-reason` : undefined}
                 onClick={onAiWrite}
@@ -234,7 +238,7 @@ export function AplusConfigPanel({
         {awaitingConfirmation ? (
           <button type="button" onClick={onViewPlan}>查看方案</button>
         ) : (
-          <button className="ss-primary" type="button" disabled={busy || Boolean(disabledReason)} onClick={onSubmit}>
+          <button className="ss-primary" type="button" disabled={busy || !guest && Boolean(disabledReason)} onClick={onSubmit}>
             {submitting ? "正在提交…" : submitText}
           </button>
         )}

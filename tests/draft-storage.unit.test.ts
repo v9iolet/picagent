@@ -153,3 +153,79 @@ test("IndexedDB 缺失或打开失败时安全降级，临时失败后可重试"
   await unavailable.clearBlobs();
   await unavailable.pruneBlobs(new Set());
 });
+
+test("草稿键区分访客、离线与每个账号，删除只影响当前分区", async t => {
+  const { draftScope, scopedStorage } = await import("../src/lib/draft-scope");
+  const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { value: memoryStorage(), configurable: true });
+  t.after(() => {
+    if (before) Object.defineProperty(globalThis, "localStorage", before);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+  const scopes = [
+    draftScope({ authEnabled: false, user: null }),
+    draftScope({ authEnabled: true, user: null }),
+    ...["a", "b"].map(id => draftScope({ authEnabled: true, user: { id } })),
+  ];
+  assert.deepEqual(scopes, ["offline", "guest", "user:a", "user:b"]);
+  for (const scope of scopes) scopedStorage(scope).setItem("draft", scope);
+  scopedStorage("guest").removeItem("draft");
+  assert.deepEqual(scopes.map(scope => scopedStorage(scope).getItem("draft")), ["offline", null, "user:a", "user:b"]);
+});
+
+test("内网 HTTP 缺少 Web Locks 和 randomUUID 时，同账号及跨账号并发只认领一次", async t => {
+  const { claimGuestDraft, scopedStorage } = await import("../src/lib/draft-scope");
+  const storage = {
+    getItem(key: string) { return Object.hasOwn(this, key) ? Reflect.get(this, key) : null; },
+    setItem(key: string, value: string) { Reflect.set(this, key, value); },
+    removeItem(key: string) { Reflect.deleteProperty(this, key); },
+  };
+  for (const [key, value] of Object.entries({ navigator: {}, crypto: {}, localStorage: storage })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, key, original);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+  }
+
+  const key = "picagent:home:message";
+  const journalKey = "picagent:claim:home";
+  for (const second of ["user:a", "user:b"] as const) {
+    const files = new Map([["guest/home/file", new Blob(["附件"])], ["user:b/home/file", new Blob(["B 的附件"])]]);
+    scopedStorage("guest").setItem(key, "访客草稿");
+    scopedStorage("user:b").setItem(key, "B 的草稿");
+    storage.setItem(journalKey, JSON.stringify({ owner: "user:b", id: "broken", entries: [] }));
+    let marker: string | undefined;
+    let moves = 0;
+    const store: NonNullable<Parameters<typeof claimGuestDraft>[2]> = {
+      async withClaimTransaction(journal, run) {
+        assert.equal(journal, journalKey);
+        run(marker, {
+          movePrefix(from, to) {
+            moves++;
+            const file = files.get(from + "file");
+            assert.ok(file);
+            files.set(to + "file", file);
+            files.delete(from + "file");
+          },
+          setMarker(id) {
+            assert.ok(id);
+            assert.equal(id, JSON.parse(storage.getItem(journal)).id);
+            marker = id;
+          },
+          clearMarker() { marker = undefined; },
+        });
+      },
+    };
+    await Promise.all([claimGuestDraft("home", "user:a", store), claimGuestDraft("home", second, store)]);
+    assert.equal(moves, 1);
+    assert.equal(await files.get("user:a/home/file")?.text(), "附件");
+    assert.equal(await files.get("user:b/home/file")?.text(), "B 的附件");
+    assert.equal(scopedStorage("user:b").getItem(key), "B 的草稿");
+    assert.equal(scopedStorage("user:a").getItem(key), "访客草稿");
+    assert.equal(scopedStorage("guest").getItem(key), null);
+    assert.equal(storage.getItem(journalKey), null);
+    assert.equal(marker, undefined);
+  }
+});

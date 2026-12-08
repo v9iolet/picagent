@@ -416,8 +416,8 @@ test("生成记录抽屉：单批次首屏、4 图拼图、20 条滚动分页、
   await page.getByRole("heading", { name: "AI 商品套图", exact: true }).waitFor();
   assert.equal(await batchRegion.count(), 0);
 
-  // Whitespace-only ?suite= with cleared sessionStorage displays empty state when latest batch is completed.
-  await page.evaluate(() => window.sessionStorage.removeItem("picagent:suite-studio:last-suite-id"));
+  // Whitespace-only ?suite= with cleared localStorage displays empty state when latest batch is completed.
+  await page.evaluate(() => window.localStorage.removeItem("picagent:suite-studio:last-suite-id:offline"));
   await page.goto(`${url}create/suite?suite=%20%20`);
   await page.getByRole("heading", { name: "AI 商品套图", exact: true }).waitFor();
   assert.equal(await batchRegion.count(), 0);

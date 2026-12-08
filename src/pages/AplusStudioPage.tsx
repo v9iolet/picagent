@@ -1,3 +1,7 @@
+import { useGuestPreview } from "../components/GuestPreviewEmptyState";
+import { usePendingOriginals, type OriginalPreview } from "../hooks/usePendingOriginals";
+import { scopedStorage } from "../lib/draft-scope";
+import { useDraftScope, useStudioStore } from "../context/DraftBoundary";
 import { ModelSettingsMessage } from "./shared";
 import { usePolling } from "../hooks/usePolling";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -5,7 +9,7 @@ import {
   APLUS_SIZE_PRESETS, isAplusPlanStale, normalizeAplusLanguage, validateAplusSizePresets,
 } from "../../shared/aplus";
 import { ApiHttpError, createIdempotencyKey, fetchApiResponse, productCardsApi, suiteApi, type ApiImage } from "../api/client";
-import { usePlatforms } from "../context/AppConfigContext";
+import { modelSettingsReadNotice, usePlatforms, useModelSettings } from "../context/AppConfigContext";
 import { AppShell } from "../components/AppShell";
 import { GenerationHistoryDrawer } from "../components/generation-history/GenerationHistoryDrawer";
 import { formatHistoryTime } from "../components/generation-history/history-model";
@@ -16,7 +20,7 @@ import { AplusConfigPanel } from "../features/aplus/AplusConfigPanel";
 import { AplusEmptyState } from "../features/aplus/AplusEmptyState";
 import { AplusPlanReview } from "../features/aplus/AplusPlanReview";
 import { AplusResultCards } from "../features/aplus/AplusResultCards";
-import { clearAplusWorkspace, readAplusBatch, readAplusWorkspace, saveAplusBatch, saveAplusWorkspace } from "../features/aplus/aplus-draft-store";
+import { createAplusWorkspace } from "../features/aplus/aplus-draft-store";
 import {
   aplusApi, aplusPath, configForPlatform, currentPlanInput, makeAplusAiWritePayload, makeAplusPayload, newAplusDraft,
   type AplusConfig, type AplusDraft, type AplusStudioState,
@@ -40,18 +44,21 @@ const batchStatusLabels: Record<string, string> = {
 
 export function AplusStudioPage({ suiteId, initialProductCardId, navigate }: Props) {
   const [newCount, setNewCount] = useState(0);
-  const saved = readAplusWorkspace();
+  const scope = useDraftScope();
+  const store = useStudioStore("aplus", () => createAplusWorkspace(scopedStorage(scope)));
+  const saved = store.readAplusWorkspace();
   const activeId = suiteId ?? (initialProductCardId ? undefined : saved?.suiteId ?? undefined);
   const routeKey = activeId ? `suite:${activeId}` : initialProductCardId ? `card:${initialProductCardId}` : saved?.routeKey ?? "new";
   return (
     <AplusWorkspace
+      store={store}
       key={`${routeKey}:${newCount}`}
       suiteId={activeId}
       initialProductCardId={activeId ? undefined : initialProductCardId}
       routeKey={routeKey}
       navigate={navigate}
       onNew={() => {
-        clearAplusWorkspace();
+        store.clearAplusWorkspace();
         setNewCount((count) => count + 1);
         navigate("/create/aplus");
       }}
@@ -80,8 +87,14 @@ function draftFromBatch(state: AplusStudioState): AplusDraft {
 }
 
 function AplusWorkspace({
-  suiteId, initialProductCardId, routeKey, navigate, onNew,
-}: Props & { routeKey: string; onNew: () => void }) {
+  suiteId, initialProductCardId, routeKey, navigate, onNew, store,
+}: Props & { store: ReturnType<typeof createAplusWorkspace>; routeKey: string; onNew: () => void }) {
+  const { readAplusWorkspace, saveAplusWorkspace, readAplusBatch, saveAplusBatch, clearAplusWorkspace } = store;
+  const pending = usePendingOriginals("aplus");
+  const scope = useDraftScope();
+  const { guest, allowAction } = useGuestPreview();
+  const settings = useModelSettings();
+  const { modelSettings } = settings;
   const [savedDraft] = useState(() => {
     const saved = readAplusWorkspace();
     return saved?.routeKey === routeKey ? saved.draft : null;
@@ -115,6 +128,7 @@ function AplusWorkspace({
     if (active) setDraft(next);
   }, [routeKey, suiteId]);
 
+  const fallbackProfile = profiles.find(({ code }) => code === "amazon") ?? profiles[0];
   const updateConfig = useCallback((config: AplusConfig) => {
     const current = draftRef.current;
     let aiWrite = current.aiWrite;
@@ -124,13 +138,20 @@ function AplusWorkspace({
       aiWrite = { ...aiWrite, truncated: false };
     }
     commitDraft({ ...current, config, aiWrite });
-  }, [commitDraft]);
+    if (guest) {
+      const defaults = newAplusDraft().config;
+      const baseline = fallbackProfile ? configForPlatform(defaults, fallbackProfile) : defaults;
+      if (JSON.stringify({ ...config, productInfo: config.productInfo.trim() }) === JSON.stringify(baseline)) {
+        clearAplusWorkspace();
+      }
+    }
+  }, [commitDraft, guest, fallbackProfile, clearAplusWorkspace]);
 
   useEffect(() => {
     mounted.current = true;
     const previous = document.title;
     document.title = "A+详情 · PicAgent";
-    if (savedDraft || readAplusBatch(suiteId) || (!suiteId && !initialProductCardId)) {
+    if (savedDraft || readAplusBatch(suiteId)) {
       commitDraft(draftRef.current);
     }
     return () => {
@@ -206,7 +227,6 @@ function AplusWorkspace({
   }, [refresh]);
 
   const { images } = draft;
-  const fallbackProfile = profiles.find(({ code }) => code === "amazon") ?? profiles[0];
   const config = !draft.config.platform && fallbackProfile ? configForPlatform(draft.config, fallbackProfile) : draft.config;
   const profile = profiles.find(({ code }) => code === config.platform);
   const validSize = Boolean(profile && validateAplusSizePresets(config.sizePresets, profile.detailSizePresets));
@@ -236,7 +256,7 @@ function AplusWorkspace({
   const configBlocked = loading ? "正在读取批次…" : loadingCard ? "正在读取商品信息卡…"
     : action === "upload" ? "正在上传商品原图…" : running ? "当前批次正在处理。"
     : !profile ? "请选择可用的平台。" : !validSize ? "请选择可用的详情尺寸。" : "";
-  const canPlan = !configBlocked && images.length > 0 && config.modules.length > 0
+  const canPlan = !configBlocked && images.length + pending.entries.length > 0 && config.modules.length > 0
     && Boolean(config.productCard || config.productInfo.trim());
   const busy = Boolean(action || running || loading || loadingCard);
   const planModules = draft.planEdits ?? state?.modules ?? [];
@@ -273,10 +293,30 @@ function AplusWorkspace({
     if (mounted.current) navigate(aplusPath(id));
   }
 
+  async function preparedImages() {
+    if (!pending.entries.length || suiteId) return images;
+    const result = await pending.upload(config.productCard?.name || "A+详情原图");
+    commitDraft({ ...draftRef.current, images: result.images, uploadSuiteId: result.suiteId });
+    pending.clear();
+    return result.images;
+  }
+
+  function hasVisionModel() {
+    if (scope === "offline") return true;
+    const reason = modelSettingsReadNotice(settings) || (!modelSettings?.preferences.vision ? "请先配置默认视觉模型" : "");
+    if (reason) {
+      setNotice(reason);
+      if (settings.error) void settings.refreshModelSettings();
+    }
+    return !reason;
+  }
+
   function startPlan() {
+    if (!allowAction(navigate)) return;
+    if (!hasVisionModel()) return;
     if (!canPlan) return;
-    const payload = makeAplusPayload(config, images);
     void act("plan", async () => {
+      const payload = makeAplusPayload(config, await preparedImages());
       const previous = awaiting || planningFailed ? suiteId : undefined;
       const started = await aplusApi.start(previous, payload, idempotencyKey("plan", payload));
       requestKey.current = null;
@@ -285,9 +325,11 @@ function AplusWorkspace({
   }
 
   function aiWrite() {
-    if (busy || !images.length || !profile || !config.productCard) return;
+    if (!allowAction(navigate)) return;
+    if (busy || !(images.length + pending.entries.length) || !profile || !config.productCard) return;
+    if (!hasVisionModel()) return;
     void act("ai-write", async () => {
-      const { productInfo, truncated } = await aplusApi.aiWrite(makeAplusAiWritePayload(config, images));
+      const { productInfo, truncated } = await aplusApi.aiWrite(makeAplusAiWritePayload(config, await preparedImages()));
       const current = draftRef.current;
       if (current.config.productCard?.cardId !== config.productCard?.cardId) return;
       commitDraft({
@@ -355,6 +397,7 @@ function AplusWorkspace({
   function upload(files: File[]) {
     if (busy || !files.length) return;
     void act("upload", async () => {
+      if (!suiteId && !draft.uploadSuiteId && scope !== "offline") { await pending.add(files); return; }
       let uploadSuiteId = draft.uploadSuiteId;
       if (!uploadSuiteId) {
         const created = await suiteApi.create(config.productCard?.name || "A+详情原图");
@@ -382,7 +425,9 @@ function AplusWorkspace({
     });
   }
 
-  function remove(image: ApiImage) {
+  function remove(preview: OriginalPreview) {
+    const image = images.find(item => item.id === preview.id);
+    if (!image) { pending.remove(preview.id); return; }
     void act("remove", async () => {
       if (draft.uploadSuiteId === image.suiteId) await suiteApi.removeInputImage(image.suiteId, image.id);
       commitDraft({ ...draftRef.current, images: draftRef.current.images.filter((item) => item.id !== image.id) });
@@ -442,7 +487,8 @@ function AplusWorkspace({
         <AplusConfigPanel
           config={config}
           profiles={profiles}
-          images={images}
+          images={suiteId || draft.uploadSuiteId ? images : pending.images.length ? pending.images : images}
+          reorder={!suiteId && !draft.uploadSuiteId ? pending.reorder : undefined}
           busy={busy}
           blocked={configBlocked}
           submitting={action === "plan"}
@@ -485,12 +531,13 @@ function AplusWorkspace({
             <div className="ss-results-actions">
               <button type="button" disabled={Boolean(action)} onClick={() => setHistoryOpen(true)}>生成记录</button>
               {state && <button type="button" disabled={busy} onClick={deleteBatch}>删除批次</button>}
-              <button type="button" disabled={Boolean(action)} onClick={onNew}>＋ 新建</button>
+              <button type="button" disabled={Boolean(action)} onClick={() => { pending.clear(); onNew(); }}>＋ 新建</button>
             </div>
           </header>
+          {pending.storageError && <p role="alert">{pending.storageError}</p>}
           {notice && (
             <div className="ss-note" role="status">
-              <ModelSettingsMessage message={notice} />
+              <span><ModelSettingsMessage message={notice} /></span>
               <button type="button" aria-label="关闭提示" onClick={() => setNotice("")}>×</button>
             </div>
           )}
