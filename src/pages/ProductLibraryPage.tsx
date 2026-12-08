@@ -532,6 +532,18 @@ export function ProductLibraryPage({
                             >
                               生成 A+
                             </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                navigate(
+                                  `/create/viral-video?productCardId=${encodeURIComponent(item.id)}`,
+                                );
+                              }}
+                            >
+                              生成爆款视频
+                            </button>
                           </div>
                         )}
                       </div>
@@ -701,6 +713,17 @@ export function ProductLibraryPage({
                               }
                             >
                               生成 A+
+                            </button>
+                            <button
+                              className="btn btn-sm"
+                              type="button"
+                              onClick={() =>
+                                navigate(
+                                  `/create/viral-video?productCardId=${encodeURIComponent(selectedDetail.id)}`,
+                                )
+                              }
+                            >
+                              生成爆款视频
                             </button>
                           </>
                         ) : (

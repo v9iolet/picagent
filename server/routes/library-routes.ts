@@ -80,11 +80,11 @@ export function registerLibraryRoutes(router: Router, { deps }: StudioServices) 
     }
   });
 
-  router.get(/^\/api\/library\/resources/, async ({ query }) => {
+  router.get(/^\/api\/library\/(?:resources|assets)$/, async ({ query, pathname }) => {
     if (!deps.libraryRepository) return fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503);
 
     const resourceType = query.get("resourceType") as LibraryResourceType | null;
-    const scopeParam = query.get("scope");
+    const scopeParam = pathname === "/api/library/assets" ? "image" : query.get("scope");
     if (scopeParam && scopeParam !== "image") return fail("INVALID_LIBRARY_SCOPE");
     const stage = query.get("stage") as PromptStage | null;
     if (stage && !PROMPT_STAGES.includes(stage)) return fail("INVALID_PROMPT_STAGE");

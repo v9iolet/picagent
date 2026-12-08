@@ -41,6 +41,7 @@ export function registerTaskRoutes(router: Router, {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const suite = await deps.repository.getSuite(params.suiteId);
     if (!suite) return fail("INVALID_SUITE_ID", 404);
+    if (suite.origin === "viral_video") return fail("INVALID_SUITE_ORIGIN", 400, "爆款视频批次暂不支持在生图画布中打开");
     const [inputImages, snapshot, tasks, batches, slots] = await Promise.all([
       deps.repository.getInputImages(suite.id),
       deps.planRepository?.getLatestSnapshot(suite.id) ?? Promise.resolve(null),

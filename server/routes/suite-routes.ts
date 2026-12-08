@@ -1,3 +1,4 @@
+import { canvasExcludedBatch } from "../../shared/canvas-origin.js";
 import { previewStorageObject } from "../http/binary-response.js";
 import { taskVersionView } from "../suite-views.js";
 import { fail, errorMessages } from "../api-errors.js";
@@ -50,11 +51,12 @@ async function withTimeout<T>(promise: Promise<T>, milliseconds: number, code: s
   }
 }
 
-export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveImage }: StudioServices) {
+export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveImage, viralVideoRepository }: StudioServices) {
   const uploadIdempotency = new Map<string, InputImage>();
   const upload = async (suiteId: string, file: UploadFile): Promise<AppResponse> => {
     const suite = await deps.repository.getSuite(suiteId);
     if (!suite) return fail("INVALID_SUITE_ID", 404);
+    if (suite.origin === "viral_video") return fail("INVALID_SUITE_ORIGIN", 400);
     if (suite.origin === "aplus") return fail("INPUT_IMAGE_HAS_HISTORY", 409);
     if (file.idempotencyKey && uploadIdempotency.has(`${suiteId}:${file.idempotencyKey}`)) return ok(uploadIdempotency.get(`${suiteId}:${file.idempotencyKey}`)!, 201);
     const images = await deps.repository.getInputImages(suiteId);
@@ -123,10 +125,17 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
     return ok(await deps.repository.createSuite(name, idempotencyKey, origin), 201);
   });
 
+  router.get("/api/suites/:suiteId/video-cover", async ({ params }) => {
+    const suite = await deps.repository.getSuite(params.suiteId);
+    if (suite?.origin !== "viral_video") return fail("INVALID_SUITE_ID", 404);
+    const { coverKey } = await viralVideoRepository.getFeedSummary(suite.id);
+    return coverKey ? previewStorageObject(deps.storage, coverKey) : fail("OBJECT_NOT_FOUND", 404);
+  });
+
   router.get("/api/suites", async ({ query }) => {
     const canvasOnly = query.get("view") === "canvas";
     const suites = await deps.repository.listSuites();
-    const visibleSuites = canvasOnly ? suites.filter(({ origin }) => origin !== "replica" && origin !== "aplus") : suites;
+    const visibleSuites = canvasOnly ? suites.filter(({ origin }) => !canvasExcludedBatch(origin)) : suites;
     const enriched = await Promise.all(visibleSuites.map(async (suite) => {
       const [inputImages, tasks] = await Promise.all([
         deps.repository.getInputImages(suite.id),
@@ -162,13 +171,15 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
     return ok(canvasOnly ? enriched.filter((suite) => suite.origin === "canvas" || suite.taskCount > 0) : enriched);
   });
 
-  router.get("/api/health", () => ok({ ready: true }));
+  router.get("/api/health", () => ok({ ready: true, publicMediaStorageEnabled: deps.storage.hasPublicMediaUrl() }));
 
   router.delete("/api/suites/:suiteId/input-images/:inputImageId", async ({ params }) => {
     const { suiteId, inputImageId } = params;
+    const suite = await deps.repository.getSuite(suiteId);
+    if (suite?.origin === "viral_video") return fail("INVALID_SUITE_ORIGIN", 400);
     const image = await deps.repository.getInputImage(suiteId, inputImageId);
     if (!image) return fail("INVALID_INPUT_IMAGE", 404);
-    if ((await deps.repository.getSuite(suiteId))?.origin === "aplus") return fail("INPUT_IMAGE_HAS_HISTORY", 409);
+    if (suite?.origin === "aplus") return fail("INPUT_IMAGE_HAS_HISTORY", 409);
     try {
       const removed = await deps.repository.removeInputImage(suiteId, inputImageId);
       if (!removed) return fail("INVALID_INPUT_IMAGE", 404);

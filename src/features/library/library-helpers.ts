@@ -23,6 +23,10 @@ export const stageLabel = (stage: ApiLibraryResource["stage"]) => ({
   aplus_module_rule: "A+ 模块规则",
   aplus_image: "A+ 图像包装",
   aplus_ai_write: "A+ AI 帮写",
+  viral_video_script: "爆款视频编剧",
+  viral_video_type_rule: "爆款视频类型规则",
+  viral_video_ai_write: "爆款视频 AI 帮写",
+  viral_video_creator_prompt: "出镜达人生成提示词",
 } as Record<string, string>)[stage ?? ""] ?? "工作台资源";
 
 export const sourceOriginLabel = (resource: ApiLibraryResource) => {

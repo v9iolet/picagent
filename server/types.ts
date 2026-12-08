@@ -1,6 +1,6 @@
 import type { AplusImageVersionMetadata, AplusModuleCode, AplusTaskMetadata, DetailSizePresets } from "../shared/aplus.js";
 import type { ListingConfigInput } from "../shared/listing-config.js";
-import type { ImageQuality, ModelChannelSnapshot } from "../shared/model-settings.js";
+import type { ImageQuality, ModelChannelSnapshot, VideoOptions } from "../shared/model-settings.js";
 import type {
   ProductCard,
   ProductCardFields,
@@ -12,7 +12,7 @@ import type {
 import type { PromptStage } from "./prompt-library.js";
 
 export type SuiteStatus = "draft" | "in_progress";
-export type SuiteOrigin = "suite_studio" | "canvas" | "replica" | "aplus";
+export type SuiteOrigin = "suite_studio" | "canvas" | "replica" | "aplus" | "viral_video";
 
 export interface Suite {
   id: string;
@@ -50,11 +50,12 @@ export interface ResponseEnvelope<T> { data: T; requestId: string }
 export interface ErrorEnvelope { error: { code: string; message: string; missingFields?: string[]; details?: Record<string, unknown> }; requestId: string }
 
 export interface SuiteRepository {
-  createSuite(name: string, idempotencyKey?: string, origin?: SuiteOrigin): Promise<Suite>;
+  createSuite(name: string, idempotencyKey?: string, origin?: SuiteOrigin, id?: string): Promise<Suite>;
+  findViralSuiteByIdempotencyKey(key: string): Promise<Suite | null>;
   findAplusSuiteByIdempotencyKey(key: string): Promise<Suite | null>;
   listSuites(): Promise<Suite[]>;
   getSuite(id: string): Promise<Suite | null>;
-  renameSuite?(suiteId: string, name: string): Promise<Suite | null>;
+  renameSuite?(suiteId: string, name: string, expectedName?: string): Promise<Suite | null>;
   deleteSuite?(suiteId: string): Promise<{ id: string } | null>;
   updateSuiteStyleOverride(suiteId: string, styleOverride: string | null): Promise<Suite | null>;
   getInputImages(suiteId: string): Promise<InputImage[]>;
@@ -106,8 +107,12 @@ export interface PlatformRepository {
 
 export interface StorageObject { key: string; bytes: Buffer; contentType: string }
 export interface StorageAdapter {
+  stat?(key: string): Promise<{ size: number; contentType: string } | null>;
+  getRange?(key: string, start: number, end: number): Promise<import("node:stream").Readable>;
   put(object: StorageObject): Promise<void>;
   get(key: string): Promise<StorageObject | null>;
+  hasPublicMediaUrl(): boolean;
+  publicMediaUrl(key: string, expirySeconds?: number): Promise<string | null>;
   previewUrl(key: string): Promise<string>;
   delete(key: string): Promise<void>;
 }
@@ -167,7 +172,8 @@ export interface BaseGenerationSuccessInput {
 export interface ImageEditRequest {
   requestId?: string;
   flow?: string;
-  endpoint: "/v1/images/edits";
+  endpoint: "/v1/images/edits" | "/v1/images/generations";
+  aspectRatio?: string;
   image: Buffer;
   imageMimeType: string;
   imageFilename: string;
@@ -184,6 +190,60 @@ export interface ImageEditRequest {
 }
 
 export interface ImageEditResult { bytes: Buffer; mimeType: string }
+export interface VideoChannel {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  source: ModelChannelSnapshot;
+  videoOptions?: VideoOptions;
+}
+
+export interface VideoSubmitRequest {
+  channel: VideoChannel;
+  prompt: string;
+  durationSeconds: number;
+  aspectRatio: string;
+  resolution: string;
+  images: string[];
+  videos: string[];
+  generateAudio?: boolean;
+}
+
+export interface VideoSubmitResult {
+  providerTaskId: string;
+  renderedPrompt: string;
+  rawStatus: string;
+}
+
+export interface VideoQueryRequest {
+  signal?: AbortSignal;
+  channel: VideoChannel;
+  providerTaskId: string;
+}
+
+export interface VideoQueryResult {
+  status: "pending" | "completed" | "failed";
+  progress?: number;
+  downloadUrl?: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export interface VideoDownloadRequest extends VideoQueryRequest {
+  downloadUrl?: string;
+}
+
+export interface VideoDownloadResult {
+  bytes: Buffer;
+  mimeType: "video/mp4" | "video/quicktime";
+}
+
+export interface VideoProvider {
+  submitTask(request: VideoSubmitRequest): Promise<VideoSubmitResult>;
+  queryTask(request: VideoQueryRequest): Promise<VideoQueryResult>;
+  downloadVideo(request: VideoDownloadRequest): Promise<VideoDownloadResult>;
+}
+
 export interface ImageProvider { supportsMultipleImages?: boolean; edit(request: ImageEditRequest): Promise<ImageEditResult> }
 
 export interface RagChunkRef { id: string; version: string }
@@ -195,10 +255,11 @@ export interface RagClient {
 }
 export interface PlanLlmInput {
   requestId?: string; templateVersionId: string; templateBody: string; userPromptTemplate?: string; dynamicInput: Record<string, unknown>; humanInput: Record<string, unknown>;
-  chunks: RagChunk[]; inputImageIds: string[]; baseVersionIds: string[]; visionImages?: PlanVisionImage[]; platformProfile?: PlatformProfile; flow?: "plan" | "category-prompt" | "listing-copy" | "aplus-plan";
+  chunks: RagChunk[]; inputImageIds: string[]; baseVersionIds: string[]; visionImages?: PlanVisionImage[]; platformProfile?: PlatformProfile; flow?: "plan" | "category-prompt" | "listing-copy" | "aplus-plan" | "viral-video-creator" | "viral-video-script";
   userPrompt?: string;
 }
-export type AplusAiWriteLlmInput = Pick<PlanLlmInput, "requestId" | "templateVersionId" | "templateBody"> & {
+export type AplusAiWriteLlmInput = AiWriteLlmInput;
+export type AiWriteLlmInput = Pick<PlanLlmInput, "requestId" | "templateVersionId" | "templateBody"> & {
   userPrompt: string;
   visionImages: PlanVisionImage[];
 };
@@ -270,6 +331,7 @@ export interface LlmClient {
   channel?: ModelChannelSnapshot;
   provider: string; model: string; isFake: boolean;
   generatePlan(input: PlanLlmInput): Promise<unknown>;
+  generateViralAiWrite?(input: AiWriteLlmInput): Promise<unknown>;
   generateAplusAiWrite?(input: AplusAiWriteLlmInput): Promise<unknown>;
   generateCategoryPrompt?(input: CategoryPromptLlmInput): Promise<unknown>;
   generateReplicaPrompts?(input: ReplicaPromptLlmInput): Promise<unknown>;
@@ -336,7 +398,7 @@ export interface PlanSnapshot {
 }
 
 export type SuitePipelineStatus = "running" | "waiting_base_refine_decision" | "waiting_human_input" | "completed" | "partial_failed" | "failed";
-export type SuitePipelinePhase = "base_refining" | "structure_planning" | "category_prompting" | "image_generating" | "replica_analyzing" | "aplus_planning" | "awaiting_confirmation" | "done";
+export type SuitePipelinePhase = "base_refining" | "structure_planning" | "category_prompting" | "image_generating" | "replica_analyzing" | "aplus_planning" | "viral_scripting" | "video_generating" | "awaiting_confirmation" | "done";
 export interface SuitePipelineRun {
   id: string;
   suiteId: string;

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { capabilityLabels, defaultImageOptions, MODEL_CAPABILITIES, IMAGE_QUALITIES, type ImageOptions, type ChannelModel, type ModelCapability, type ModelChannelInput, type ModelChannelSnapshot, type ModelPreferences, type ModelSettingsView } from "../shared/model-settings.js";
+import { capabilityLabels, defaultImageOptions, defaultVideoOptions, type VideoOptions, MODEL_CAPABILITIES, IMAGE_QUALITIES, type ImageOptions, type ChannelModel, type ModelCapability, type ModelChannelInput, type ModelChannelSnapshot, type ModelPreferences, type ModelSettingsView } from "../shared/model-settings.js";
 import { parseProviderJson } from "./providers/provider-json.js";
 
 interface StoredChannel extends ModelChannelInput { id: string }
@@ -37,7 +37,7 @@ function normalizeBaseUrl(value: unknown) {
   }
 }
 
-function providerBaseUrl(baseUrl: string) {
+export function providerBaseUrl(baseUrl: string) {
   const url = new URL(baseUrl);
   if (url.pathname === "/") url.pathname = "/v1";
   return url.href;
@@ -64,6 +64,28 @@ function validateImageOptions(value: unknown): ImageOptions {
   return { sizes: [...new Set(options.sizes)], aspectRatios: [...new Set(options.aspectRatios)], sizeMode: options.sizeMode, ...(quality ? { quality } : {}) };
 }
 
+function invalidVideoOptions(message: string): never {
+  throw new SettingsError("INVALID_VIDEO_OPTIONS", message);
+}
+
+export function validateVideoOptions(value: unknown): VideoOptions {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return invalidVideoOptions("请填写视频规格能力");
+  const { durations, resolutions, aspectRatios, maxReferenceImages, maxReferenceVideos, supportsAudioToggle, requiresPublicMediaUrl } = value as Record<string, unknown>;
+  const inRange = (n: unknown, min: number, max: number): n is number =>
+    typeof n === "number" && Number.isInteger(n) && n >= min && n <= max;
+  const matches = (list: unknown, pattern: RegExp): list is string[] =>
+    Array.isArray(list) && list.length > 0 && list.every((item) => typeof item === "string" && pattern.test(item));
+  if (!Array.isArray(durations) || !durations.length || !durations.every((n) => inRange(n, 1, 30))) return invalidVideoOptions("视频时长至少选一项，每项须为 1 至 30 的整数秒");
+  if (!matches(resolutions, /^[1-9]\d*[pk]$/i)) return invalidVideoOptions("请填写视频分辨率档位，如 768P、720p 或 2K");
+  if (!matches(aspectRatios, /^[1-9]\d{0,3}:[1-9]\d{0,3}$/)) return invalidVideoOptions("请填写有效的画面比例，如 9:16");
+  if (!inRange(maxReferenceImages, 0, 30)) return invalidVideoOptions("参考图上限须为 0 至 30 的整数");
+  if (!inRange(maxReferenceVideos, 0, 10)) return invalidVideoOptions("参考视频上限须为 0 至 10 的整数");
+  if (typeof supportsAudioToggle !== "boolean") return invalidVideoOptions("请选择是否支持音轨开关");
+  if (requiresPublicMediaUrl !== "videos_only" && requiresPublicMediaUrl !== "all_media") return invalidVideoOptions("请选择有效的公网直链要求");
+  return { durations: [...new Set(durations)].sort((a, b) => a - b), resolutions: [...new Set(resolutions)],
+    aspectRatios: [...new Set(aspectRatios)], maxReferenceImages, maxReferenceVideos, supportsAudioToggle, requiresPublicMediaUrl };
+}
+
 function validateChannel(value: unknown): ModelChannelInput {
   const body = object(value);
   const name = typeof body.name === "string" ? body.name.trim() : "";
@@ -80,7 +102,9 @@ function validateChannel(value: unknown): ModelChannelInput {
       model.capabilities.some((value) => !MODEL_CAPABILITIES.includes(value))) {
       throw new SettingsError("INVALID_CHANNEL_MODELS", "同一渠道的模型 ID 必须非空且唯一，每个模型至少选择一种能力");
     }
-    models.set(id, { id, capabilities: [...new Set<ModelCapability>(model.capabilities)], ...(model.imageOptions === undefined ? {} : { imageOptions: validateImageOptions(model.imageOptions) }) });
+    models.set(id, { id, capabilities: [...new Set<ModelCapability>(model.capabilities)], ...(model.imageOptions === undefined ? {} : { imageOptions: validateImageOptions(model.imageOptions) }),
+      ...(model.capabilities.includes("video") && model.videoOptions !== undefined ? { videoOptions: validateVideoOptions(model.videoOptions) } : {}),
+    });
   }
   const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
   return { name, protocol: body.protocol, baseUrl, apiKey, models: [...models.values()] };
@@ -110,14 +134,15 @@ function view(state: ModelSettingsState): ModelSettingsView {
 export class ModelSettings {
   constructor(private readonly repository: SettingsRepository) {}
 
-  async resolve(capability: ModelCapability) {
+  async resolve(capability: ModelCapability, reference?: { channelId: string; modelId: string }) {
     const state = await this.repository.read();
-    const ref = state.preferences[capability];
+    const ref = reference ?? state.preferences[capability];
     const channel = state.channels.find((item) => item.id === ref?.channelId);
     if (!ref || !channel?.apiKey || !channel.models.some((model) => model.id === ref.modelId && model.capabilities.includes(capability))) return null;
     const source: ModelChannelSnapshot = { channelId: channel.id, channelName: channel.name, baseUrl: channel.baseUrl };
     const model = channel.models.find((model) => model.id === ref.modelId)!;
     return { model: ref.modelId, apiKey: channel.apiKey, baseUrl: providerBaseUrl(channel.baseUrl), source,
+      ...(capability === "video" ? { videoOptions: model.videoOptions ?? defaultVideoOptions(model.id) } : {}),
       ...(capability === "image" ? { imageOptions: model.imageOptions ?? defaultImageOptions(model.id) } : {}),
     };
   }
@@ -184,6 +209,7 @@ export class ModelSettings {
     if (method === "PATCH" && path === "/api/model-settings/preferences") {
       const body = object(input);
       return this.repository.update((state) => {
+        state.preferences.video ??= null;
         for (const capability of MODEL_CAPABILITIES) {
           const value = body[capability];
           if (value === undefined) continue;

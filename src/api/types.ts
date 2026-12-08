@@ -8,7 +8,7 @@ export interface ApiImage {
   currentBaseVersionId: string | null; createdAt: string; originalPreviewUrl: string; thumbnailPreviewUrl: string;
 }
 export interface ApiSuite {
-  id: string; name: string; status: "draft" | "in_progress"; origin?: "suite_studio" | "canvas" | "replica" | "aplus";
+  id: string; name: string; status: "draft" | "in_progress"; origin?: "suite_studio" | "canvas" | "replica" | "aplus" | "viral_video";
   styleOverride?: string | null; styleOverrideUpdatedAt?: string | null;
   coverPreviewUrl?: string | null; inputImageCount?: number; taskCount?: number; isDemo?: boolean;
   createdAt: string; updatedAt: string; inputImages: ApiImage[];
@@ -28,7 +28,7 @@ export interface ApiPromptInputField {
 }
 export interface ApiPromptTemplate {
   templateId: string; templateVersionId: string; versionNo: number; code: string; name: string;
-  kind: string; stage: "base_refine" | "plan" | "structure_plan" | "category_prompt" | "task_image" | "reverse_prompt" | "listing_copy" | "replica_prompt" | "product_onboarding" | "aplus_plan" | "aplus_module_rule" | "aplus_image" | "aplus_ai_write"; executionTarget: "llm" | "image_model";
+  kind: string; stage: "base_refine" | "plan" | "structure_plan" | "category_prompt" | "task_image" | "reverse_prompt" | "listing_copy" | "replica_prompt" | "product_onboarding" | "aplus_plan" | "aplus_module_rule" | "aplus_image" | "aplus_ai_write" | "viral_video_script" | "viral_video_type_rule" | "viral_video_ai_write" | "viral_video_creator_prompt"; executionTarget: "llm" | "image_model";
   inputSchema: ApiPromptInputField[]; applicability: Record<string, unknown>;
   usedBy?: string[]; status?: "draft" | "published" | "retired";
 }

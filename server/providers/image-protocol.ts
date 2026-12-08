@@ -20,7 +20,7 @@ export function detectImageProtocol(baseUrl: string, modelId: string): ImageProt
 
 type InputImages = NonNullable<ImageEditRequest["images"]>;
 
-export function imageEndpoint(protocol: ImageProtocol, base: URL, model: string): URL {
+export function imageEndpoint(protocol: ImageProtocol, base: URL, model: string, textOnly = false): URL {
   if (protocol === "gemini-generate-content") {
     const prefix = base.pathname.replace(/\/+$/, "").replace(/\/(?:v1beta\/openai|v1beta|v1)$/, "");
     const modelId = model.replace(/^models\//i, "");
@@ -29,7 +29,7 @@ export function imageEndpoint(protocol: ImageProtocol, base: URL, model: string)
     return endpoint;
   }
   if (base.pathname === "/") base.pathname = "/v1";
-  const path = protocol === "dashscope-images" ? "images/generations" : "images/edits";
+  const path = protocol === "dashscope-images" || textOnly ? "images/generations" : "images/edits";
   return new URL(path, base.href.replace(/\/?$/, "/"));
 }
 
@@ -92,9 +92,16 @@ function geminiImageConfig(size: string) {
   return { aspectRatio, imageSize };
 }
 
-export function buildImageRequest(protocol: ImageProtocol, endpoint: URL, request: ImageEditRequest, images: InputImages, apiKey: string) {
+export function buildImageRequest(protocol: ImageProtocol, endpoint: URL, request: ImageEditRequest, images: InputImages, apiKey: string): { headers: Record<string, string>; body: string | FormData } {
   const authorization = `Bearer ${apiKey}`;
   if (protocol === "openai-images-edits") {
+    if (request.endpoint === "/v1/images/generations") {
+      return { headers: { authorization, "content-type": "application/json" }, body: JSON.stringify({
+        model: request.model, prompt: request.prompt, size: request.size, quality: request.quality, n: 1,
+        response_format: request.responseFormat,
+        ...(isImageTier(request.size) && request.aspectRatio && { aspect_ratio: request.aspectRatio }),
+      }) };
+    }
     const form = new FormData();
     form.append("model", request.model);
     for (const item of images) form.append("image", new Blob([Uint8Array.from(item.bytes)], { type: item.mimeType }), item.filename);
@@ -115,7 +122,8 @@ export function buildImageRequest(protocol: ImageProtocol, endpoint: URL, reques
       model: request.model,
       prompt: request.prompt,
       n: 1,
-      size: dashScopeSize(request.size),
+      size: dashScopeSize(isImageTier(request.size) && request.aspectRatio
+        ? resolveImageSize(request.size, request.aspectRatio, "pixels") : request.size),
       ...(images.length && { image: images.map(({ bytes, mimeType }) => `data:${mimeType};base64,${bytes.toString("base64")}`) }),
     });
     return { headers: { ...contentType, authorization }, body };
@@ -128,7 +136,7 @@ export function buildImageRequest(protocol: ImageProtocol, endpoint: URL, reques
         ...images.map(({ bytes, mimeType }) => ({ inline_data: { mime_type: mimeType, data: bytes.toString("base64") } })),
       ],
     }],
-    generationConfig: { responseModalities: ["IMAGE"], imageConfig: geminiImageConfig(request.size) },
+    generationConfig: { responseModalities: ["IMAGE"], imageConfig: { ...geminiImageConfig(request.size), ...(request.aspectRatio && { aspectRatio: request.aspectRatio }) } },
   });
   const headers = { ...contentType, "x-goog-api-key": apiKey, ...(!isGoogleAiStudioHost(endpoint.hostname) && { authorization }) };
   return { headers, body };

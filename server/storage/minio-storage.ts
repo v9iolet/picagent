@@ -1,20 +1,45 @@
+import { isIPv6 } from "node:net";
 import { Client } from "minio";
 import type { StorageAdapter, StorageObject } from "../types.js";
 
+// MinIO omits IPv6 brackets on the default port. Include them in the Host header before signing.
+export class MinioEndpointClient extends Client {
+  protected override getRequestOptions(options: Parameters<Client["getRequestOptions"]>[0]) {
+    const request = super.getRequestOptions(options);
+    if (isIPv6(request.headers.host)) request.headers.host = `[${request.headers.host}]`;
+    return request;
+  }
+}
+
+export function createPublicMediaClient(config: { publicEndpoint?: URL; accessKey: string; secretKey: string; region: string }) {
+  const endpoint = config.publicEndpoint;
+  if (!endpoint) return undefined;
+  return new MinioEndpointClient({
+    endPoint: endpoint.hostname.replace(/^\[|\]$/g, ""), port: Number(endpoint.port || 443), useSSL: true,
+    accessKey: config.accessKey, secretKey: config.secretKey, region: config.region,
+  });
+}
+
 export class MinioStorage implements StorageAdapter {
-  constructor(private readonly client: Client, private readonly bucket: string, private readonly expirySeconds = 300, private readonly fallbackBucket?: string) {}
+  constructor(private readonly client: Client, private readonly bucket: string, private readonly expirySeconds = 300, private readonly fallbackBucket?: string, private readonly publicClient?: Client) {}
+  hasPublicMediaUrl() { return Boolean(this.publicClient); }
+  async publicMediaUrl(key: string, expirySeconds = 3600) {
+    if (!this.publicClient) return null;
+    const bucket = this.fallbackBucket ? await this.resolveBucket(key) : this.bucket;
+    return this.publicClient.presignedGetObject(bucket, key, expirySeconds);
+  }
   async put(object: StorageObject) { await this.client.putObject(this.bucket, object.key, object.bytes, object.bytes.length, { "Content-Type": object.contentType }); }
-  private async resolveBucket(key: string): Promise<string> {
-    try { await this.client.statObject(this.bucket, key); return this.bucket; }
+  private async locate(key: string) {
+    try { return { bucket: this.bucket, metadata: await this.client.statObject(this.bucket, key) }; }
     catch (error) {
       if (!this.fallbackBucket) throw normalizeObjectError(error);
-      try { await this.client.statObject(this.fallbackBucket, key); return this.fallbackBucket; }
+      try { return { bucket: this.fallbackBucket, metadata: await this.client.statObject(this.fallbackBucket, key) }; }
       catch (fallbackError) { throw normalizeObjectError(fallbackError); }
     }
   }
+  private async resolveBucket(key: string) { return (await this.locate(key)).bucket; }
   async get(key: string) {
-    const bucket = await this.resolveBucket(key);
-    const metadata = await this.client.statObject(bucket, key);
+    const { bucket, metadata } = await this.locate(key);
     const chunkSize = 64 * 1024;
     const chunks: Buffer[] = [];
     for (let offset = 0; offset < metadata.size; offset += chunkSize) {
@@ -58,6 +83,20 @@ export class MinioStorage implements StorageAdapter {
     }
     const bytes = Buffer.concat(chunks, metadata.size);
     return { key, bytes, contentType: metadata.metaData?.["content-type"] ?? "application/octet-stream" };
+  }
+  async stat(key: string) {
+    try {
+      const { metadata } = await this.locate(key);
+      return { size: metadata.size, contentType: metadata.metaData?.["content-type"] ?? "application/octet-stream" };
+    } catch (error) {
+      if (error instanceof Error && error.message === "OBJECT_NOT_FOUND") return null;
+      throw error;
+    }
+  }
+  async getRange(key: string, start: number, end: number) {
+    const bucket = this.fallbackBucket ? (await this.locate(key)).bucket : this.bucket;
+    try { return await this.client.getPartialObject(bucket, key, start, end - start + 1); }
+    catch (error) { throw normalizeObjectError(error); }
   }
   async previewUrl(key: string) { return this.client.presignedGetObject(await this.resolveBucket(key), key, this.expirySeconds); }
   async delete(key: string) { await this.client.removeObject(this.bucket, key); }

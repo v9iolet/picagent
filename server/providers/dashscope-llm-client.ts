@@ -1,7 +1,7 @@
 import { parseProviderJson } from "./provider-json.js";
 import type { ModelChannelSnapshot } from "../../shared/model-settings.js";
 import { randomUUID } from "node:crypto";
-import type { AplusAiWriteLlmInput, CategoryPromptLlmInput, LlmClient, PlanLlmInput, ProductOnboardingLlmInput, ReplicaPromptLlmInput } from "../types.js";
+import type { AiWriteLlmInput, CategoryPromptLlmInput, LlmClient, PlanLlmInput, ProductOnboardingLlmInput, ReplicaPromptLlmInput } from "../types.js";
 import { failModelArchive, finishModelArchive, startModelArchive } from "../prompt-archive.js";
 import { failObservation, finishObservation, logObservation, recordModelFailure, recordModelSuccess, startGeneration } from "../observability.js";
 
@@ -136,15 +136,23 @@ export class DashScopeLlmClient implements LlmClient {
     return this.completeVision(input, input.flow ?? "plan", "json");
   }
 
-  generateAplusAiWrite(input: AplusAiWriteLlmInput): Promise<unknown> {
+  generateAplusAiWrite(input: AiWriteLlmInput): Promise<unknown> {
+    return this.generateAiWrite(input, "aplus-ai-write");
+  }
+
+  generateViralAiWrite(input: AiWriteLlmInput): Promise<unknown> {
+    return this.generateAiWrite(input, "viral-video-ai-write");
+  }
+
+  private generateAiWrite(input: AiWriteLlmInput, flow: "aplus-ai-write" | "viral-video-ai-write"): Promise<unknown> {
     return this.completeVision({
       ...input,
       inputImageIds: input.visionImages.map(({ id }) => id),
       baseVersionIds: [], chunks: [], dynamicInput: {}, humanInput: {},
-    }, "aplus-ai-write", "text");
+    }, flow, "text");
   }
 
-  private async completeVision(input: PlanLlmInput, flow: NonNullable<PlanLlmInput["flow"]> | "aplus-ai-write", format: "json" | "text"): Promise<unknown> {
+  private async completeVision(input: PlanLlmInput, flow: NonNullable<PlanLlmInput["flow"]> | "aplus-ai-write" | "viral-video-ai-write", format: "json" | "text"): Promise<unknown> {
     const startedAt = Date.now();
     const requestId = input.requestId ?? randomUUID();
     const userContent = buildPlanUserContent(input);
@@ -161,7 +169,8 @@ export class DashScopeLlmClient implements LlmClient {
       ...(format === "json" ? { response_format: { type: "json_object" } } : {}),
     };
     const archive = await startModelArchive({
-      type: flow === "aplus-ai-write" ? "multimodal-aplus-ai-write"
+      type: flow === "viral-video-ai-write" ? "multimodal-viral-video-ai-write"
+        : flow === "aplus-ai-write" ? "multimodal-aplus-ai-write"
         : flow === "listing-copy" ? "multimodal-listing-copy"
         : flow === "category-prompt" ? "multimodal-category-prompt" : "multimodal-plan",
       flow,

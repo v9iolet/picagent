@@ -1,0 +1,211 @@
+.hook-library,
+.hook-reference,
+.hook-modal {
+  color: var(--pa-ink, #18181b);
+}
+.hook-library > header,
+.hook-library-actions,
+.hook-modal header,
+.hook-modal footer,
+.hook-reference {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.7rem;
+}
+.hook-library > header {
+  justify-content: space-between;
+}
+.hook-library h2,
+.hook-modal h2 {
+  margin: 0 auto 0 0;
+  font-size: 1.2rem;
+}
+.hook-library button,
+.hook-modal button,
+.hook-reference button {
+  cursor: pointer;
+  font: inherit;
+  border: 1px solid var(--pa-border, #e4e4e7);
+  border-radius: 0.5rem;
+  padding: 0.4rem 0.75rem;
+  background: white;
+  color: inherit;
+}
+.hook-library button:hover,
+.hook-reference button:hover,
+.hook-modal button:hover {
+  border-color: #728574;
+}
+.hook-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 1rem 0;
+}
+.hook-library .hook-filters button {
+  border-radius: 999px;
+  font-size: 0.84rem;
+}
+.hook-library .hook-filters button[aria-pressed="true"],
+.hook-library .hook-filters button[aria-pressed="true"]:hover:not(:disabled),
+.hook-modal .btn-primary {
+  background: var(--pa-accent, #18181b);
+  color: white;
+}
+.hook-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 172px), 1fr));
+  gap: 14px;
+  align-items: stretch;
+}
+.hook-card {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  min-width: 0;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+  background: var(--pa-surface, white);
+  border: 1px solid var(--pa-border, #e4e4e7);
+  border-radius: 0.75rem;
+  overflow: hidden;
+}
+.hook-card:hover {
+  border-color: #9aa59e;
+  box-shadow: 0 8px 20px rgba(15, 23, 20, 0.08);
+}
+.hook-card[data-selected="true"] {
+  border-color: var(--pa-accent, #18181b);
+  box-shadow: 0 0 0 1px var(--pa-accent, #18181b);
+}
+.hook-card .hook-cover {
+  display: block;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 9 / 16;
+  overflow: hidden;
+  background: #f0f1ee;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+}
+.hook-cover :is(img, video) {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.hook-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(to top, rgba(15, 23, 20, 0.52) 0%, transparent 38%);
+}
+.hook-cover :is(span, b) {
+  z-index: 1;
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  color: white;
+  background: #223029df;
+  padding: 0.15rem 0.4rem;
+  border-radius: 0.3rem;
+  font-size: 0.75rem;
+}
+.hook-cover b {
+  right: auto;
+  left: 0.5rem;
+  background: #226047;
+}
+.hook-card-info > button {
+  width: 100%;
+  margin-top: auto;
+}
+.hook-card-info {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+}
+.hook-card-info strong {
+  font-size: 0.92rem;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hook-library .hook-card[data-selected="true"] .hook-card-info button {
+  background: #215c44;
+  color: white;
+}
+.hook-card-info p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: #505953;
+}
+.hook-card-info small,
+.hook-reference small {
+  color: var(--pa-muted, #71717a);
+}
+.hook-modal {
+  display: grid;
+  gap: 1rem;
+  background: var(--pa-surface, white);
+  padding: 1.25rem;
+  border-radius: 1rem;
+}
+.hook-modal :is(video, img) {
+  margin: auto;
+  max-width: 100%;
+  max-height: 62vh;
+  border-radius: 0.5rem;
+}
+.hook-modal label,
+.hook-modal fieldset {
+  display: grid;
+  gap: 0.35rem;
+}
+.hook-modal fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  gap: 0.7rem;
+}
+.hook-modal :is(input, select, textarea) {
+  border: 1px solid #ced5cf;
+  border-radius: 0.4rem;
+  padding: 0.5rem;
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+}
+.hook-modal footer {
+  justify-content: flex-end;
+}
+.hook-reference h3 {
+  width: 100%;
+  margin: 0;
+}
+.hook-reference p {
+  margin: 0;
+}
+.hook-reference .hook-thumb {
+  padding: 0;
+  overflow: hidden;
+  width: 3rem;
+  height: 3rem;
+}
+.hook-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}

@@ -68,9 +68,9 @@ function withPreviewUrls(image: Omit<InputImage, "originalPreviewUrl" | "thumbna
 export class PostgresSuiteRepository implements SuiteRepository {
   constructor(private readonly pool: Pool) {}
 
-  async createSuite(name: string, idempotencyKey?: string, origin: SuiteOrigin = "suite_studio") {
+  async createSuite(name: string, idempotencyKey?: string, origin: SuiteOrigin = "suite_studio", id?: string) {
     const client = await this.pool.connect();
-    const scope = origin === "aplus" ? "aplus.create" : "suite.create";
+    const scope = origin === "aplus" || origin === "viral_video" ? `${origin}.create` : "suite.create";
     try {
       await client.query("BEGIN");
       if (idempotencyKey) {
@@ -85,7 +85,7 @@ export class PostgresSuiteRepository implements SuiteRepository {
           await client.query("DELETE FROM suite_workbench.idempotency_keys WHERE scope = $1 AND key = $2", [scope, idempotencyKey]);
         }
       }
-      const result = await client.query<Suite>("INSERT INTO suite_workbench.suites (id, name, status, origin, created_at, updated_at) VALUES (gen_random_uuid(), $1, 'draft', $2, now(), now()) RETURNING id, name, status, origin, created_at AS \"createdAt\", updated_at AS \"updatedAt\"", [name, origin]);
+      const result = await client.query<Suite>("INSERT INTO suite_workbench.suites (id, name, status, origin, created_at, updated_at) VALUES (COALESCE($3::uuid, gen_random_uuid()), $1, 'draft', $2, now(), now()) RETURNING id, name, status, origin, created_at AS \"createdAt\", updated_at AS \"updatedAt\"", [name, origin, id]);
       const suite = normalizeSuite(result.rows[0]);
       if (idempotencyKey) await client.query("INSERT INTO suite_workbench.idempotency_keys (scope, key, resource_id) VALUES ($1, $2, $3)", [scope, idempotencyKey, suite.id]);
       await client.query("COMMIT");
@@ -115,11 +115,18 @@ export class PostgresSuiteRepository implements SuiteRepository {
     );
     return result.rows[0] ? this.getSuite(result.rows[0].resource_id) : null;
   }
+  async findViralSuiteByIdempotencyKey(key: string) {
+    const result = await this.pool.query<{ resource_id: string }>(
+      "SELECT resource_id FROM suite_workbench.idempotency_keys WHERE scope = 'viral_video.create' AND key = $1",
+      [key],
+    );
+    return result.rows[0] ? this.getSuite(result.rows[0].resource_id) : null;
+  }
 
-  async renameSuite(suiteId: string, name: string) {
+  async renameSuite(suiteId: string, name: string, expectedName?: string) {
     const result = await this.pool.query<Suite>(
-      "UPDATE suite_workbench.suites SET name = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id, name, status, origin, style_override AS \"styleOverride\", style_override_updated_at AS \"styleOverrideUpdatedAt\", created_at AS \"createdAt\", updated_at AS \"updatedAt\"",
-      [suiteId, name.trim()],
+      "UPDATE suite_workbench.suites SET name = $2, updated_at = now() WHERE id = $1 AND ($3::text IS NULL OR name=$3) AND deleted_at IS NULL RETURNING id, name, status, origin, style_override AS \"styleOverride\", style_override_updated_at AS \"styleOverrideUpdatedAt\", created_at AS \"createdAt\", updated_at AS \"updatedAt\"",
+      [suiteId, name.trim(), expectedName],
     );
     return result.rows[0] ? normalizeSuite(result.rows[0]) : null;
   }

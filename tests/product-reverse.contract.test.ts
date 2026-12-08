@@ -1,3 +1,4 @@
+import { canvasExcludedBatch } from "../shared/canvas-origin.js";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -174,7 +175,7 @@ test("legacy reverse plans remain readable with previews and asset archiving", a
   assert.equal((archived.body as any).data.promptSnapshot.promptVersionId, seeded.promptVersionId);
 });
 
-test("legacy reverse plan canvas-imports stays idempotent and rejects replica and A+ target suites", async () => {
+test("legacy reverse plan canvas-imports stays idempotent and rejects replica, A+ and viral video target suites", async () => {
   const storage = new MemoryStorage();
   const suites = new MemorySuiteRepository();
   const tasks = new MemoryTaskRepository();
@@ -212,7 +213,7 @@ test("legacy reverse plan canvas-imports stays idempotent and rejects replica an
   assert.equal(task.reversePlanId, seeded.planId);
   assert.equal(task.reverseReferenceId, seeded.refId);
 
-  for (const origin of ["replica", "aplus"] as const) {
+  for (const origin of ["replica", "aplus", "viral_video"] as const) {
     const target = await suites.createSuite("已有批次", undefined, origin);
     const rejected = await api.request("POST", `/api/reverse-plans/${seeded.planId}/canvas-imports`, {
       headers: { "idempotency-key": `canvas-import-to-${origin}` },
@@ -232,7 +233,7 @@ test("legacy reverse plan canvas-imports stays idempotent and rejects replica an
   assert.equal((importedToCanvas.body as any).data.suiteId, existingCanvas.id);
 });
 
-test("ReversePage is read-only with upgrade banner and WorkbenchBoardPage skips polling for replica and A+ suites", async () => {
+test("ReversePage is read-only with upgrade banner and WorkbenchBoardPage skips polling for studio-managed suites", async () => {
   const reversePage = await readFile("src/pages/ReversePage.tsx", "utf8");
   assert.match(reversePage, /爆品图反推已升级为爆品图复刻/);
   assert.match(reversePage, /\/create\/replica/);
@@ -248,6 +249,8 @@ test("ReversePage is read-only with upgrade banner and WorkbenchBoardPage skips 
   assert.doesNotMatch(reversePage, /api<Plan>\("\/api\/reverse-plans"/);
 
   const workbenchPage = await readFile("src/pages/WorkbenchBoardPage.tsx", "utf8");
-  assert.match(workbenchPage, /const studioManaged = workbench\?\.suite\.origin === "replica" \|\| workbench\?\.suite\.origin === "aplus"/);
+  for (const origin of ["replica", "aplus", "viral_video"]) assert.ok(canvasExcludedBatch(origin));
+  for (const origin of [undefined, "canvas", "suite_studio"]) assert.equal(canvasExcludedBatch(origin), undefined);
+  assert.match(workbenchPage, /const studioManaged = Boolean\(canvasExcludedBatch\(workbench\?\.suite\.origin\)\)/);
   assert.match(workbenchPage, /usePolling\(reload, \{\s*enabled: !studioManaged && Boolean\(ordinaryTaskRunning \|\| editChildRunning\)/);
 });

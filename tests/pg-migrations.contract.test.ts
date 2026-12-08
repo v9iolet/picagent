@@ -1,3 +1,6 @@
+import { VIRAL_TYPES, VIRAL_SHORT_DRAMA_TYPES, isViralLeafType } from "../shared/viral-video.js";
+import { exerciseViralBatch } from "./viral-video-repository.js";
+import { PostgresViralVideoRepository } from "../server/repositories/postgres-viral-video-repository.js";
 import { verifyGenerationConcurrency } from "./image-generation-concurrency.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -1822,11 +1825,16 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
     const aplusCodes = ["aplus.ai-write", "aplus.image", "aplus.plan", ...APLUS_MODULES.map(({ code }) => `aplus.module.${code}`)].sort();
     const editorCodes = ["image-editor.add_text", "image-editor.change_text", "image-editor.erase", "image-editor.outpaint", "image-editor.re_edit", "image-editor.redraw", "image-editor.restore_product"];
 
+    const viralCodes = [
+      "viral-video.ai-write", "viral-video.creator-prompt", "viral-video.script-plan",
+      ...Object.keys({ ...VIRAL_TYPES, ...VIRAL_SHORT_DRAMA_TYPES }).filter(isViralLeafType).map(type => "viral-video.rule." + type),
+    ].sort();
+
     // Legacy reverse templates are retired; replica, onboarding, A+ and editor templates remain published.
     const initialPublished = await prompts.listPublished();
     assert.deepEqual(
       initialPublished.map((item) => item.code).sort(),
-      [...aplusCodes, ...editorCodes, "product.onboarding", "replica.compose", "replica.high"],
+      [...aplusCodes, ...editorCodes, "product.onboarding", "replica.compose", "replica.high", ...viralCodes],
     );
     assert.equal(initialPublished.find((i) => i.code === "replica.compose")?.versionNo, 2);
     assert.equal(initialPublished.find((i) => i.code === "replica.high")?.versionNo, 2);
@@ -1879,17 +1887,18 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
         "product.onboarding",
         "replica.compose",
         "replica.high",
+        ...viralCodes,
       ],
     );
 
     // Library repository filters published vs retired vs all accurately with usedBy
     const libPublished = await library.listResources({ resourceType: "prompt_template", status: "published", pageSize: 100 });
-    assert.equal(libPublished.items.length, 7 + aplusCodes.length + editorCodes.length);
+    assert.equal(libPublished.items.length, 7 + aplusCodes.length + editorCodes.length + viralCodes.length);
     assert.ok(libPublished.items.every((item) => (item.usedBy?.length ?? 0) > 0));
     const libRetired = await library.listResources({ resourceType: "prompt_template", status: "retired", pageSize: 100 });
     assert.equal(libRetired.items.length, 13); // 10 reverse + 2 plan + 1 repair
     const libAll = await library.listResources({ resourceType: "prompt_template", pageSize: 100 });
-    assert.equal(libAll.items.length, 20 + aplusCodes.length + editorCodes.length);
+    assert.equal(libAll.items.length, 20 + aplusCodes.length + editorCodes.length + viralCodes.length);
 
     // 3. Active template copy -> edit draft -> draft filtering -> publish flow works end-to-end in PG
     const baseRefine = activeAfterImport.find((i) => i.code === "general.base_refine")!;
@@ -1959,6 +1968,7 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
         "product.onboarding",
         "replica.compose",
         "replica.high",
+        ...viralCodes,
       ],
     );
     const retiredAfterReplay = await prompts.listTemplates({ status: "retired" });
@@ -3508,3 +3518,321 @@ test("040 migration upgrades legacy 001..039 database, drops category/sku_code, 
   }
 });
 
+
+test("055 preserves video batches and template stages on replay and recovers only interrupted work", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool, schemas }) => {
+    const suites = new PostgresSuiteRepository(pool);
+    const videos = new PostgresViralVideoRepository(pool);
+    const stages = ["viral_video_script", "viral_video_type_rule", "viral_video_ai_write", "viral_video_creator_prompt"];
+    for (const stage of stages) {
+      const id = randomUUID();
+      await pool.query(`INSERT INTO prompt_library.prompt_templates (id,code,name,kind,stage,execution_target)
+        VALUES ($1,$2,'视频','planner',$2,'llm')`, [id,stage]);
+      await pool.query(`INSERT INTO prompt_library.prompt_template_versions
+        (id,template_id,version_no,name,kind,stage,execution_target,body,status,source_file,source_heading,source_sha256)
+        VALUES (gen_random_uuid(),$1,1,'视频','planner',$2,'llm','镜头','published','video.md','video',$3)`, [id,stage,"b".repeat(64)]);
+    }
+    const suite = await suites.createSuite("近期", undefined, "viral_video");
+    const stale = await suites.createSuite("陈旧", undefined, "viral_video");
+    const scripting = await suites.createSuite("编剧", undefined, "viral_video");
+    const freshBatch = await exerciseViralBatch(videos, suite.id, true);
+    const oldBatch = await exerciseViralBatch(videos, stale.id, false);
+    for (const id of [suite.id, stale.id, scripting.id]) {
+      await pool.query(`INSERT INTO suite_workbench.suite_pipeline_runs (id,suite_id,idempotency_key,status,current_phase)
+        VALUES (gen_random_uuid(),$1,'plan','running',$2)`, [id, id === scripting.id ? "viral_scripting" : "video_generating"]);
+    }
+    const freshId = randomUUID();
+    await videos.addVersion({ ...freshBatch.version, id: freshId, status: "running", versionNo: 3, providerTaskId: "remote" });
+    await videos.addVersion({ ...freshBatch.version, id: randomUUID(), status: "pending", versionNo: 4 });
+    await videos.addVersion({ ...freshBatch.version, id: randomUUID(), status: "running", versionNo: 5 });
+    await videos.addVersion({ ...oldBatch.version, id: randomUUID(), status: "running", versionNo: 3, providerTaskId: "old" });
+    await videos.addVersion({ ...oldBatch.version, id: randomUUID(), status: "running", versionNo: 4, providerTaskId: "   " });
+    await pool.query("UPDATE suite_workbench.viral_video_versions SET submitted_at=now()-interval '25 minutes' WHERE provider_task_id='old'");
+
+    const activeIndex = await pool.query("SELECT indexdef FROM pg_indexes WHERE schemaname=$1 AND indexname='viral_video_versions_active_idx'", [schemas[0]]);
+    assert.match(activeIndex.rows[0].indexdef, /WHERE .*status.*'pending'.*'running'/);
+    const migration = await readFile("db/migrations/055_viral_video_foundation.sql", "utf8");
+    const before = await migrationData(pool, schemas);
+    await pool.query(migration);
+    await pool.query(migration);
+    await runMigrations(pool);
+    assert.deepEqual(await migrationData(pool, schemas), before);
+    const tables = before.filter(t => t.table.includes(".\"viral_video_"));
+    assert.equal(tables.length, 6);
+    await runMigrations(pool, { recoverStaleAttempts: true });
+    const versions = await pool.query("SELECT id,status,error_code FROM suite_workbench.viral_video_versions WHERE version_no>=3");
+    assert.equal(versions.rows.length, 5);
+    for (const row of versions.rows) {
+      assert.deepEqual([row.status,row.error_code], row.id === freshId ? ["running",null] : ["failed","GENERATION_INTERRUPTED"]);
+    }
+    const runs = await pool.query("SELECT suite_id,status,error_code FROM suite_workbench.suite_pipeline_runs");
+    assert.equal(runs.rows.length, 3);
+    for (const row of runs.rows) {
+      assert.deepEqual([row.status,row.error_code], row.suite_id === suite.id ? ["running",null] : ["failed","PIPELINE_INTERRUPTED"]);
+    }
+    async function reject(sql: string, values: unknown[], code: string) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await assert.rejects(client.query(sql, values), { code });
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+    }
+    await reject("UPDATE suite_workbench.viral_video_tasks SET ordinal=6 WHERE id=$1", [freshBatch.task.id], "23514");
+    await reject("UPDATE suite_workbench.viral_video_tasks SET ordinal=2 WHERE id=$1", [freshBatch.task.id], "23505");
+    await reject("UPDATE suite_workbench.viral_video_product_images SET ordinal=0 WHERE suite_id=$1", [suite.id], "23514");
+    await reject("UPDATE suite_workbench.viral_video_versions SET version_no=1 WHERE id=$1", [freshId], "23505");
+    await reject("UPDATE suite_workbench.viral_video_versions SET version_no=0 WHERE id=$1", [freshId], "23514");
+    await reject("UPDATE suite_workbench.viral_video_versions SET status='other' WHERE id=$1", [freshId], "23514");
+    await reject("UPDATE suite_workbench.viral_video_versions SET suite_id=$1 WHERE id=$2", [stale.id,freshId], "23503");
+  });
+});
+
+test("056 publishes the 16 normalized viral video templates byte-for-byte and preserves later decisions", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const prompts = new PostgresPromptRepository(pool);
+    const stages = ["viral_video_script", "viral_video_type_rule", "viral_video_ai_write", "viral_video_creator_prompt"] as const;
+    const records = [];
+    for (const stage of stages) {
+      const published = await prompts.listPublished(stage);
+      assert.equal(published.length, stage === "viral_video_type_rule" ? 13 : 1);
+      for (const item of published) {
+        const path = "prompt/normalized/" + item.code.replaceAll(".", "-") + ".md";
+        const record = parseNormalizedPromptMarkdown(await readFile(path, "utf8"), path);
+        const template = await prompts.getPublishedVersion(item.templateVersionId, stage);
+        assert.deepEqual(template, { ...record, versionNo: 1, status: "published", usedBy: item.usedBy });
+        records.push(record);
+      }
+    }
+    const [script, rule] = records;
+    const draft = await prompts.copyVersion(script.templateVersionId);
+    assert.ok(draft);
+    await prompts.publishVersion(draft.templateVersionId);
+    await prompts.retireVersion(rule.templateVersionId);
+    await runMigrations(pool);
+    await runMigrations(pool);
+    assert.equal((await prompts.listPublished("viral_video_script"))[0].templateVersionId, draft.templateVersionId);
+    assert.equal(await prompts.getPublishedVersion(rule.templateVersionId, rule.stage), null);
+    for (const record of records) {
+      assert.equal((await prompts.listVersions(record.templateId)).length, record === script ? 2 : 1);
+    }
+  });
+});
+
+test("057 seeds match memory and replay preserves edits and soft deletion", { skip }, async () => {
+  await withMigratedSchemas(async ({pool}) => {
+    const { builtinHooks } = await import("../server/viral-video/hook-seeds.js");
+    const repo = new PostgresViralVideoRepository(pool);
+    const seeds = await repo.listHooks("all", null, 50);
+    assert.deepEqual(seeds.map(({ createdAt, ...row }) => row), builtinHooks.map(({ createdAt, ...row }) => row));
+    const [edited, removed] = seeds;
+    await repo.updateHook(edited.id, {name:"管理员修改"});
+    assert.ok(await repo.deleteHook(removed.id));
+    const sql = await readFile("db/migrations/057_viral_video_hook_seeds.sql","utf8");
+    await pool.query(sql);
+    await pool.query(sql);
+    assert.equal((await repo.getHook(edited.id))?.name, "管理员修改");
+    assert.equal(await repo.getHook(removed.id), null);
+    assert.equal((await repo.listHooks("all", null, 50)).length, seeds.length-1);
+  });
+});
+
+test("达人种子与内存一致，重放保留预设维护结果", { skip }, async () => {
+  const { creatorSeeds } = await import("../server/viral-video/creator-seeds.js");
+  await withMigratedSchemas(async ({ pool }) => {
+    const repo = new PostgresViralVideoRepository(pool);
+    const query = { scope: "system" as const, market: null, afterId: null, afterTime: null, limit: 50 };
+    const initial = await repo.listCreators(query);
+    assert.deepEqual(initial.map(row => ({ ...row, createdAt: new Date(row.createdAt).toISOString() })), creatorSeeds);
+    for (const id of [initial[1].id, initial[0].id]) {
+      await repo.addCreator({ ...initial[0], id: id.replace(/^58/, "ff"), sourceKind: "personal_upload",
+        objectKey: "viral-creators/test/image", thumbnailObjectKey: "viral-creators/test/thumb", externalImageUrl: null });
+    }
+    const [latest] = await repo.listCreators({ ...query, scope: "mine", limit: 1 });
+    const remaining = await repo.listCreators({ ...query, scope: "mine", afterId: latest.id, afterTime: latest.createdAt });
+    assert.equal(remaining.length, 1);
+    assert.ok(latest.id > remaining[0].id);
+    await repo.deleteCreator(initial[0].id);
+    await pool.query("UPDATE suite_workbench.viral_video_creators SET name='已编辑',external_image_url=$2 WHERE id=$1",
+      [initial[1].id, "/viral-video/creators/portrait-2.svg"]);
+    await pool.query(await readFile("db/migrations/058_viral_video_creator_seeds.sql", "utf8"));
+    assert.equal(await repo.getCreator(initial[0].id), null);
+    const edited = await repo.getCreator(initial[1].id);
+    assert.equal(edited?.name, "已编辑");
+    assert.equal(edited?.externalImageUrl, "/viral-video/creators/portrait-2.webp");
+    assert.deepEqual((await repo.listCreators({ ...query, market: "japan" })).map(row => row.name), ["已编辑", "Camille", "葵", "Alex", "Maya", "莲", "美咲"]);
+  });
+});
+
+test("爆款视频批次提交、版本写入和重出在 PG 中保持原子性", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const suites = new PostgresSuiteRepository(pool);
+    const pipelines = new PostgresPipelineRepository(pool);
+    const repo = new PostgresViralVideoRepository(pool);
+    const suiteId = randomUUID();
+    const batch = { suiteId, inputSnapshot: {}, productCardSnapshot: null, hookSnapshot: null, creatorSnapshot: null, planSnapshot: null };
+    const run: SuitePipelineRun = { id: randomUUID(), suiteId, idempotencyKey: "viral", status: "running", currentPhase: "viral_scripting",
+      config: {}, errorCode: null, errorMessage: null, createdAt: timestamp, updatedAt: timestamp, completedAt: null };
+    const start = { name: "批次", key: "viral", run, suites, pipelines };
+    assert.equal(await repo.startBatch(batch, [], start), suiteId);
+    assert.equal(await repo.startBatch({ ...batch, suiteId: randomUUID() }, [], start), suiteId);
+    assert.equal((await suites.findViralSuiteByIdempotencyKey(start.key))?.id, suiteId);
+    const task = { id: randomUUID(), suiteId, ordinal: 1, title: "视频", scriptType: "demo", storyboardSummary: "展示", postCopy: null };
+    const version = { id: randomUUID(), suiteId, taskId: task.id, versionNo: 1, status: "pending" as const,
+      videoPrompt: "展示", inputSnapshot: {}, promptTemplateSnapshot: {} };
+    assert.equal(await repo.savePlan(suiteId, {}, [{ task, version }], { run, title: null, suites, pipelines }), true);
+    assert.equal(await repo.savePlan(suiteId, {}, [{ task, version }], { run, title: null, suites, pipelines }), false);
+    await repo.markSubmitted({ ...version, providerTaskId: "remote-id", submittedAt: timestamp });
+    assert.equal((await repo.listInFlightVersions())[0]?.providerTaskId, "remote-id");
+    const second = { ...version, id: randomUUID(), versionNo: 2 };
+    assert.equal(await repo.beginNextVersion(second), false);
+    await repo.finishVersion({ ...version, status: "completed", videoObjectKey: "v1.mp4", completedAt: timestamp });
+    assert.equal(await repo.beginNextVersion(second), true);
+    assert.equal(await repo.beginNextVersion(second), false);
+    assert.equal(await repo.setCurrentVersion(task.id, second.id), false);
+    await repo.finishVersion({ ...second, status: "completed", videoObjectKey: "v2.mp4", completedAt: timestamp });
+    assert.equal((await repo.listTasks(suiteId))[0].currentVersionId, second.id);
+    assert.equal(await repo.setCurrentVersion(task.id, version.id), true);
+    assert.equal((await repo.listTasks(suiteId))[0].currentVersionId, version.id);
+    assert.equal((await pipelines.getLatestRun(suiteId))?.currentPhase, "video_generating");
+  });
+});
+
+async function loadTicket10Seeds(pool: Pool) {
+  await pool.query("DELETE FROM suite_workbench.viral_video_hooks");
+  await pool.query("DELETE FROM suite_workbench.viral_video_creators");
+  await pool.query(await readFile("tests/fixtures/viral-video-ticket-10-seeds.sql", "utf8"));
+}
+
+test("059 upgrades legacy media and summaries, preserving uploaded and non-builtin records on replay", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool, schemas }) => {
+    await loadTicket10Seeds(pool);
+    const repo = new PostgresViralVideoRepository(pool);
+    const [upload, customHook, ...hooks] = await repo.listHooks("all", null, 50);
+    const [personal, customCreator, preset, svgPreset] = await repo.listCreators({
+      scope: "system", market: null, afterId: null, afterTime: null, limit: 50,
+    });
+    const legacyProfiles = [
+      [personal, "齐肩直发，穿青绿色上衣，正面微笑。Front-facing, smiling, with straight shoulder-length hair and a teal top."],
+      [customCreator, "短卷发，穿靛蓝色上衣，正面微笑。Front-facing, smiling, with short curls and an indigo top."],
+      [preset, "侧分短发，穿莓红色上衣，正面微笑。Front-facing, smiling, with short side-parted hair and a berry-red top."],
+      [svgPreset, "齐肩直发，穿姜黄色上衣，正面微笑。Front-facing, smiling, with straight shoulder-length hair and a ochre top."],
+    ] as const;
+    await pool.query(`UPDATE suite_workbench.viral_video_hooks
+      SET video_source_kind='upload', external_video_url=NULL, external_cover_url=NULL, duration_seconds=3,
+          is_builtin=(id <> $1), video_object_key=CASE WHEN id=$2 THEN 'local.mp4' END`, [customHook.id, upload.id]);
+    for (const [seed, summary] of legacyProfiles) {
+      await pool.query(`UPDATE suite_workbench.viral_video_creators SET profile_summary=$2,
+        is_builtin=(id <> $3), source_kind=CASE WHEN id=$4 THEN 'personal_upload' ELSE source_kind END
+        WHERE id=$1`, [seed.id, summary, customCreator.id, personal.id]);
+    }
+    const migration = await readFile("db/migrations/059_viral_video_real_seeds.sql", "utf8");
+    await pool.query(migration);
+    for (const seed of hooks) {
+      const row = await repo.getHook(seed.id);
+      assert.ok(row);
+      assert.deepEqual([row.videoSourceKind, row.externalVideoUrl, row.externalCoverUrl, row.durationSeconds],
+        [seed.videoSourceKind, seed.externalVideoUrl, seed.externalCoverUrl, seed.durationSeconds]);
+    }
+    for (const seed of [upload, customHook]) {
+      const row = await repo.getHook(seed.id);
+      assert.equal(row?.externalVideoUrl, null);
+      assert.equal(row?.videoSourceKind, "upload");
+    }
+    for (const [seed, oldSummary] of legacyProfiles) {
+      const expected = seed === personal || seed === customCreator ? oldSummary : seed.profileSummary;
+      assert.equal((await repo.getCreator(seed.id))?.profileSummary, expected);
+    }
+
+    const editedHook = await repo.updateHook(hooks[0].id, {
+      videoSourceKind: "external_url",
+      externalVideoUrl: "https://media.example.com/custom.mp4",
+      externalCoverUrl: "https://media.example.com/custom.jpg",
+      durationSeconds: 6.5,
+    });
+    assert.ok(editedHook?.isBuiltin);
+    await pool.query("UPDATE suite_workbench.viral_video_creators SET profile_summary=$2 WHERE id=$1",
+      [preset.id, "管理员自定义简介"]);
+    const upgraded = await migrationData(pool, schemas);
+    await pool.query(migration);
+    assert.deepEqual(await repo.getHook(hooks[0].id), editedHook);
+    assert.equal((await repo.getCreator(preset.id))?.profileSummary, "管理员自定义简介");
+    assert.deepEqual(await migrationData(pool, schemas), upgraded);
+  });
+});
+
+test("060 upgrades Ticket 10 defaults and preserves admin edits across replays", { skip }, async () => {
+  const { builtinHooks } = await import("../server/viral-video/hook-seeds.js");
+  const { creatorSeeds } = await import("../server/viral-video/creator-seeds.js");
+  await withMigratedSchemas(async ({ pool, schemas }) => {
+    const repo = new PostgresViralVideoRepository(pool);
+    const query = { scope: "system" as const, market: null, afterId: null, afterTime: null, limit: 50 };
+    const upgrade = await readFile("db/migrations/060_viral_video_vertical_hooks_and_creators.sql", "utf8");
+    const mediaUpgrade = await readFile("db/migrations/059_viral_video_real_seeds.sql", "utf8");
+    await loadTicket10Seeds(pool);
+    await pool.query(mediaUpgrade);
+    await pool.query(upgrade);
+    const hooks = await repo.listHooks("all", null, 50);
+    assert.equal(hooks.length, 18);
+    assert.deepEqual(hooks.map(({ createdAt, ...row }) => row), builtinHooks.map(({ createdAt, ...row }) => row));
+    const creators = await repo.listCreators(query);
+    assert.equal(creators.length, 22);
+    assert.deepEqual(creators.map(row => ({ ...row, createdAt: new Date(row.createdAt).toISOString() })), creatorSeeds);
+
+    await loadTicket10Seeds(pool);
+    const [title, url, uploaded] = hooks;
+    const edited = [
+      await repo.updateHook(title.id, { name: "自定义标题" }),
+      await repo.updateHook(url.id, { externalVideoUrl: "https://media.example.com/custom.mp4" }),
+      await repo.updateHook(uploaded.id, { videoSourceKind: "upload", externalVideoUrl: null, videoObjectKey: "custom.mp4" }),
+    ];
+    const [summary, regions] = creators;
+    await pool.query("UPDATE suite_workbench.viral_video_creators SET profile_summary='自定义简介' WHERE id=$1", [summary.id]);
+    await pool.query("UPDATE suite_workbench.viral_video_creators SET region_keys=$2 WHERE id=$1", [regions.id, '["korea"]']);
+    const customized = await Promise.all([repo.getCreator(summary.id), repo.getCreator(regions.id)]);
+    await repo.deleteHook(hooks[3].id);
+    await repo.deleteCreator(creators[2].id);
+    const deletedRows = async () => (await pool.query(`SELECT to_jsonb(hook) AS hook, to_jsonb(creator) AS creator
+      FROM suite_workbench.viral_video_hooks hook CROSS JOIN suite_workbench.viral_video_creators creator
+      WHERE hook.id=$1 AND creator.id=$2`, [hooks[3].id, creators[2].id])).rows[0];
+    const deletedBefore = await deletedRows();
+    await pool.query(mediaUpgrade);
+    await pool.query(upgrade);
+    assert.deepEqual(await deletedRows(), deletedBefore);
+    assert.deepEqual(await Promise.all([title, url, uploaded].map(row => repo.getHook(row.id))), edited);
+    assert.deepEqual(await Promise.all([repo.getCreator(summary.id), repo.getCreator(regions.id)]), customized);
+    const upgraded = await migrationData(pool, schemas);
+    await pool.query(upgrade);
+    assert.deepEqual(await migrationData(pool, schemas), upgraded);
+  });
+});
+
+test("PG 同步原版本在事务内恢复批次，并发请求只成功一次", { skip }, async () => {
+  await withConcurrentMigratedSchemas(async ({ pool }) => {
+    const suites = new PostgresSuiteRepository(pool);
+    const runs = new PostgresPipelineRepository(pool);
+    const repo = new PostgresViralVideoRepository(pool);
+    const { id: suiteId } = await suites.createSuite("同步测试", undefined, "viral_video");
+    const { task, version } = await exerciseViralBatch(repo, suiteId, false);
+    const failed = { ...version, id: randomUUID(), versionNo: 3, status: "failed" as const,
+      providerTaskId: "offline", errorCode: "VIDEO_TASK_TIMEOUT", errorMessage: "超时", completedAt: timestamp };
+    await repo.addVersion(failed);
+    const reopened = { ...failed, status: "running" as const, submittedAt: new Date().toISOString() };
+    const before = await repo.listVersions(task.id);
+    await assert.rejects(repo.reopenVersionForSync(reopened, runs), /PIPELINE_NOT_FOUND/);
+    assert.deepEqual(await repo.listVersions(task.id), before);
+    await runs.createRun({ ...runningPipeline(suiteId), currentPhase: "video_generating", status: "failed",
+      completedAt: timestamp, errorCode: "VIDEO_GENERATION_FAILED", errorMessage: "失败" });
+    const results = await Promise.all([repo.reopenVersionForSync(reopened, runs), repo.reopenVersionForSync(reopened, runs)]);
+    assert.deepEqual(results.sort(), [false, true]);
+    const rows = await repo.listVersions(task.id);
+    assert.deepEqual(rows.slice(0, 2), before.slice(0, 2));
+    assert.deepEqual(rows[2], { ...before[2], status: "running", submittedAt: reopened.submittedAt,
+      completedAt: null, errorCode: null, errorMessage: null });
+    const run = await runs.getLatestRun(suiteId);
+    assert.deepEqual([run?.status, run?.currentPhase, run?.resumeCount, run?.completedAt, run?.errorCode, run?.errorMessage],
+      ["running", "video_generating", 1, null, null, null]);
+  });
+});

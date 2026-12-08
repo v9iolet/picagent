@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { chromium } from "playwright";
+import { createServer } from "vite";
+import { creatorFixture } from "./viral-video-creator-fixture.js";
+
+test("Chromium 出镜达人选择、跨市场置顶、生成、上传和管理预设", async t => {
+  const { app, portrait, calls } = await creatorFixture();
+  const vite = await createServer({ configFile: false, cacheDir: "node_modules/.vite-test-creators",
+    server: { host: "127.0.0.1", port: 0, hmr: false, ws: false }, optimizeDeps: { include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime"] } });
+  await vite.listen();
+  t.after(() => vite.close());
+  const browser = await chromium.launch().catch(() => chromium.launch({ channel: "chrome" }));
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  const pageErrors = [];
+  page.on("pageerror", err => pageErrors.push(err.message));
+  await page.route("**/creator-harness", route => route.fulfill({ contentType: "text/html",
+    body: '<main id="root"></main><script type="module" src="/tests/viral-video-creator-harness.tsx"></script>' }));
+  await page.route(url => url.pathname.startsWith("/api/"), async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const response = await app.request(req.method(), url.pathname + url.search, { body: req.postDataJSON() });
+    await route.fulfill({ status: response.status, headers: response.headers, ...(response.raw ? { body: response.raw } : { json: response.body }) });
+  });
+  await page.goto(vite.resolvedUrls.local[0] + "creator-harness");
+  const sizes = await page.evaluate(() => Promise.all(Array.from({ length: 22 }, async (_, i) => {
+    const img = new Image();
+    img.src = "/viral-video/creators/portrait-" + (i + 1) + ".webp";
+    await img.decode();
+    return [img.naturalWidth, img.naturalHeight];
+  })));
+  for (const size of sizes) assert.deepEqual(size, [600, 800]);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const clear = button("清除选中");
+  for (const name of ["林青", "苏晴", "陈默", "许安然"]) await button(name).waitFor();
+  assert.ok(await page.locator(".creator-card").count() >= 4);
+  for (const tab of ["达人库", "系统推荐"]) {
+    assert.deepEqual(await button(tab).evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.backgroundColor, style.color];
+    }), ["rgb(24, 24, 27)", "rgb(255, 255, 255)"]);
+  }
+  const selected = button("陈默");
+  await selected.click();
+  await clear.waitFor();
+  assert.equal(await selected.getAttribute("aria-pressed"), "true");
+  await selected.click();
+  await clear.waitFor({ state: "hidden" });
+  await selected.click();
+  await page.getByLabel("目标市场").selectOption("japan");
+  await button("葵").waitFor();
+  assert.equal(await page.locator(".creator-grid button").first().getAttribute("aria-label"), "陈默");
+  assert.equal(await selected.getAttribute("aria-pressed"), "true");
+  await selected.click();
+  await selected.waitFor({ state: "hidden" });
+  await button("AI 生成达人").click();
+  const generate = page.getByRole("button", { name: "AI 生成达人", exact: true }).last();
+  await page.getByLabel("外貌细节").fill("😀".repeat(301));
+  assert.equal(await generate.isDisabled(), true);
+  await page.getByLabel("外貌细节").fill("圆眼镜");
+  await generate.click();
+  const generated = button("圆眼镜达人");
+  await generated.waitFor();
+  assert.equal(await generated.getAttribute("aria-pressed"), "true");
+  assert.deepEqual(calls, ["vision", "image"]);
+  await button("达人库").click();
+  await button("我的达人").click();
+  await generated.waitFor();
+  assert.equal(await generated.getAttribute("aria-pressed"), "true");
+  await generated.hover();
+  assert.equal(await page.locator(".creator-preview").evaluate(img => img.getBoundingClientRect().width), 280);
+  await button("删除圆眼镜达人").click();
+  await clear.waitFor({ state: "hidden" });
+  const file = { name: "   .png", mimeType: "image/png", buffer: portrait };
+  await page.getByLabel("+ 上传达人").setInputFiles(file);
+  await button("上传达人").click();
+  await clear.waitFor();
+  const gridNames = () => page.locator(".creator-grid article > button:first-child").evaluateAll(
+    buttons => buttons.map(button => button.getAttribute("aria-label")));
+  assert.deepEqual(await gridNames(), ["上传达人"]);
+  await page.getByLabel("+ 上传达人").setInputFiles({ ...file, buffer: Buffer.from("invalid image") });
+  await page.getByRole("alert").waitFor();
+  await button("管理预设").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("Jordan").waitFor();
+  assert.deepEqual(await gridNames(), ["上传达人"]);
+  assert.equal(await dialog.getByRole("alert").count(), 0);
+  await dialog.getByLabel("名称").fill("缺少市场");
+  await dialog.getByLabel("人物特征简述").fill("短发");
+  await dialog.getByLabel("达人肖像").setInputFiles(file);
+  await dialog.getByRole("button", { name: "新增预设" }).click();
+  await dialog.getByRole("alert").waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await page.getByRole("alert").count(), 0);
+  await button("管理预设").click();
+  await dialog.getByText("Jordan").waitFor();
+  assert.equal(await dialog.getByRole("alert").count(), 0);
+  await dialog.getByLabel("名称").fill("测试预设");
+  await dialog.getByLabel("人物特征简述").fill("短发");
+  await dialog.getByLabel("日本").check();
+  await dialog.getByLabel("达人肖像").setInputFiles(file);
+  await dialog.getByRole("button", { name: "新增预设" }).click();
+  const entry = dialog.getByRole("listitem").filter({ hasText: "测试预设" });
+  await entry.waitFor();
+  assert.deepEqual(await gridNames(), ["上传达人"]);
+  await entry.getByRole("button", { name: "删除" }).click();
+  await entry.waitFor({ state: "hidden" });
+  await dialog.getByRole("button", { name: "关闭" }).click();
+  await button("删除上传达人").click();
+  await clear.waitFor({ state: "hidden" });
+  assert.deepEqual(pageErrors, []);
+});

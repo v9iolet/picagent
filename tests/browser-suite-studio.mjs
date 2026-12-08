@@ -235,6 +235,9 @@ async function offlineStudio(structureTemplate = "general-structure-plan-groups.
                 calls.push({ path, method: req.method, body });
                 if (path === "/api/model-settings/preferences" && req.method === "PATCH") {
                   Object.assign(settings.preferences, body);
+                  settings.preferences.video ??= null;
+                } else if (path === "/api/model-settings/channels/demo" && req.method === "PUT") {
+                  settings.channels[0].models = body.models;
                 }
                 r = path.startsWith("/api/model-settings")
                   ? { status: 200, body: { data: settings } }
@@ -286,6 +289,42 @@ test("配置读取失败可重试，创作页切换复用平台与模型设置�
   for (const path of ["/api/platforms", "/api/model-settings"]) {
     assert.equal(fixture.calls.filter(call => call.method === "GET" && call.path === path).length, 1, path);
   }
+});
+
+test("视频规格能力按模型填充，支持保存修改与取消视频能力", async (t) => {
+  const fixture = await offlineStudio();
+  t.after(fixture.close);
+  const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(fixture.url + "settings");
+  const edit = page.getByRole("button", { name: "编辑 离线测试" });
+  const save = page.getByRole("button", { name: "保存渠道" });
+  const capability = page.getByRole("checkbox", { name: "视频", exact: true });
+  const group = page.getByRole("group", { name: "视频规格能力" });
+  await edit.click();
+  await capability.uncheck();
+  await capability.check();
+  assert.equal(await group.getByLabel(/支持的时长/).inputValue(), "5, 8, 10, 15");
+  await group.getByLabel(/支持的时长/).fill("6, 12");
+  await group.getByLabel(/视频分辨率/).fill("480P");
+  await group.getByLabel(/画面比例/).fill("3:4");
+  await group.getByLabel("参考图上限").fill("2");
+  await group.getByLabel("参考视频上限").fill("1");
+  await group.getByLabel("支持音轨开关").uncheck();
+  await group.getByLabel("公网直链要求").selectOption("videos_only");
+  await save.click();
+  await group.waitFor({ state: "hidden" });
+  const savedModel = () => fixture.calls.filter(call => call.method === "PUT").at(-1).body.models[0];
+  assert.deepEqual(savedModel().videoOptions, { durations: [6, 12], resolutions: ["480P"], aspectRatios: ["3:4"],
+    maxReferenceImages: 2, maxReferenceVideos: 1, supportsAudioToggle: false, requiresPublicMediaUrl: "videos_only" });
+  await edit.click();
+  assert.equal(await group.getByLabel(/支持的时长/).inputValue(), "6, 12");
+  await group.getByLabel(/支持的时长/).fill("");
+  await capability.uncheck();
+  await save.click();
+  await save.waitFor({ state: "hidden" });
+  assert.equal(savedModel().videoOptions, undefined);
 });
 
 test("商品套图：空态、静默草稿、平台联动、七张实图、选中 ZIP 与全屏交付入口", async (t) => {

@@ -1,0 +1,55 @@
+.creator-section, .creator-dialog form { display: grid; gap: .75rem; }
+.creator-section header, .creator-dialog header, .creator-section nav, .creator-dialog li { display: flex; align-items: center; gap: .5rem; }
+.creator-selection, .creator-manage, .creator-dialog header button, .creator-dialog li button { margin-inline-start: auto; }
+.creator-selection { padding: .3rem .6rem; background: #e8f3ed; border-radius: 1rem; }
+.creator-section button, .creator-dialog button { cursor: pointer; }
+.creator-section nav { flex-wrap: wrap; }
+.creator-section nav button {
+  border: 1px solid var(--pa-border, #e4e4e7);
+  border-radius: 999px;
+  padding: .32rem .72rem;
+  background: white;
+  color: var(--pa-ink, #18181b);
+  font-size: .84rem;
+}
+.creator-section nav button[aria-pressed="true"],
+.creator-section nav button[aria-pressed="true"]:hover {
+  background: var(--pa-accent, #18181b);
+  border-color: var(--pa-accent, #18181b);
+  color: white;
+  font-weight: 600;
+}
+.creator-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(96px,1fr)); gap: .6rem; }
+.creator-card, .creator-upload { position: relative; min-width: 0; }
+.creator-card > button:first-child {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  width: 100%;
+  border: 1px solid var(--pa-border, #e4e4e7);
+  border-radius: .65rem;
+  overflow: hidden;
+  background: var(--pa-surface, white);
+  color: var(--pa-ink, #18181b);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.creator-card > button:first-child:hover { border-color: #82988b; box-shadow: 0 3px 10px #12241a15; }
+.creator-section .creator-card > button:first-child[aria-pressed="true"],
+.creator-section .creator-card > button:first-child[aria-pressed="true"]:hover:not(:disabled) {
+  border-color: #227354;
+  box-shadow: 0 0 0 2px rgba(34,115,84,.24);
+  background: #f3faf6;
+}
+.creator-card img { display: block; object-position: top center; background: #f4f4f5; width: 100%; aspect-ratio: 3/4; object-fit: cover; }
+.creator-card span { display: block; box-sizing: border-box; width: 100%; padding: .35rem .4rem; font-size: .8rem; font-weight: 500; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.creator-remove { position: absolute; top: .35rem; right: .35rem; border-radius: 50%; }
+.creator-preview { position: fixed; width: min(280px,calc(100vw - 16px)); height: min(374px,calc(100vh - 16px)); object-fit: cover; object-position: top center; background: white; border-radius: .75rem; box-shadow: 0 8px 32px #0003; pointer-events: none; z-index: 1000; }
+.creator-fields { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.creator-fields label, .creator-section > label, .creator-dialog form > label { display: grid; gap: .25rem; }
+.creator-upload { display: grid; place-items: center; aspect-ratio: 3 / 4; width: 100%; align-self: stretch; box-sizing: border-box; border-radius: .65rem; border: 1px dashed #81988a; cursor: pointer; }
+.creator-upload input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+.creator-upload:focus-within { outline: 2px solid #227354; }
+.creator-dialog { width: min(28rem,90vw); max-height: 80vh; overflow: auto; padding: 1.25rem; border: 1px solid #c5d2c9; border-radius: .75rem; }
+.creator-dialog::backdrop { background: #10271e66; }
+.creator-dialog fieldset label { display: inline-flex; align-items: center; padding: .25rem; }
+.creator-dialog ul { padding: 0; }

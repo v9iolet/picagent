@@ -227,7 +227,7 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
   await page.locator('.pa-rail-item.is-active[href="/"]').waitFor({ state: "visible" });
   assert.equal(await page.locator(".pa-brand").getAttribute("href"), "/");
 
-  // Verify de-AI-ified hero heading, InfoTip popover, 5 compact quick entry pills, and no drafts tab when N=0
+  // Verify de-AI-ified hero heading, InfoTip popover, 6 compact quick entry pills, and no drafts tab when N=0
   await page.getByRole("heading", { name: "新品信息建档", exact: true }).waitFor({ state: "visible" });
   assert.equal(await page.locator(".home-hero-badge").count(), 0, "Legacy ✨ badge must be removed");
   assert.equal(await page.locator(".home-empty-box").count(), 0, "Legacy dashed empty box must be removed");
@@ -237,7 +237,7 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
     "Drafts tab must be hidden when draft count is 0",
   );
   const quickEntryTitles = await page.locator(".home-quick-pill .home-quick-left span").allInnerTexts();
-  assert.deepEqual(quickEntryTitles, ["商品套图", "爆品图复刻", "生成 A+", "生图画布", "商品库"]);
+  assert.deepEqual(quickEntryTitles, ["商品套图", "爆品图复刻", "生成 A+", "生图画布", "爆款视频", "商品库"]);
 
   // Verify Home InfoTip opens on click and closes on Escape
   const homeInfoBtn = page.getByRole("button", { name: "建档说明" });
@@ -509,6 +509,11 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
   assert.equal(sessionRes.status, 200);
   const productCardId = sessionRes.body.data.productCardId;
   assert.ok(productCardId, "Completed session should have productCardId");
+
+  await completedBanner.getByRole("button", { name: "生成爆款视频" }).click();
+  await page.waitForURL(new URL(`/create/viral-video?productCardId=${productCardId}`, baseUrl).href);
+  await page.getByRole("heading", { name: "补充卖点 & 本次视频要求（选填）" }).waitFor();
+  await page.goBack();
 
   const aplusUrl = new URL(`/create/aplus?productCardId=${encodeURIComponent(productCardId)}`, baseUrl).href;
   await completedAplus.click();

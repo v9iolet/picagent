@@ -1,8 +1,10 @@
+import { writeResponse } from "./http/write-response.js";
+import { PostgresViralVideoRepository } from "./repositories/postgres-viral-video-repository.js";
 import { PostgresListingRepository } from "./repositories/postgres-listing-copy-repository.js";
 import http from "node:http";
 import { resolve } from "node:path";
-import { Client as MinioClient } from "minio";
 import { Pool } from "pg";
+import { VibeApiVideoProvider } from "./providers/vibeapi-video-provider.js";
 import { createSuiteStudioApp, type AppResponse } from "./app.js";
 import { AuthService } from "./auth/auth-service.js";
 import { PostgresAuthRepository } from "./repositories/postgres-auth-repository.js";
@@ -31,7 +33,7 @@ import { PostgresPipelineRepository } from "./repositories/postgres-pipeline-rep
 import { PostgresProductCardRepository } from "./repositories/postgres-product-card-repository.js";
 import { PostgresProductOnboardingRepository } from "./product-onboarding/index.js";
 import { PostgresReplicaRepository } from "./repositories/postgres-replica-repository.js";
-import { MinioStorage } from "./storage/minio-storage.js";
+import { MinioStorage, MinioEndpointClient, createPublicMediaClient } from "./storage/minio-storage.js";
 import { ImageEditorService, type ImageEditProvider, type ImageSource } from "./image-editor.js";
 import { createImageEditorApi } from "./image-editor-api.js";
 import { PostgresImageEditorRepository } from "./repositories/postgres-image-editor-repository.js";
@@ -42,7 +44,7 @@ import { initializeObservability, shutdownObservability } from "./observability.
 const config = loadServerConfig();
 initializeObservability();
 const pool = new Pool({ ...config.postgres, max: Math.max(6, Number(process.env.PG_POOL_MAX) || 16), connectionTimeoutMillis: 30_000, idleTimeoutMillis: 60_000 });
-const minio = new MinioClient(config.minio);
+const minio = new MinioEndpointClient(config.minio);
 await runMigrations(pool, { recoverStaleAttempts: true });
 const authService = new AuthService(new PostgresAuthRepository(pool));
 await authService.ensureDefaultAdmin();
@@ -51,7 +53,7 @@ try {
 } catch {
   console.warn("MinIO bucket readiness check failed; ask an administrator to create the configured bucket or grant bucket permissions.");
 }
-const storage = new MinioStorage(minio, config.minio.bucket, 300, config.minio.legacyBucket);
+const storage = new MinioStorage(minio, config.minio.bucket, 300, config.minio.legacyBucket, createPublicMediaClient(config.minio));
 const modelSettings = new ModelSettings(new PostgresModelSettingsRepository(pool));
 const resolveOcrProvider = async () => {
   const selected = await modelSettings.resolve("vision");
@@ -104,6 +106,9 @@ const app = createSuiteStudioApp({
   repository: new PostgresSuiteRepository(pool),
   storage,
   modelSettings,
+  videoTaskTimeoutMs: config.videoTaskTimeoutMs,
+  videoPollIntervalMs: config.videoPollIntervalMs,
+  videoProvider: new VibeApiVideoProvider(),
   promptRepository,
   platformRepository: new PostgresPlatformRepository(pool),
   planRepository: new PostgresPlanRepository(pool),
@@ -113,12 +118,14 @@ const app = createSuiteStudioApp({
   pipelineRepository: new PostgresPipelineRepository(pool),
   productCardRepository: new PostgresProductCardRepository(pool),
   productOnboardingRepository: new PostgresProductOnboardingRepository(pool),
+  viralVideoRepository: new PostgresViralVideoRepository(pool),
   replicaRepository: new PostgresReplicaRepository(pool),
   imageEditorApi,
   libraryRepository: new PostgresLibraryRepository(pool),
   reverseRepository: new PostgresReverseRepository(pool),
   ragClient: new PostgresRagClient(pool),
 });
+await app.resumeInFlightViralVideoTasks();
 const serveStatic = createStaticAssetHandler(resolve(process.cwd(), "dist"));
 
 async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -131,7 +138,7 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
     const denied = await app.authorize(headers);
     if (denied) {
       req.resume();
-      writeResponse(res, denied);
+      await writeResponse(res, denied);
       return;
     }
   }
@@ -139,7 +146,9 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
   if (body === null) return;
   let response: AppResponse;
   const upload = req.method === "POST" ? await dispatchInputImageUpload(app, requestUrl.pathname, body, headers) : null;
-  if (upload) {
+  if (method === "POST" && requestUrl.pathname === "/api/viral-video/hooks/upload") {
+    response = await app.request(method, requestUrl.pathname, { headers, body });
+  } else if (upload) {
     response = upload;
   } else if (method === "GET" && !apiRequest) {
     const asset = await serveStatic(req.url ?? "/");
@@ -157,28 +166,13 @@ async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse
       encrypted: Boolean((req.socket as { encrypted?: boolean }).encrypted),
     });
   }
-  writeResponse(res, response);
-}
-
-function writeResponse(res: http.ServerResponse, response: AppResponse) {
-  res.statusCode = response.status;
-  for (const [name, value] of Object.entries(response.headers ?? {})) res.setHeader(name, value);
-  if (response.headers?.location) {
-    res.end();
-  } else if (response.raw) {
-    res.setHeader("content-type", response.headers?.["content-type"] ?? "application/octet-stream");
-    res.setHeader("cache-control", response.headers?.["cache-control"] ?? "private, max-age=60");
-    res.end(response.raw);
-  } else {
-    res.setHeader("content-type", "application/json; charset=utf-8");
-    res.end(JSON.stringify(response.body));
-  }
+  await writeResponse(res, response);
 }
 
 const server = http.createServer((req, res) => {
   void handleRequest(req, res).catch((error) => {
     console.error("Unhandled API request error", error instanceof Error ? error.message : error);
-    if (res.headersSent) { res.destroy(); return; }
+    if (res.headersSent || res.destroyed) { res.destroy(); return; }
     res.statusCode = 500;
     res.setHeader("content-type", "application/json; charset=utf-8");
     res.end(JSON.stringify({ error: { code: "INTERNAL_ERROR", message: "服务暂时不可用，请重试" }, requestId: "" }));
@@ -186,6 +180,6 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(config.port, process.env.HOST?.trim() || "127.0.0.1", () => console.log("PicAgent suite API connected to PostgreSQL and MinIO"));
-async function shutdown() { server.close(); await shutdownObservability(); await pool.end(); }
+async function shutdown() { server.close(); await app.dispose(); await shutdownObservability(); await pool.end(); }
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);

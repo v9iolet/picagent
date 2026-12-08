@@ -1,3 +1,4 @@
+import type { ViralVideoRepository } from "./repositories/viral-video-repository.js";
 import type { AuthService } from "./auth/auth-service.js";
 import type { RequestHeaders, TrustProxy } from "./auth/request-meta.js";
 import type { ListingRepository } from "./listing-copy.js";
@@ -8,6 +9,7 @@ import type { ImageEditVersion, ImageEditVersionCompletedListener } from "./imag
 import type {
   CategoryPromptRepository,
   ImageProvider,
+  VideoProvider,
   LlmClient,
   PlanRepository,
   PlatformRepository,
@@ -31,6 +33,7 @@ export interface StudioDependencies {
   storage: StorageAdapter;
   modelSettings?: ModelSettings;
   provider?: ImageProvider;
+  videoProvider?: VideoProvider;
   promptRepository?: PromptRepository;
   platformRepository?: PlatformRepository;
   planRepository?: PlanRepository;
@@ -39,6 +42,7 @@ export interface StudioDependencies {
   pipelineRepository?: PipelineRepository;
   productCardRepository?: ProductCardRepository;
   productOnboardingRepository?: ProductOnboardingRepository;
+  viralVideoRepository?: ViralVideoRepository;
   replicaRepository?: ReplicaRepository;
   ragClient?: RagClient;
   llmClient?: LlmClient;
@@ -50,6 +54,9 @@ export interface StudioDependencies {
     setOnVersionCompleted?(listener: ImageEditVersionCompletedListener): void;
     getVersion?(taskId: string, versionId: string): Promise<ImageEditVersion | null>;
   };
+  videoGenerationConcurrency?: number;
+  videoPollIntervalMs?: number;
+  videoTaskTimeoutMs?: number;
   imageGenerationConcurrency?: number;
   imageRetryDelayMs?: number;
 }

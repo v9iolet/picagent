@@ -1,3 +1,4 @@
+import type { ViralVideoRepository, ViralFeedSummary } from "./repositories/viral-video-repository.js";
 import { randomUUID } from "node:crypto";
 import { requiresPureWhiteMainImage } from "../shared/platform-main-background.js";
 import { mergeProductCardFacts, readProductCardSnapshot } from "../shared/product-card.js";
@@ -44,6 +45,7 @@ interface SuitePipelineDependencies {
   promptRepository?: PromptRepository;
   planRepository?: PlanRepository;
   taskRepository?: TaskRepository;
+  viralVideoRepository: ViralVideoRepository;
   replicaRepository?: ReplicaRepository;
   productCardRepository?: ProductCardRepository;
   pipelineRepository: PipelineRepository;
@@ -548,11 +550,12 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
             : null;
     let suite = sourceId ? await deps.repository.getSuite(sourceId) : null;
     if (sourceId && !suite) return fail("INVALID_SUITE_ID", 404);
+    const isClone = typeof body.cloneFrom === "string" || Boolean(cloneSpec);
+    if (!isClone && suite?.origin === "viral_video") return fail("INVALID_SUITE_ORIGIN", 400);
     if ("runId" in body) {
       const latest = suite && (await pipelineRepository.getLatestRun(suite.id));
       return latest?.status === "running" ? fail("PIPELINE_ALREADY_RUNNING", 409) : fail("INVALID_PIPELINE_START");
     }
-    const isClone = typeof body.cloneFrom === "string" || Boolean(cloneSpec);
     if (suite?.origin === "aplus" && !isClone) return fail("INVALID_SUITE_ORIGIN", 400);
     if (suite && !isClone) {
       const existing = (await pipelineRepository.listRuns(suite.id)).find(
@@ -635,7 +638,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
     if (!idempotencyKey?.trim()) return fail("MISSING_IDEMPOTENCY_KEY");
     const suite = await deps.repository.getSuite(suiteId);
     if (!suite) return fail("INVALID_SUITE_ID", 404);
-    if (suite.origin === "aplus") return fail("INVALID_SUITE_ORIGIN", 400);
+    if (suite.origin === "aplus" || suite.origin === "viral_video") return fail("INVALID_SUITE_ORIGIN", 400);
     const current = await pipelineRepository.getLatestRun(suite.id);
     if (!current) return fail("PIPELINE_NOT_FOUND", 404);
     const body = asRecord(payload, { allowArrays: true });
@@ -894,7 +897,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
     const offset = Math.max(0, Number.isFinite(parsedOffset) ? parsedOffset : 0);
     const rawOrigin = query.get("origin")?.trim();
     const originFilter = rawOrigin || "suite_studio";
-    if (originFilter !== "suite_studio" && originFilter !== "canvas" && originFilter !== "replica" && originFilter !== "aplus") {
+    if (originFilter !== "suite_studio" && originFilter !== "canvas" && originFilter !== "replica" && originFilter !== "aplus" && originFilter !== "viral_video") {
       return fail("INVALID_SUITE_ORIGIN", 400);
     }
     const keyword = (query.get("keyword") ?? "").trim().toLowerCase();
@@ -902,11 +905,21 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
     const eligible: Array<{
       suite: (typeof suites)[number];
       pipeline: SuitePipelineRun | null;
+      video?: ViralFeedSummary;
       activeTasks: SuiteTask[];
       totalTasks: number;
     }> = [];
     for (const suite of suites) {
       if ((suite.origin ?? "suite_studio") !== originFilter) continue;
+      if (originFilter === "viral_video") {
+        const [pipeline, video] = await Promise.all([
+          pipelineRepository.getLatestRun(suite.id), deps.viralVideoRepository.getFeedSummary(suite.id),
+        ]);
+        if ((pipeline || video.titles.length) && [suite.name, ...video.titles].some(title => title.toLowerCase().includes(keyword))) {
+          eligible.push({ suite, pipeline, video, activeTasks: [], totalTasks: video.titles.length });
+        }
+        continue;
+      }
       const [pipeline, tasks] = await Promise.all([
         pipelineRepository.getLatestRun(suite.id),
         deps.taskRepository?.listTasks(suite.id) ?? Promise.resolve([]),
@@ -924,8 +937,8 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
     }
     const toIso = (v: unknown) => (v instanceof Date ? v.toISOString() : String(v ?? ""));
     eligible.sort((a, b) => toIso(b.suite.createdAt).localeCompare(toIso(a.suite.createdAt)));
-    const page = eligible.slice(offset, offset + limit).map(({ suite, pipeline, activeTasks, totalTasks }) => ({
-      suite,
+    const page = eligible.slice(offset, offset + limit).map(({ suite, pipeline, activeTasks, totalTasks, video }) => ({
+      suite, video,
       pipeline,
       activeTasks,
       totalTasks,
@@ -943,7 +956,11 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
         ? await deps.taskRepository.listPreviewVersionsByTaskIds(candidateTaskIds)
         : new Map<string, { taskId: string; versionId: string; previewUrl: string }>();
 
-    const items = page.map(({ suite, pipeline, activeTasks, totalTasks, ordered }) => {
+    const items = page.map(({ suite, pipeline, activeTasks, totalTasks, ordered, video }) => {
+      if (video) {
+        const cover = video.coverKey ? `/api/suites/${suite.id}/video-cover` : null;
+        return { suite, pipeline, card: null, thumbnails: cover ? [cover] : [], taskCount: totalTasks, completedCount: video.completedCount };
+      }
       const thumbnails: string[] = [];
       let card: { taskId: string; previewUrl: string; title: string } | null = null;
       for (const [index, task] of ordered.entries()) {

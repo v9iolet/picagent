@@ -60,10 +60,42 @@ export function resolveClosestImageSize(width: number, height: number, options: 
   return resolveImageSize(closest.size, targetRatio ?? closest.ratio, options.sizeMode);
 }
 
+export interface VideoOptions {
+  durations: number[];
+  resolutions: string[];
+  aspectRatios: string[];
+  maxReferenceImages: number;
+  maxReferenceVideos: number;
+  supportsAudioToggle: boolean;
+  requiresPublicMediaUrl: "videos_only" | "all_media";
+}
+
+export function defaultVideoOptions(modelId: string): VideoOptions {
+  const options: VideoOptions = {
+    durations: [5, 8, 10, 15],
+    resolutions: ["720p"],
+    aspectRatios: ["9:16", "16:9", "1:1"],
+    maxReferenceImages: 9,
+    maxReferenceVideos: 3,
+    supportsAudioToggle: true,
+    requiresPublicMediaUrl: "all_media",
+  };
+  const miniMax = /^minimax-h3/i.test(modelId);
+  if (!miniMax && !/seedance/i.test(modelId)) return options;
+  options.aspectRatios.push("3:4", "4:3", "21:9");
+  if (miniMax) return { ...options, resolutions: ["768P"], supportsAudioToggle: false, requiresPublicMediaUrl: "videos_only" };
+  if (/seedance-2-5/i.test(modelId)) {
+    return { ...options, resolutions: ["720p", "1080p"], maxReferenceImages: 30, maxReferenceVideos: 10 };
+  }
+  if (!/seedance-2-0-(?:fast|mini)/i.test(modelId)) options.resolutions.push("1080p");
+  return options;
+}
+
 export interface ChannelModel {
   id: string;
   capabilities: ModelCapability[];
   imageOptions?: ImageOptions;
+  videoOptions?: VideoOptions;
 }
 
 export interface ModelReference {

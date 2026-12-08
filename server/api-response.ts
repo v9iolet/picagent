@@ -6,6 +6,7 @@ export interface AppResponse {
   body: ResponseEnvelope<unknown> | ErrorEnvelope;
   headers?: Record<string, string>;
   raw?: Buffer;
+  stream?: import("node:stream").Readable;
 }
 
 export function ok<T>(data: T, status = 200): AppResponse {

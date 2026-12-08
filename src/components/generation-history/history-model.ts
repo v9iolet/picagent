@@ -30,6 +30,7 @@ export interface GenerationHistoryFeedItem {
   card: GenerationHistoryFeedCard | null;
   thumbnails?: string[];
   taskCount?: number;
+  completedCount?: number;
 }
 
 export interface GenerationHistoryFeedPage {

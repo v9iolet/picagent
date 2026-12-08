@@ -46,3 +46,7 @@
 - 规划模板统一输出 `suite-plan-v1` JSON，服务端按 `items` 拆成卡片。
 - 主图和详情页在同一规划模板中通过 `imageType` 区分；只有工作流不同才拆模板。
 - 当前副本未覆盖原始文件，待人工审阅后再决定是否回写或导入数据库。
+
+## 爆款视频
+
+迁移 `056` 发布 16 份首版模板。编剧使用 `viral-video-script-plan.md`，按本批槽位组合 `viral-video-rule-<类型编码>.md` 的规则。13 个叶子类型来自 `shared/viral-video.ts`。帮写使用 `viral-video-ai-write.md`，达人肖像扩写使用 `viral-video-creator-prompt.md`。审阅修改后可用 `npm run import-prompts -- --dry-run prompt/normalized/viral-video-*.md` 验证。
