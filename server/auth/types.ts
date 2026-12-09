@@ -77,7 +77,8 @@ export interface AuthRepository {
   changeStatus(id: string, status: Account["status"], now: Date): Promise<void>;
   softDeleteUser(id: string, now: Date): Promise<void>;
   transaction<T>(work: (repo: AuthRepository) => Promise<T>): Promise<T>;
-  lockEmail(email: string, purpose: EmailPurpose): Promise<void>;
+  lockEmail(email: string): Promise<void>;
+  countCodesSince(email: string, since: Date): Promise<number>;
   latestCode(email: string, purpose: EmailPurpose): Promise<EmailCode | null>;
   issueCode(code: EmailCode): Promise<void>;
   recordAttempt(id: string, matched: boolean, now: Date): Promise<void>;

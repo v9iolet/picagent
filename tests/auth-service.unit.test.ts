@@ -59,7 +59,7 @@ test("captcha codes use the configured alphabet, hash the challenge ID and rende
 
 test("environment defaults, explicit password sync and TTL parsing", () => {
   assert.deepEqual(loadAuthServiceOptionsFromEnv({}), {
-    emailCodeTtlSeconds: 600, emailCodeCooldownSeconds: 60, adminUsername: "admin", adminPassword: "woshisheng_666", syncAdminPassword: false, captchaTtlSeconds: 180,
+    emailCodeTtlSeconds: 300, emailCodeCooldownSeconds: 90, emailCodeDailyLimit: 10, adminUsername: "admin", adminPassword: "woshisheng_666", syncAdminPassword: false, captchaTtlSeconds: 180,
     sessionTtlHours: 168, cookieName: "picagent_session", cookieSecure: "auto", maxLoginFailures: 10, rateLimitWindowMs: 300000,
   });
   const options = loadAuthServiceOptionsFromEnv({
@@ -205,7 +205,7 @@ test("a failed email delivery rolls back issuance and the caller can immediately
     return service.sendCode({ purpose: "register", email: "test@example.org", captchaId, captchaCode: credentials.captchaCode }, {});
   }
   await assert.rejects(send(), /delivery failed/);
-  assert.deepEqual(await send(), { sent: true, cooldownSeconds: 60 });
+  assert.deepEqual(await send(), { sent: true, cooldownSeconds: 90 });
   assert.equal(attempts, 2);
 });
 

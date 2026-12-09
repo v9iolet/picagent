@@ -80,6 +80,10 @@ export class MemoryAuthRepository implements AuthRepository {
 
   async lockEmail() { /* Memory transactions execute serially. */ }
 
+  async countCodesSince(email: string, since: Date) {
+    return [...this.codes.values()].filter(code => code.email === email && code.createdAt > since).length;
+  }
+
   async latestCode(email: string, purpose: EmailPurpose) {
     return [...this.codes.values()].reverse().find(c => c.email === email && c.purpose === purpose) ?? null;
   }

@@ -1,3 +1,5 @@
+import type { AuthRepository } from "../server/auth/types.js";
+import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
 import { createSuiteStudioApp } from "../server/app.js";
 import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
 import { MemoryStorage } from "../server/storage/memory-storage.js";
@@ -273,10 +275,46 @@ test("PG consumes a code on the fifth wrong attempt and stores only a consumed p
     await repo.createUser("reader", null, email, "fixture", now);
     await db.query("UPDATE suite_workbench.auth_users SET status='disabled'");
     delivered = "";
-    assert.deepEqual(await send("reset_password"), { sent: true, cooldownSeconds: 60 });
+    assert.deepEqual(await send("reset_password"), { sent: true, cooldownSeconds: 90 });
     assert.equal(delivered, "");
     const placeholder = await db.query("SELECT created_at, consumed_at FROM suite_workbench.auth_email_codes WHERE purpose='reset_password'");
     assert.deepEqual(placeholder.rows, [{ created_at: now, consumed_at: now }]);
-    await assert.rejects(send("reset_password"), { code: "EMAIL_CODE_COOLDOWN", details: { retryAfterSeconds: 60 } });
+    await assert.rejects(send("reset_password"), { code: "EMAIL_CODE_COOLDOWN", details: { retryAfterSeconds: 90 } });
   });
 });
+
+async function verifyEmailCodeLimits(repo: AuthRepository) {
+  const start = Date.now();
+  let time = start;
+  const delivered: string[] = [];
+  const service = new AuthService(repo, {
+    ...loadAuthServiceOptionsFromEnv({}), now: () => new Date(time), generateCaptchaCode: () => "AB2Z",
+    emailSender: { async send(_to, _purpose, code) { delivered.push(code); } },
+  });
+  const email = "absent@example.org";
+  async function send(purpose: string, address = email) {
+    const { captchaId } = await service.createCaptcha();
+    return service.sendCode({ purpose, email: address, captchaId, captchaCode: "AB2Z" }, {});
+  }
+  await send("register");
+  time += 89_000;
+  await assert.rejects(send("register"), { status: 429, code: "EMAIL_CODE_COOLDOWN", details: { retryAfterSeconds: 1 } });
+  time += 1_000;
+  assert.deepEqual(await send("register"), { sent: true, cooldownSeconds: 90 });
+  time += 300_000;
+  await assert.rejects(service.register({ username: "example", email, emailCode: delivered[1], password: "example-password" }, {}),
+    { code: "EMAIL_CODE_EXPIRED" });
+  for (let i = 0; i < 8; i++) {
+    await send("reset_password", email.toUpperCase());
+    time += 90_000;
+  }
+  assert.equal(delivered.length, 2);
+  time = start + 86_400_000 - 1;
+  await assert.rejects(send("register"), { status: 429, code: "TOO_MANY_EMAIL_CODES_TODAY" });
+  time++;
+  assert.deepEqual(await send("register"), { sent: true, cooldownSeconds: 90 });
+}
+
+test("内存发码遵守冷却、过期和跨用途的滚动 24 小时上限", () => verifyEmailCodeLimits(new MemoryAuthRepository()));
+test("PG 发码遵守冷却、过期和跨用途的滚动 24 小时上限", { skip }, () =>
+  withAuthSchema(db => verifyEmailCodeLimits(new PostgresAuthRepository(db))));

@@ -277,12 +277,12 @@ test("OTP issuance consumes captcha, enforces cooldown, expiry, supersession and
   assertError(await post("email/send-code", { ...captcha, captchaCode: "bad", email, purpose: "register" }), 400, "INVALID_CAPTCHA");
   assertError(await post("email/send-code", { ...captcha, email, purpose: "register" }), 400, "INVALID_CAPTCHA");
   assert.equal(mail.length, 0);
-  assert.deepEqual(data(await send("register", email)), { sent: true, cooldownSeconds: 60 });
+  assert.deepEqual(data(await send("register", email)), { sent: true, cooldownSeconds: 90 });
   const first = mail[0].code;
   assert.match(first, /^\d{6}$/);
   const limited = await send("register", email.toUpperCase());
   assertError(limited, 429, "EMAIL_CODE_COOLDOWN");
-  assert.equal("error" in limited.body && limited.body.error.details?.retryAfterSeconds, 60);
+  assert.equal("error" in limited.body && limited.body.error.details?.retryAfterSeconds, 90);
   advance(600000);
   assertError(await register(first), 400, "EMAIL_CODE_EXPIRED");
   data(await send("register", email));
@@ -292,10 +292,10 @@ test("OTP issuance consumes captcha, enforces cooldown, expiry, supersession and
     assertError(attempt, 400, "INVALID_EMAIL_CODE");
   }
   assertError(await register(second), 400, "INVALID_EMAIL_CODE");
-  advance(60000);
+  advance(90000);
   data(await send("register", email));
   const fresh = mail[2].code;
-  advance(60000);
+  advance(90000);
   data(await send("register", email));
   if (fresh !== mail[3].code) assertError(await register(fresh), 400, "INVALID_EMAIL_CODE");
   assert.equal((await register(mail[3].code)).status, 201);
@@ -303,7 +303,7 @@ test("OTP issuance consumes captcha, enforces cooldown, expiry, supersession and
 
 test("reset requests for unknown emails consume the same cooldown and IP budget without delivery", async () => {
   const { send, advance, mail } = await emailFixture();
-  assert.deepEqual(data(await send("reset_password", "absent@example.org")), { sent: true, cooldownSeconds: 60 });
+  assert.deepEqual(data(await send("reset_password", "absent@example.org")), { sent: true, cooldownSeconds: 90 });
   assertError(await send("reset_password", "absent@example.org"), 429, "EMAIL_CODE_COOLDOWN");
   for (let i = 0; i < 8; i++) data(await send("reset_password", i + "@example.org"));
   advance(599999);
@@ -324,7 +324,7 @@ test("registration signs in, both identifiers log in and password recovery revok
   assert.deepEqual(user, { id: user.id, username, displayName: "读者", role: "user", email, emailVerified: true });
   const cookies = [cookieOf(registered), cookieOf(await login(email.toUpperCase(), password)), cookieOf(await login(username.toLowerCase(), password))];
   for (const cookie of cookies) assert.equal((await app.request("GET", "/api/suites", { headers: { cookie } })).status, 200);
-  assert.deepEqual(data(await send("reset_password", email)), { sent: true, cooldownSeconds: 60 });
+  assert.deepEqual(data(await send("reset_password", email)), { sent: true, cooldownSeconds: 90 });
   const reset = { email, newPassword: "new-password", emailCode: mail[1].code };
   const results = await Promise.all([post("password/reset", reset), post("password/reset", reset)]);
   assert.equal(results.filter(r => r.status === 200).length, 1);
@@ -374,7 +374,7 @@ test("registration validates inputs before consuming a code and rejects occupied
   assert.equal((await post("register", body)).status, 201);
   assertError(await post("register", { ...body, username: "READER", email: "unused@example.org" }), 409, "USERNAME_ALREADY_IN_USE");
   assertError(await post("register", { ...body, username: "unused", email: email.toUpperCase() }), 409, "EMAIL_ALREADY_IN_USE");
-  advance(60000);
+  advance(90000);
   assertError(await send("register", email.toUpperCase()), 409, "EMAIL_ALREADY_IN_USE");
 });
 
