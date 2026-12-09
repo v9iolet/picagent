@@ -1,3 +1,4 @@
+import { fixture } from "./offline-auth-browser-fixture.mjs";
 import { runWithOwnerUserId } from "../server/auth/request-actor.js";
 import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
 import { emptyProductCardFields } from "../shared/product-card.js";
@@ -7,13 +8,6 @@ import { createRoleSessions } from "./role-sessions-fixture.js";
 import { MemoryModelSettingsRepository, ModelSettings } from "../server/model-settings.js";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { AuthService, loadAuthServiceOptionsFromEnv } from "../server/auth/auth-service.js";
-import { dispatchJsonRequest } from "../server/http/json-request.js";
-import { dispatchInputImageUpload } from "../server/multipart.js";
-import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
 import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
 import { MemoryStorage } from "../server/storage/memory-storage.js";
 import { sanitizeNextPath } from "../src/context/AuthContext.tsx";
@@ -26,56 +20,8 @@ test("登录回跳只接受站内路径，保留业务页的查询参数和锚�
   assert.equal(sanitizeNextPath("/assets?q=studio#first"), "/assets?q=studio#first");
 });
 
-async function fixture(t, deps = {}) {
-  let time = Date.now();
-  const codes = ["AB2Z", "D3EF", "GH4J", "K5LM", "N6PQ", "R7ST"];
-  let index = 0;
-  let currentCode;
-  const mail = new Map();
-  const authService = new AuthService(new MemoryAuthRepository(), {
-    ...loadAuthServiceOptionsFromEnv({}),
-    emailSender: { async send(email, purpose, otp) { mail.set(purpose + email, otp); } },
-    now: () => new Date(time),
-    generateCaptchaCode: () => (currentCode = codes[index++ % codes.length]),
-  });
-  await authService.ensureDefaultAdmin();
-  const api = createSuiteStudioApp({ authService, repository: new MemorySuiteRepository(), storage: new MemoryStorage(), ...deps });
-  const calls = [];
-  const vite = await createServer({
-    cacheDir: "node_modules/.vite-browser-auth",
-    server: { host: "127.0.0.1", port: 0 },
-    plugins: [{
-      name: "offline-admin-api",
-      configureServer(server) {
-        server.middlewares.use(async (req, res, next) => {
-          const url = new URL(req.url, "http://localhost");
-          if (!url.pathname.startsWith("/api/")) return next();
-          try {
-            const chunks = [];
-            for await (const chunk of req) chunks.push(chunk);
-            const bytes = Buffer.concat(chunks);
-            const upload = req.method === "POST" && await dispatchInputImageUpload(api, url.pathname, bytes, req.headers);
-            const result = upload || await dispatchJsonRequest(api.request, req.method, url, req.headers, bytes);
-            calls.push({ path: url.pathname, query: url.search, status: result.status });
-            res.writeHead(result.status, { "content-type": "application/json", ...result.headers });
-            res.end(result.raw ?? JSON.stringify(result.body));
-          } catch (error) { next(error); }
-        });
-      },
-    }],
-  });
-  t.after(() => vite.close());
-  await vite.listen();
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  const page = await context.newPage();
-  page.setDefaultTimeout(10000);
-  return { page, url: vite.resolvedUrls.local[0], calls, authService, mail, code: () => currentCode, advance: ms => time += ms };
-}
-
 test("管理员登录、一次性验证码、刷新保持会话、撤销和退出登录", async t => {
-  const { page, url, calls, authService, code, advance } = await fixture(t);
+  const { page, url, calls, authService, captchaCode, advance } = await fixture(t);
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   const suitePath = "/create/suite";
@@ -143,12 +89,12 @@ test("管理员登录、一次性验证码、刷新保持会话、撤销和退�
   await page.clock.fastForward(181000);
   advance(181000);
   assert.equal(await submit.isDisabled(), false);
-  await failedLogin(code(), "验证码已过期，请刷新后重试");
+  await failedLogin(captchaCode, "验证码已过期，请刷新后重试");
   await password.fill("wrong");
-  await failedLogin(code(), "账号或密码错误");
+  await failedLogin(captchaCode, "账号或密码错误");
   assert.equal(await page.getByText("登录状态已失效，请重新登录").count(), 0);
   await password.fill("woshisheng_666");
-  await captcha.fill(code());
+  await captcha.fill(captchaCode);
   await captcha.press("Enter");
   await page.waitForURL(suiteUrl);
   await page.locator(".pa-topbar-right").getByText("admin", { exact: true }).waitFor();
@@ -197,7 +143,7 @@ test("管理员登录、一次性验证码、刷新保持会话、撤销和退�
   await waitForImage();
   await username.fill("admin");
   await password.fill("woshisheng_666");
-  await captcha.fill(code());
+  await captcha.fill(captchaCode);
   await submit.click();
   await page.waitForURL(new URL("/products", url).href);
   const oldCookie = await cookieHeader();
@@ -238,11 +184,11 @@ test("管理员登录、一次性验证码、刷新保持会话、撤销和退�
 });
 
 test("退出失败后仍处理会话撤销，生成记录的 401 会跳回登录页", async t => {
-  const { page, url, authService, code } = await fixture(t);
+  const { page, url, authService, captchaCode } = await fixture(t);
   const captcha = await page.request.get(new URL("/api/auth/captcha", url).href);
   const { data: { captchaId } } = await captcha.json();
   const login = await page.request.post(new URL("/api/auth/login", url).href, {
-    data: { username: "admin", password: "woshisheng_666", captchaId, captchaCode: code() },
+    data: { username: "admin", password: "woshisheng_666", captchaId, captchaCode },
   });
   assert.equal(login.status(), 200);
   const errors = [];
@@ -303,7 +249,7 @@ test("普通用户从首页草稿打开个人模型配置，返回后保留输�
 });
 
 test("访客预览、注册回跳、普通用户导航与管理员路由守卫", async t => {
-  const { page, url, mail, code, calls, advance } = await fixture(t);
+  const { page, url, mail, captchaCode, calls, advance } = await fixture(t);
   await page.clock.install();
   const context = "?next=%2Fcreate%2Fsuite&reason=action";
   const email = "designer@example.test";
@@ -342,7 +288,7 @@ test("访客预览、注册回跳、普通用户导航与管理员路由守卫",
   await page.getByRole("button", { name: "获取邮箱验证码" }).click();
   await page.getByRole("alert").filter({ hasText: "验证码错误" }).waitFor();
   await page.getByAltText("图形验证码").waitFor();
-  await page.locator('[name="captchaCode"]').fill(code());
+  await page.locator('[name="captchaCode"]').fill(captchaCode);
   await page.getByRole("button", { name: "获取邮箱验证码" }).click();
   await page.getByRole("button", { name: /秒后重新获取/ }).waitFor();
   assert.ok(await page.getByRole("button", { name: /秒后重新获取/ }).isDisabled());
@@ -384,7 +330,7 @@ test("访客预览、注册回跳、普通用户导航与管理员路由守卫",
   await page.getByRole("link", { name: /忘记密码/ }).click();
   await page.locator('[name="email"]').fill(email);
   await page.getByAltText("图形验证码").waitFor();
-  await page.locator('[name="captchaCode"]').fill(code());
+  await page.locator('[name="captchaCode"]').fill(captchaCode);
   await page.getByRole("button", { name: "获取邮箱验证码" }).click();
   await page.getByRole("button", { name: /秒后重新获取/ }).waitFor();
   await page.locator('[name="emailCode"]').fill(mail.get("reset_password" + email));
@@ -396,20 +342,20 @@ test("访客预览、注册回跳、普通用户导航与管理员路由守卫",
   await page.getByAltText("图形验证码").waitFor();
   await page.locator('[name="username"]').fill(email);
   await page.locator('[name="password"]').fill("reset12345");
-  await page.locator('[name="captchaCode"]').fill(code());
+  await page.locator('[name="captchaCode"]').fill(captchaCode);
   await page.getByRole("button", { name: "登录工作台" }).click();
   await page.waitForURL(new URL("/create/suite", url).href);
 });
 
 test("未绑定邮箱时凭原密码修改，绑定后使用邮箱验证码修改，深链接退出返回首页", async t => {
-  const { page, url, mail, code } = await fixture(t);
+  const { page, url, mail, captchaCode } = await fixture(t);
   const email = "admin@example.test";
   await page.goto(new URL("/products?selected=example#detail", url).href);
   await page.waitForURL(new URL("/login?next=%2Fproducts%3Fselected%3Dexample%23detail", url).href);
   await page.getByAltText("图形验证码").waitFor();
   await page.locator('[name="username"]').fill("admin");
   await page.locator('[name="password"]').fill("woshisheng_666");
-  await page.locator('[name="captchaCode"]').fill(code());
+  await page.locator('[name="captchaCode"]').fill(captchaCode);
   await page.getByRole("button", { name: "登录工作台" }).click();
   const account = page.getByRole("button", { name: "admin", exact: true });
   async function openChange() {
@@ -424,7 +370,7 @@ test("未绑定邮箱时凭原密码修改，绑定后使用邮箱验证码修�
   }
   async function verify(purpose) {
     await dialog.getByAltText("图形验证码").waitFor();
-    await dialog.locator('[name="captchaCode"]').fill(code());
+    await dialog.locator('[name="captchaCode"]').fill(captchaCode);
     await dialog.getByRole("button", { name: "获取邮箱验证码" }).click();
     await dialog.getByRole("button", { name: /秒后重新获取/ }).waitFor();
     await dialog.locator('[name="emailCode"]').fill(mail.get(purpose + email));
@@ -481,11 +427,11 @@ test("未绑定邮箱时凭原密码修改，绑定后使用邮箱验证码修�
 });
 
 test("管理员从左侧用户管理完成开户、筛选、改密、禁用启用与确认删除", async t => {
-  const { page, url, code } = await fixture(t);
+  const { page, url, captchaCode } = await fixture(t);
   await page.goto(new URL("/login", url).href);
   await page.locator('[name="username"]').fill("admin");
   await page.locator('[name="password"]').fill("woshisheng_666");
-  await page.locator('[name="captchaCode"]').fill(code());
+  await page.locator('[name="captchaCode"]').fill(captchaCode);
   await page.getByRole("button", { name: "登录工作台" }).click();
   await page.locator(".pa-rail-item").filter({ hasText: "用户管理" }).click();
   await page.waitForURL("**/admin/users");

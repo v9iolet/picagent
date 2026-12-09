@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { AuthService, loadAuthServiceOptionsFromEnv } from "../server/auth/auth-service.js";
+import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
 import test from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import {
-  getCurrentActor, requireAdminActor, requireAuthenticatedActor, runWithOwnerUserId, runWithRequestActor, workspaceOwnerId,
+  getCurrentActor, resolveRequestActor, requireAdminActor, requireAuthenticatedActor, runWithOwnerUserId, runWithRequestActor, workspaceOwnerId,
 } from "../server/auth/request-actor.js";
 
 test("并发请求、微任务与请求返回后的异步步骤保留各自的不可变身份", async () => {
@@ -45,3 +48,21 @@ test("后台任务只继承指定归属，离线兼容权限局限于显式上�
   assert.throws(() => runWithOwnerUserId("", () => assert.fail()));
   assert.deepEqual(getCurrentActor(), { kind: "guest" });
 });
+
+for (const state of ["禁用", "软删除", "会话过期"]) {
+  test(state + "后，旧会话解析为访客", async () => {
+    let now = new Date("2026-01-01T00:00:00Z");
+    const repository = new MemoryAuthRepository();
+    const service = new AuthService(repository, { ...loadAuthServiceOptionsFromEnv({}), now: () => now });
+    const user = await repository.createUser("tester", null, null, "unused", now);
+    const token = "a".repeat(64);
+    const expiresAt = new Date(now.getTime() + 60_000);
+    await repository.createSession({ userId: user.id, tokenHash: createHash("sha256").update(token).digest("hex"), now, expiresAt });
+    const headers = { cookie: "picagent_session=" + token };
+    assert.equal((await resolveRequestActor(service, headers)).kind, "user");
+    if (state === "禁用") await repository.changeStatus(user.id, "disabled");
+    if (state === "软删除") await repository.softDeleteUser(user.id, now);
+    if (state === "会话过期") now = expiresAt;
+    assert.deepEqual(await resolveRequestActor(service, headers), { kind: "guest" });
+  });
+}

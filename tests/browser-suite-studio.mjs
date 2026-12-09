@@ -374,6 +374,13 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   await page.getByLabel("上传商品原图").setInputFiles("public/assets/gan65-product.jpg");
   await page.waitForURL(/\/create\/suite\/[^/]+$/);
   const suiteId = new URL(page.url()).pathname.split("/").pop();
+  // Reopening an uploaded draft restores the server image on the same deep link.
+  await page.reload();
+  await page.getByAltText("gan65-product.jpg", { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).pathname, "/create/suite/" + suiteId);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  const languages = await page.getByLabel("语言", { exact: true }).locator("option").allTextContents();
+  for (const language of ["日语", "德语", "泰语"]) assert.ok(languages.some(option => option.includes(language)));
   const platform = page.getByLabel("平台", { exact: true });
   const platformTip = page.getByRole("button", { name: "主图背景规范说明" });
   const refine = page.getByRole("checkbox", { name: "白底精修", exact: true });

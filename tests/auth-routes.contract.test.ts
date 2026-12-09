@@ -59,8 +59,22 @@ async function fixture(repository?: MemorySuiteRepository) {
     return dispatchJsonRequest(app.request, "POST", new URL("http://localhost/api/auth/login"), headers,
       Buffer.from(JSON.stringify({ ...credentials, ...body })), meta);
   }
-  return { app, captcha, login, suites, tasks, advance(ms: number) { time += ms; } };
+  return { app, captcha, login, service, suites, tasks, advance(ms: number) { time += ms; } };
 }
+
+test("HTTP 方法大小写统一，会话快照每次请求只读取一次", async t => {
+  const { app, captcha, login, service } = await fixture();
+  const loginResult = await login({ captchaId: await captcha() });
+  const headers = { cookie: loginResult.headers!["set-cookie"].split(";")[0] };
+  const spy = t.mock.method(service, "authenticateHeaders");
+  const path = "/api/auth/session?refresh=1";
+  const direct = await app.request("GET", path, { headers });
+  assert.equal(spy.mock.callCount(), 1);
+  const http = await app.requestHttp("get", new URL(path, "http://localhost"), headers, async () => assert.fail("GET 不应读取请求体"));
+  assert.ok(http);
+  assert.deepEqual(data(http), data(direct));
+  assert.equal(spy.mock.callCount(), 2);
+});
 
 test("without an auth service the offline app stays signed in and business routes stay accessible", async () => {
   const app = studio();
@@ -182,7 +196,7 @@ test("the session cookie unlocks API reads, three file uploads and the original 
   const bytes = Buffer.from(await encoded.arrayBuffer());
   const uploadHeaders = { ...headers, "content-type": encoded.headers.get("content-type")! };
   const suiteUpload = `/api/suites/${suite.id}/input-images`;
-  const uploaded = await dispatchInputImageUpload(app, suiteUpload, bytes, uploadHeaders);
+  const uploaded = await app.requestHttp("post", new URL(suiteUpload, "http://localhost"), uploadHeaders, async () => bytes);
   assert.ok(uploaded);
   const { id: imageId } = data<{ id: string }>(uploaded, 201);
   const editSuite = data<{ id: string }>(await app.request("POST", "/api/suites", { headers, body: { name: "编辑" } }), 201);

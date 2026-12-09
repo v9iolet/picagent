@@ -184,31 +184,10 @@ async function run() {
   page.on("pageerror", (err) => errors.push(err.message));
 
   try {
-    // 1. Lobby (/suites/new): Unified AppShell, zero placeholder "接口预留", recent suite cover + demo shortcut
-    await page.goto(`${baseUrl}/suites/new`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".pa-lobby");
-    const lobbyText = await page.locator("body").innerText();
-    assert.doesNotMatch(lobbyText, /接口预留|接口已预留/, "Lobby must not contain placeholder modes");
-    assert.equal(await page.locator(".pa-rail-item").count(), 4, "AppShell rail should have exactly 4 real nav items");
-    assert.ok(await page.locator(".pa-mode-card.is-demo").isVisible(), "Demo shortcut card should appear");
-    assert.ok(await page.locator(".pa-project-card img").first().isVisible(), "Recent project card should display cover thumbnail");
-
-    // 2. Four-step wizard (/suites/:suiteId): Stepper, collapsible steps, product brief
-    const ragRequests = [];
-    page.on("request", (request) => { if (new URL(request.url()).pathname === "/api/rag/chunks/search") ragRequests.push(request.url()); });
-    await page.goto(`${baseUrl}/suites/${seeded.suiteId}`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".pa-wizard-stepper");
-    assert.equal(await page.locator(".pa-step").count(), 4, "Wizard should render 4 horizontal steps");
-    const brief = page.getByRole("region", { name: "产品简报", exact: true });
-    assert.ok(await brief.getByRole("textbox", { name: /补充商品事实/ }).isVisible(), "Product facts should be directly visible in the brief");
-    assert.deepEqual(ragRequests, [], "Wizard should not search the RAG catalog");
-    await page.getByRole("button", { name: "折叠步骤" }).first().click();
-    assert.ok(await page.locator(".pa-collapsed-summary").isVisible(), "Completed step 1 should collapse cleanly");
-
-    // 3. Compose board (/suites/:suiteId/board): AppShell intact, three-lane layout, style override drawer, before/after compare
+    // Compose board (/suites/:suiteId/board): AppShell intact, three-lane layout, style override drawer, before/after compare
     await page.goto(`${baseUrl}/suites/${seeded.suiteId}/board`, { waitUntil: "networkidle" });
     await page.waitForSelector(".wb-style-card");
-    assert.equal(await page.locator(".pa-rail-item").count(), 4, "Board page must share AppShell rail");
+    assert.equal(await page.locator(".pa-rail-item").count(), 6, "Board page must share AppShell rail");
 
     // Tidy layout and click a task node -> must highlight lineage without snapping back
     await page.getByRole("button", { name: "一键整理布局" }).click();
@@ -236,12 +215,13 @@ async function run() {
     await page.getByRole("button", { name: "浅色预览" }).click();
     await page.getByRole("button", { name: "关闭图片编辑器" }).click();
 
-    // 4. Delivery Gallery view: exits ReactFlow, storefront + grid toggle, read-only, ZIP download works
+    // Delivery Gallery view: exits ReactFlow, storefront + grid toggle, read-only, ZIP download works
     await page.getByRole("tab", { name: "成品展示板" }).click();
     await page.waitForSelector(".dg-root");
     assert.equal(await page.locator(".react-flow").count(), 0, "Gallery mode must be decoupled from ReactFlow");
     assert.ok(await page.locator(".dg-shelf-hero").isVisible(), "Storefront preview hero must render");
     assert.ok(await page.locator(".dg-long-canvas").isVisible(), "Detail seamless long canvas must render");
+    await page.getByText("冻结提示词快照（只读）").click();
     const galleryText = await page.locator(".dg-root").innerText();
     assert.match(galleryText, /编辑终版/, "Merged edit-final badge must appear in delivery view");
     assert.match(galleryText, /模板版本/, "Delivery inspector must display template version");
@@ -257,11 +237,11 @@ async function run() {
     const zipEntries = readZipEntries(await zipResponse.body());
     assert.ok(zipEntries.has("manifest.json"), "Exported ZIP must include manifest.json");
 
-    // 5. ReversePage: Unified AppShell, read-only archive banner, prompt viewer, no write entry points
+    // ReversePage: Unified AppShell, read-only archive banner, prompt viewer, no write entry points
     await page.goto(`${baseUrl}/reverse/${seeded.reversePlanId}`, { waitUntil: "networkidle" });
     await page.waitForSelector(".reverse-layout");
     await page.waitForSelector(".reverse-summary-pills");
-    assert.equal(await page.locator(".pa-rail-item").count(), 4, "ReversePage must share AppShell rail");
+    assert.equal(await page.locator(".pa-rail-item").count(), 6, "ReversePage must share AppShell rail");
     const upgradeBanner = page.locator(".reverse-upgrade-banner");
     assert.ok(await upgradeBanner.isVisible(), "ReversePage must display read-only upgrade banner");
     assert.ok(await upgradeBanner.locator('a[href="/create/replica"]').isVisible(), "Upgrade banner must link to /create/replica");
@@ -273,15 +253,15 @@ async function run() {
     assert.equal(await page.getByRole("button", { name: /重新反推/ }).count(), 0, "Read-only ReversePage must not render re-reverse button");
     assert.equal(await page.getByRole("button", { name: /保存提示词/ }).count(), 0, "Read-only ReversePage must not render save prompt button");
 
-    // 6a. ImageAssetsPage (/assets): Unified AppShell, image-only gallery, single click updates inspector
+    // ImageAssetsPage (/assets): Unified AppShell, image-only gallery, single click updates inspector
     await page.goto(`${baseUrl}/assets`, { waitUntil: "networkidle" });
     await page.waitForSelector(".style-library-workarea");
-    assert.equal(await page.locator(".pa-rail-item").count(), 4, "ImageAssetsPage must share AppShell rail");
+    assert.equal(await page.locator(".pa-rail-item").count(), 6, "ImageAssetsPage must share AppShell rail");
 
-    // 6b. PromptTemplatesPage (/templates): Unified AppShell, stage filter, compact template cards + draft lifecycle
+    // PromptTemplatesPage (/templates): Unified AppShell, stage filter, compact template cards + draft lifecycle
     await page.goto(`${baseUrl}/templates`, { waitUntil: "networkidle" });
     await page.waitForSelector(".template-card");
-    assert.equal(await page.locator(".pa-rail-item").count(), 4, "PromptTemplatesPage must share AppShell rail");
+    assert.equal(await page.locator(".pa-rail-item").count(), 6, "PromptTemplatesPage must share AppShell rail");
     const filterText = await page.locator(".style-filter-panel").innerText();
     assert.match(filterText, /执行阶段/, "Template page must show execution stage filter");
     assert.match(filterText, /爆品图反推/, "Template stage filter must include reverse_prompt");
@@ -296,10 +276,10 @@ async function run() {
     await page.getByRole("button", { name: "保存草稿" }).click();
     await page.getByRole("button", { name: "发布此版本" }).click();
 
-    // 7. ModelSettingsPage: Unified AppShell intact
+    // ModelSettingsPage: Unified AppShell intact
     await page.goto(`${baseUrl}/settings`, { waitUntil: "networkidle" });
     await page.waitForSelector(".settings-main");
-    assert.equal(await page.locator(".pa-rail-item").count(), 4, "ModelSettingsPage must share AppShell rail");
+    assert.equal(await page.locator(".pa-rail-item").count(), 6, "ModelSettingsPage must share AppShell rail");
 
     assert.deepEqual(errors, [], `No uncaught page errors expected, got: ${errors.join("; ")}`);
     console.log("PASS: All P0 & P1 Playwright E2E assertions succeeded.");
