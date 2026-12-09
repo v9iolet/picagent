@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import { randomUUID } from "node:crypto";
 import { fail } from "../api-errors.js";
 import { asRecord, now, ok, type AppResponse } from "../api-response.js";
@@ -8,7 +9,7 @@ import { isUuid } from "../http/validators.js";
 import type { ViralVersion } from "../repositories/viral-video-repository.js";
 import type { StudioServices } from "../services/studio-services.js";
 import type { SuitePipelineRun } from "../types.js";
-import { BatchError, prepareBatch, requiredObject, videoChannel } from "../viral-video/batch-input.js";
+import { BatchError, prepareBatch, resolveVideoReferences, requiredObject, videoChannel } from "../viral-video/batch-input.js";
 import { createViralPipeline } from "../viral-video/pipeline.js";
 import { createZipBuffer, type ZipEntryInput } from "../zip.js";
 
@@ -58,11 +59,12 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
 
   router.post(base, guarded(async ctx => {
     const key = ctx.idempotencyKey?.trim() || randomUUID();
+    const references = await resolveVideoReferences(s, asRecord(ctx.body));
     const existing = await deps.repository.findViralSuiteByIdempotencyKey(key);
     if (existing) return ok(await state(existing.id));
     const discard: string[] = [];
     try {
-      const { batch, images, name, channel } = await prepareBatch(s, ctx.body, discard);
+      const { batch, images, name, channel } = await prepareBatch(s, ctx.body, discard, references);
       const run: SuitePipelineRun = { id: randomUUID(), suiteId: batch.suiteId, idempotencyKey: key, status: "running",
         currentPhase: "viral_scripting", config: { initialName: name }, createdAt: now(), updatedAt: now(), completedAt: null,
         errorCode: null, errorMessage: null };
@@ -124,7 +126,7 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
     }
     const channel = await deps.modelSettings?.resolve("video", { channelId: String(prev.channelSnapshot.channelId), modelId: prev.modelId });
     if (!channel || channel.source.baseUrl !== prev.channelSnapshot.baseUrl) {
-      return fail("VIDEO_MODEL_NOT_CONFIGURED", 503, "任务原视频渠道不可用");
+      return fail("VIDEO_MODEL_NOT_CONFIGURED", 503, "任务原视频渠道不可用，请前往配置检查默认视频模型和原渠道");
     }
     const reopened: ViralVersion = { ...prev, status: "running", submittedAt: now(), completedAt: null, errorCode: null, errorMessage: null };
     if (!await repo.reopenVersionForSync(reopened, runs)) return fail("INVALID_VIDEO_SYNC", 409, "请检查最新版本状态后再试");
@@ -153,7 +155,9 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
   router.patch(card + "/current-version", guarded(async ({ params: p, body }) => {
     await load(p.suiteId);
     const id = asRecord(body).versionId;
-    if (!(await versions(p.suiteId, p.taskId)).some(v => v.id === id && v.status === "completed") ||
+    const version = (await versions(p.suiteId, p.taskId)).find(v => v.id === id);
+    if (!version && typeof id === "string" && workspaceOwnerId()) return fail("INVALID_CURRENT_VERSION", 404);
+    if (version?.status !== "completed" ||
         typeof id !== "string" || !await repo.setCurrentVersion(p.taskId, id)) return fail("INVALID_CURRENT_VERSION", 400);
     return ok({ currentVersionId: id });
   }));

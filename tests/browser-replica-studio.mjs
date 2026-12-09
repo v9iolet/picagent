@@ -996,16 +996,16 @@ test("爆品图复刻：进行中批次切换功能后自动恢复并继续轮�
     await page.waitForURL(/\/create\/replica$/);
     await page.getByRole("heading", { name: "爆品图复刻", level: 2, exact: true }).waitFor();
 
-    // Stale/deleted suiteId in sessionStorage is silently cleared without showing an error
+    // Stale/deleted suiteId in localStorage is silently cleared without showing an error
     await page.evaluate(() => {
-      window.sessionStorage.setItem("picagent:replica-studio:last-suite-id", "non-existent-suite-id");
+      window.localStorage.setItem("picagent:replica-studio:last-suite-id:offline", "non-existent-suite-id");
     });
     await page.reload();
     await page.getByRole("heading", { name: "爆品图复刻", level: 2, exact: true }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("suite"), null);
     assert.equal(await page.locator("[data-batch-error]").count(), 0);
     assert.equal(
-      await page.evaluate(() => window.sessionStorage.getItem("picagent:replica-studio:last-suite-id")),
+      await page.evaluate(() => window.localStorage.getItem("picagent:replica-studio:last-suite-id:offline")),
       null,
     );
   } finally {
@@ -1137,9 +1137,9 @@ test("爆品图复刻：提交请求在途时切到套图页，返回后不抢�
     const createdSuiteId = (await createRes.json()).data.suiteId;
     assert.ok(createdSuiteId);
 
-    // Wait briefly to confirm no delayed redirect occurs and sessionStorage captured the new suiteId
+    // Wait briefly to confirm no delayed redirect occurs and localStorage captured the new suiteId
     await page.waitForFunction(
-      (expectedId) => window.sessionStorage.getItem("picagent:replica-studio:last-suite-id") === expectedId,
+      (expectedId) => window.localStorage.getItem("picagent:replica-studio:last-suite-id:offline") === expectedId,
       createdSuiteId,
     );
     assert.equal(new URL(page.url()).pathname, "/create/suite");
@@ -1165,7 +1165,7 @@ test("爆品图复刻：刷新页面后恢复已选参考图、产品图、顺�
     page.evaluate(
       () =>
         new Promise((resolve) => {
-          const req = window.indexedDB.open("picagent-replica-draft", 1);
+          const req = window.indexedDB.open("picagent-drafts", 1);
           req.onupgradeneeded = () => {
             if (!req.result.objectStoreNames.contains("blobs")) {
               req.result.createObjectStore("blobs");
@@ -1237,7 +1237,7 @@ test("爆品图复刻：刷新页面后恢复已选参考图、产品图、顺�
 
   // Confirm localStorage stores metadata without base64 and IDB holds 3 blobs
   const storedRaw = await page.evaluate(() =>
-    window.localStorage.getItem("picagent:replica-studio:draft-v1"),
+    window.localStorage.getItem("picagent:replica-studio:draft-v1:offline"),
   );
   assert.ok(storedRaw, "draft metadata should be persisted in localStorage");
   assert.equal(storedRaw.includes("bytesBase64"), false, "localStorage must not contain base64 image data");
@@ -1298,7 +1298,7 @@ test("爆品图复刻：刷新页面后恢复已选参考图、产品图、顺�
 
   // Wait for IDB blobs to clear after submit
   await page.waitForFunction(
-    () => window.localStorage.getItem("picagent:replica-studio:draft-v1") === null,
+    () => window.localStorage.getItem("picagent:replica-studio:draft-v1:offline") === null,
   );
   assert.equal(await readIdbBlobCount(), 0, "IndexedDB blobs should be cleared after submit");
 
@@ -1348,7 +1348,7 @@ test("爆品图复刻：旧草稿中的资源库产品图刷新后自动忽略�
 
   // Inject a legacy persisted library product entry into localStorage, then reload
   await page.evaluate(() => {
-    const key = "picagent:replica-studio:draft-v1";
+    const key = "picagent:replica-studio:draft-v1:offline";
     const parsed = JSON.parse(window.localStorage.getItem(key) || "{}");
     parsed.products = [
       ...(parsed.products || []),

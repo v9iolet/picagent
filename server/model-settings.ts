@@ -1,3 +1,5 @@
+import { requireAuthenticatedActor } from "./auth/request-actor.js";
+import { modelChannelNetwork, PrivateModelUrlError } from "./providers/model-channel-network.js";
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { capabilityLabels, defaultImageOptions, defaultVideoOptions, type VideoOptions, MODEL_CAPABILITIES, IMAGE_QUALITIES, type ImageOptions, type ChannelModel, type ModelCapability, type ModelChannelInput, type ModelChannelSnapshot, type ModelPreferences, type ModelSettingsView } from "../shared/model-settings.js";
@@ -30,7 +32,7 @@ function normalizeBaseUrl(value: unknown) {
   try {
     if (typeof value !== "string") throw new Error();
     const url = new URL(value.trim());
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error();
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href)) throw new Error();
     return url.href.replace(/\/+$/, "");
   } catch {
     throw new SettingsError("INVALID_MODEL_CHANNEL_URL", "请填写不含凭据、查询参数和片段的 HTTP(S) 接口地址");
@@ -131,8 +133,32 @@ function view(state: ModelSettingsState): ModelSettingsView {
   };
 }
 
+async function readModelList(response: Response) {
+  const limit = 4 * 1024 * 1024;
+  const tooLarge = () => new SettingsError("MODEL_LIST_TOO_LARGE", "上游模型列表超过 4 MiB，请手动添加模型", 502);
+  if (Number(response.headers.get("content-length")) > limit) {
+    await response.body?.cancel().catch(() => undefined);
+    throw tooLarge();
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > limit) {
+      await reader.cancel().catch(() => undefined);
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks, bytes).toString("utf8");
+}
+
 export class ModelSettings {
-  constructor(private readonly repository: SettingsRepository) {}
+  constructor(private readonly repository: SettingsRepository, private readonly network = modelChannelNetwork) {}
 
   async resolve(capability: ModelCapability, reference?: { channelId: string; modelId: string }) {
     const state = await this.repository.read();
@@ -154,7 +180,7 @@ export class ModelSettings {
       const data = discovering ? await this.discoverModels(input) : view(await this.handleRequest(method, path, input));
       return { status: method === "POST" && !discovering ? 201 : 200, body: { data, requestId } };
     } catch (error) {
-      if (!(error instanceof SettingsError)) throw error;
+      if (!(error instanceof SettingsError || error instanceof PrivateModelUrlError)) throw error;
       return { status: error.status, body: { error: { code: error.code, message: error.message }, requestId } };
     }
   }
@@ -171,7 +197,7 @@ export class ModelSettings {
     const unavailable = new SettingsError("MODEL_LIST_UNAVAILABLE", "无法拉取模型列表，请检查接口地址或手动添加模型", 502);
     const invalid = new SettingsError("INVALID_MODEL_LIST", "上游返回的模型列表格式无效，请手动添加模型", 502);
     try {
-      const response = await fetch(`${providerBaseUrl(baseUrl).replace(/\/+$/, "")}/models`, {
+      const response = await this.network.fetch(`${providerBaseUrl(baseUrl).replace(/\/+$/, "")}/models`, {
         headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" },
         redirect: "error",
         signal,
@@ -186,7 +212,7 @@ export class ModelSettings {
         }
         throw unavailable;
       }
-      const text = await response.text();
+      const text = await readModelList(response);
       let payload: { data?: unknown } | null;
       try { payload = parseProviderJson(text, apiKey, invalid.code) as typeof payload; }
       catch { throw invalid; }
@@ -198,7 +224,7 @@ export class ModelSettings {
       if (payload.data.length && !ids.size) throw invalid;
       return { modelIds: [...ids] };
     } catch (error) {
-      if (error instanceof SettingsError) throw error;
+      if (error instanceof SettingsError || error instanceof PrivateModelUrlError) throw error;
       if (signal.aborted) throw new SettingsError("MODEL_LIST_TIMEOUT", "拉取模型列表超时，请重试或手动添加模型", 504);
       throw unavailable;
     }
@@ -230,6 +256,13 @@ export class ModelSettings {
       throw new SettingsError("NOT_FOUND", "请求不存在", 404);
     }
     const submitted = method === "DELETE" ? null : validateChannel(input);
+    if (submitted) {
+      try { await this.network.validate(submitted.baseUrl); }
+      catch (error) {
+        if (error instanceof PrivateModelUrlError) throw error;
+        throw new SettingsError("MODEL_CHANNEL_DNS_UNAVAILABLE", "模型渠道域名解析失败，请检查接口地址", 502);
+      }
+    }
     return this.repository.update((state) => {
       const index = state.channels.findIndex((channel) => channel.id === match?.[1]);
       const previous = state.channels[index];
@@ -246,21 +279,51 @@ export class ModelSettings {
   }
 }
 
+function settingsOwner() {
+  const actor = requireAuthenticatedActor();
+  return actor.kind === "user" ? actor.userId : null;
+}
+
+function emptySettings(): ModelSettingsState {
+  return { channels: [], preferences: { image: null, vision: null, video: null } };
+}
+
+export class MemoryModelSettingsRepository implements SettingsRepository {
+  private readonly states = new Map<string | null, ModelSettingsState>();
+  async read() { return structuredClone(this.states.get(settingsOwner()) ?? emptySettings()); }
+  async update(change: (state: ModelSettingsState) => ModelSettingsState) {
+    const owner = settingsOwner();
+    const state = change(structuredClone(this.states.get(owner) ?? emptySettings()));
+    this.states.set(owner, structuredClone(state));
+    return state;
+  }
+}
+
 export class PostgresModelSettingsRepository implements SettingsRepository {
   constructor(private readonly pool: Pool) {}
 
   async read() {
-    const result = await this.pool.query<{ state: ModelSettingsState }>("SELECT state FROM suite_workbench.model_settings WHERE singleton");
-    return result.rows[0].state;
+    const owner = settingsOwner();
+    const result = owner
+      ? await this.pool.query<{ state: ModelSettingsState }>("SELECT state FROM suite_workbench.user_model_settings WHERE user_id=$1", [owner])
+      : await this.pool.query<{ state: ModelSettingsState }>("SELECT state FROM suite_workbench.model_settings WHERE singleton");
+    return result.rows[0]?.state ?? emptySettings();
   }
 
   async update(change: (state: ModelSettingsState) => ModelSettingsState) {
+    const owner = settingsOwner();
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      const result = await client.query<{ state: ModelSettingsState }>("SELECT state FROM suite_workbench.model_settings WHERE singleton FOR UPDATE");
+      // RETURNING reads the current state while holding the inserted or conflicting row's lock.
+      const result = owner
+        ? await client.query<{ state: ModelSettingsState }>(
+          `INSERT INTO suite_workbench.user_model_settings (user_id,state) VALUES ($1,$2)
+           ON CONFLICT (user_id) DO UPDATE SET user_id=excluded.user_id RETURNING state`, [owner, emptySettings()])
+        : await client.query<{ state: ModelSettingsState }>("SELECT state FROM suite_workbench.model_settings WHERE singleton FOR UPDATE");
       const state = change(result.rows[0].state);
-      await client.query("UPDATE suite_workbench.model_settings SET state=$1 WHERE singleton", [JSON.stringify(state)]);
+      if (owner) await client.query("UPDATE suite_workbench.user_model_settings SET state=$2, updated_at=now() WHERE user_id=$1", [owner,state]);
+      else await client.query("UPDATE suite_workbench.model_settings SET state=$1 WHERE singleton", [JSON.stringify(state)]);
       await client.query("COMMIT");
       return state;
     } catch (error) {

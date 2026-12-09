@@ -1,8 +1,10 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import { randomUUID } from "node:crypto";
 import type { BaseGenerationAttemptInput, BaseGenerationSuccessInput, BaseImageVersion, GenerationAttempt, InputImage, Suite, SuiteOrigin, SuiteRepository } from "../types.js";
 
 export class MemorySuiteRepository implements SuiteRepository {
   private suites = new Map<string, Suite>();
+  private readonly owners = new Map<string, string | null>();
   private images = new Map<string, InputImage>();
   private suiteIdempotency = new Map<string, string>();
   private imageIdempotency = new Map<string, InputImage>();
@@ -10,42 +12,51 @@ export class MemorySuiteRepository implements SuiteRepository {
   private generationIdempotency = new Map<string, string>();
   private versions = new Map<string, BaseImageVersion>();
 
+  countOwned(userId: string) {
+    return [...this.suites.keys()].filter(id => this.owners.get(id) === userId).length;
+  }
+
   async createSuite(name: string, idempotencyKey?: string, origin: SuiteOrigin = "suite_studio", id: string = randomUUID()) {
     const scope = origin === "aplus" || origin === "viral_video" ? origin : "suite";
-    const key = idempotencyKey ? JSON.stringify([scope, idempotencyKey]) : undefined;
+    const key = idempotencyKey ? JSON.stringify([workspaceOwnerId(), scope, idempotencyKey]) : undefined;
     const existingId = key ? this.suiteIdempotency.get(key) : undefined;
     const existing = existingId ? this.suites.get(existingId) : undefined;
     if (existing) return existing;
     const now = new Date().toISOString();
     const suite = { id, name, status: "draft" as const, origin, createdAt: now, updatedAt: now };
+    this.owners.set(suite.id, workspaceOwnerId());
     this.suites.set(suite.id, suite);
     if (key) this.suiteIdempotency.set(key, suite.id);
     return suite;
   }
-  async listSuites() { return [...this.suites.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)); }
-  async getSuite(id: string) { return this.suites.get(id) ?? null; }
+  async listSuites() { return [...this.suites.values()].filter(suite => this.owners.get(suite.id) === workspaceOwnerId()).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)); }
+  async listOwnedSuiteIdsIncludingDeleted() {
+    const owner = workspaceOwnerId();
+    return [...this.owners].filter(([, ownerId]) => ownerId === owner).map(([suiteId]) => suiteId);
+  }
+  async getSuite(id: string) { return this.owners.get(id) === workspaceOwnerId() ? this.suites.get(id) ?? null : null; }
   async findAplusSuiteByIdempotencyKey(key: string) {
-    const id = this.suiteIdempotency.get(JSON.stringify(["aplus", key]));
+    const id = this.suiteIdempotency.get(JSON.stringify([workspaceOwnerId(), "aplus", key]));
     return id ? this.getSuite(id) : null;
   }
   async findViralSuiteByIdempotencyKey(key: string) {
-    const id = this.suiteIdempotency.get(JSON.stringify(["viral_video", key]));
+    const id = this.suiteIdempotency.get(JSON.stringify([workspaceOwnerId(), "viral_video", key]));
     return id ? this.getSuite(id) : null;
   }
   async renameSuite(suiteId: string, name: string, expectedName?: string) {
-    const suite = this.suites.get(suiteId);
+    const suite = await this.getSuite(suiteId);
     if (!suite || (expectedName !== undefined && suite.name !== expectedName)) return null;
     const updated: Suite = { ...suite, name: name.trim(), updatedAt: new Date().toISOString() };
     this.suites.set(suiteId, updated);
     return updated;
   }
   async deleteSuite(suiteId: string) {
-    if (!this.suites.has(suiteId)) return null;
+    if (!await this.getSuite(suiteId)) return null;
     this.suites.delete(suiteId);
     return { id: suiteId };
   }
   async updateSuiteStyleOverride(suiteId: string, styleOverride: string | null) {
-    const suite = this.suites.get(suiteId);
+    const suite = await this.getSuite(suiteId);
     if (!suite) return null;
     const now = new Date().toISOString();
     const cleaned = styleOverride?.trim() ? styleOverride.trim() : null;
@@ -57,6 +68,7 @@ export class MemorySuiteRepository implements SuiteRepository {
   async getInputImage(suiteId: string, inputImageId: string) { const image = this.images.get(inputImageId); return image?.suiteId === suiteId ? image : null; }
   async hasInputImageHash(suiteId: string, sha256: string) { return [...this.images.values()].some((image) => image.suiteId === suiteId && image.sha256 === sha256); }
   async createInputImage(input: Omit<InputImage, "originalPreviewUrl" | "thumbnailPreviewUrl">, idempotencyKey?: string) {
+    if (idempotencyKey) idempotencyKey = JSON.stringify([workspaceOwnerId(), input.suiteId, idempotencyKey]);
     if (idempotencyKey && this.imageIdempotency.has(idempotencyKey)) return this.imageIdempotency.get(idempotencyKey)!;
     if ([...this.images.values()].some((image) => image.suiteId === input.suiteId && image.ordinal === input.ordinal)) throw new Error("DUPLICATE_ORDINAL");
     if ([...this.images.values()].some((image) => image.suiteId === input.suiteId && image.sha256 === input.sha256)) throw new Error("DUPLICATE_IMAGE");

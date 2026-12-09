@@ -1,3 +1,5 @@
+import { getCurrentActor } from "../auth/request-actor.js";
+import { fail } from "../api-errors.js";
 import { MemoryViralVideoRepository } from "../repositories/memory-viral-video-repository.js";
 import { createSuitePipeline } from "../suite-pipeline.js";
 import { createAplusPlanningApi } from "../aplus/aplus-planning-api.js";
@@ -32,9 +34,9 @@ export function createStudioServices(deps: StudioDependencies, request: (
   const viralVideoRepository = deps.viralVideoRepository ?? new MemoryViralVideoRepository();
   const replicaRepository = deps.replicaRepository ?? new MemoryReplicaRepository();
   const productCardRepository = deps.productCardRepository ?? new MemoryProductCardRepository();
-  const productCards = createProductCardsApi({ productCards: productCardRepository, storage: deps.storage });
   const productOnboardingRepository =
     deps.productOnboardingRepository ?? new MemoryProductOnboardingRepository();
+  const productCards = createProductCardsApi({ productCards: productCardRepository, sessions: productOnboardingRepository, storage: deps.storage });
   const productOnboarding = createProductOnboardingApi({
     sessions: productOnboardingRepository,
     productCards: productCardRepository,
@@ -47,17 +49,33 @@ export function createStudioServices(deps: StudioDependencies, request: (
   const reverseRepository = deps.reverseRepository ?? new MemoryReverseRepository();
   if (deps.libraryRepository instanceof MemoryLibraryRepository) {
     deps.libraryRepository.bindSources({
+      suiteRepository: deps.repository,
       taskRepository: deps.taskRepository,
       imageEditorApi: deps.imageEditorApi,
     });
   }
+
+  deps.imageEditorApi?.setRootAccess?.(async (cardId, versionId) => {
+    const tasks = deps.taskRepository;
+    const task = await tasks?.getTask(cardId);
+    if (!tasks || !task || !await deps.repository.getSuite(task.suiteId)) return false;
+    return !versionId || (await tasks.listTaskVersions(cardId)).versions.some(version => version.id === versionId);
+  });
 
   const planning = createPlanServices(deps, categoryPromptRepository);
   const { loadSuiteImageEditChildren, clearReplicaCardFinalLocks } = createTaskLineage(deps);
   const createTaskBatch = createTaskGeneration(deps, {
     resolveImage, pipelineRepository, replicaRepository, reverseRepository, clearReplicaCardFinalLocks,
   });
+  async function missingCreationModel() {
+    if (getCurrentActor().kind !== "user" || !deps.modelSettings) return null;
+    for (const capability of ["vision", "image"] as const) {
+      if (!await deps.modelSettings.resolve(capability)) return fail(capability === "vision" ? "VISION_MODEL_NOT_CONFIGURED" : "IMAGE_MODEL_NOT_CONFIGURED", 503);
+    }
+    return null;
+  }
   const pipeline = createSuitePipeline({
+    missingCreationModel,
     repository: deps.repository, storage: deps.storage, platformRepository: deps.platformRepository,
     promptRepository: deps.promptRepository, planRepository: deps.planRepository, taskRepository: deps.taskRepository,
     viralVideoRepository,
@@ -66,6 +84,7 @@ export function createStudioServices(deps: StudioDependencies, request: (
     startListingCopy: listing.startPipeline, appendConfirmedSnapshot: planning.appendConfirmedSnapshot, loadSuiteImageEditChildren, request,
   });
   const replicaPipeline = createReplicaPipeline({
+    missingCreationModel,
     repository: deps.repository,
     storage: deps.storage,
     replicaRepository,
@@ -84,6 +103,7 @@ export function createStudioServices(deps: StudioDependencies, request: (
     getPublishedVersion: (versionId: string, stage: PromptStage) => observedPromptLoad(promptRepository, versionId, stage),
   };
   const aplusPlanning = createAplusPlanningApi({
+    missingCreationModel,
     repository: deps.repository,
     storage: deps.storage,
     pipelines: pipelineRepository,

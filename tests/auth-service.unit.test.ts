@@ -59,23 +59,31 @@ test("captcha codes use the configured alphabet, hash the challenge ID and rende
 
 test("environment defaults, explicit password sync and TTL parsing", () => {
   assert.deepEqual(loadAuthServiceOptionsFromEnv({}), {
-    adminUsername: "admin", adminPassword: "woshisheng_666", syncAdminPassword: false, captchaTtlSeconds: 180,
+    emailCodeTtlSeconds: 300, emailCodeCooldownSeconds: 90, emailCodeDailyLimit: 10, adminUsername: "admin", adminPassword: "woshisheng_666", syncAdminPassword: false, captchaTtlSeconds: 180,
     sessionTtlHours: 168, cookieName: "picagent_session", cookieSecure: "auto", maxLoginFailures: 10, rateLimitWindowMs: 300000,
   });
   const options = loadAuthServiceOptionsFromEnv({
     AUTH_ADMIN_USERNAME: " ops ", AUTH_ADMIN_PASSWORD: " password ", AUTH_CAPTCHA_TTL_SECONDS: "45",
+    AUTH_EMAIL_CODE_TTL_SECONDS: "240", AUTH_EMAIL_CODE_COOLDOWN_SECONDS: "75", AUTH_EMAIL_CODE_DAILY_LIMIT: "8",
     AUTH_SESSION_TTL_HOURS: "3", AUTH_COOKIE_SECURE: "false",
   });
   assert.equal(options.adminUsername, "ops");
   assert.equal(options.adminPassword, "password");
   assert.equal(options.syncAdminPassword, true);
+  assert.equal(options.emailCodeTtlSeconds, 240);
+  assert.equal(options.emailCodeCooldownSeconds, 75);
+  assert.equal(options.emailCodeDailyLimit, 8);
   assert.equal(options.captchaTtlSeconds, 45);
   assert.equal(options.sessionTtlHours, 3);
   assert.equal(options.cookieSecure, false);
   const invalid = loadAuthServiceOptionsFromEnv({
+    AUTH_EMAIL_CODE_TTL_SECONDS: "0", AUTH_EMAIL_CODE_COOLDOWN_SECONDS: "1.5", AUTH_EMAIL_CODE_DAILY_LIMIT: "invalid",
     AUTH_ADMIN_PASSWORD: " ", AUTH_CAPTCHA_TTL_SECONDS: "-2", AUTH_SESSION_TTL_HOURS: "0.5", AUTH_COOKIE_SECURE: "true",
   });
   assert.equal(invalid.syncAdminPassword, false);
+  assert.equal(invalid.emailCodeTtlSeconds, 300);
+  assert.equal(invalid.emailCodeCooldownSeconds, 90);
+  assert.equal(invalid.emailCodeDailyLimit, 10);
   assert.equal(invalid.captchaTtlSeconds, 180);
   assert.equal(invalid.sessionTtlHours, 168);
   assert.equal(invalid.cookieSecure, true);
@@ -91,6 +99,14 @@ test("admin initialization preserves the existing password unless synchronizatio
   const updated = await repo.findUserByUsername(credentials.username);
   assert.equal(updated?.id, before.id);
   assert.ok(updated && verifyPassword("changed", updated.passwordHash));
+});
+
+test("默认管理员用户名已被普通用户占用时，启动不会将该用户作为历史工作区的归属人", async () => {
+  const repo = new MemoryAuthRepository();
+  const user = await repo.createUser("owner", null, "owner@example.org", "original", new Date());
+  const service = new AuthService(repo, { adminUsername: "OWNER", adminPassword: "changed", syncAdminPassword: true });
+  await assert.rejects(service.ensureDefaultAdmin(), /默认管理员用户名/);
+  assert.deepEqual(await repo.findUserByUsername("owner"), user);
 });
 
 test("required fields are checked before consumption and only a single parallel login succeeds", async () => {
@@ -143,7 +159,7 @@ test("session cookies expose only the user, touch after five minutes, expire and
   const { service, repo, login, advance } = await fixture({ sessionTtlHours: 1 });
   const result = await login({ isSecureRequest: true });
   assert.ok(result.ok);
-  assert.deepEqual(Object.keys(result.user).sort(), ["id", "role", "username"]);
+  assert.deepEqual(Object.keys(result.user).sort(), ["displayName", "email", "emailVerified", "id", "role", "username"]);
   assert.match(result.setCookie, /^picagent_session=[a-f0-9]{64}; HttpOnly; SameSite=Lax; Path=\/; Max-Age=3600; Secure$/);
   assert.equal(Date.parse(result.expiresAt), start + 3600_000);
   const pair = result.setCookie.split(";")[0];
@@ -184,5 +200,32 @@ test("Secure follows the first forwarded protocol or an explicit override on bot
         assert.equal(cookie.endsWith("; Secure"), mode === "auto" ? https : mode);
       }
     }
+  }
+});
+
+test("a failed email delivery rolls back issuance and the caller can immediately retry", async () => {
+  let attempts = 0;
+  const { service } = await fixture({
+    emailSender: { async send() { if (++attempts === 1) throw new Error("delivery failed"); } },
+  });
+  async function send() {
+    const { captchaId } = await service.createCaptcha();
+    return service.sendCode({ purpose: "register", email: "test@example.org", captchaId, captchaCode: credentials.captchaCode }, {});
+  }
+  await assert.rejects(send(), /delivery failed/);
+  assert.deepEqual(await send(), { sent: true, cooldownSeconds: 90 });
+  assert.equal(attempts, 2);
+});
+
+test("失效的默认管理员无法接收历史数据，启动时也不会同步它的密码", async () => {
+  for (const archived of [false, true]) {
+    const repo = new MemoryAuthRepository();
+    const service = new AuthService(repo, { adminUsername: "root", adminPassword: "original-password", syncAdminPassword: true });
+    const id = await service.ensureDefaultAdmin();
+    assert.ok(id);
+    const before = await repo.findUserByUsername("root");
+    await repo.transaction(tx => archived ? tx.softDeleteUser(id, new Date()) : tx.changeStatus(id, "disabled", new Date()));
+    await assert.rejects(service.ensureDefaultAdmin(), /默认管理员已禁用或删除/);
+    assert.equal((await repo.findUserByUsername("root"))?.passwordHash, before?.passwordHash);
   }
 });

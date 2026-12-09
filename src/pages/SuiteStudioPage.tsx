@@ -1,3 +1,8 @@
+import { usePendingOriginals } from "../hooks/usePendingOriginals";
+import { useGuestPreview } from "../components/GuestPreviewEmptyState";
+import { scopedStorage } from "../lib/draft-scope";
+import { useDraftScope, useStudioStore } from "../context/DraftBoundary";
+import { ModelSettingsMessage } from "./shared";
 import { usePolling } from "../hooks/usePolling";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -6,7 +11,7 @@ import {
   type ApiImage,
 } from "../api/client";
 import { defaultImageOptions } from "../../shared/model-settings";
-import { useModelSettings, usePlatforms } from "../context/AppConfigContext";
+import { modelSettingsReadNotice, useModelSettings, usePlatforms } from "../context/AppConfigContext";
 import { productNameFor } from "../../shared/product-name";
 import { AppShell } from "../components/AppShell";
 import {
@@ -20,8 +25,7 @@ import { BatchResults } from "../components/suite-studio/BatchResults";
 import { SuiteEmptyState } from "../components/suite-studio/SuiteEmptyState";
 import {
   isConfigDirty,
-  saveLastSuiteId,
-  suiteWorkspaceStore,
+  createSuiteWorkspaceStore, type SuiteWorkspaceStore,
 } from "../components/suite-studio/suite-draft-store";
 import {
   currentImageOptions,
@@ -54,7 +58,7 @@ function isActiveNonTerminalFeedItem(
   );
 }
 
-function readInitialWorkspace(suiteId?: string, initialProductCardId?: string) {
+function readInitialWorkspace(suiteWorkspaceStore: SuiteWorkspaceStore, suiteId?: string, initialProductCardId?: string) {
   if (!suiteId && initialProductCardId) {
     return {
       active: undefined as string | undefined,
@@ -128,12 +132,17 @@ export function SuiteStudioPage({
   initialProductCardId?: string;
   navigate: (path: string, options?: { replace?: boolean }) => void;
 }) {
-  const boot = useRef(readInitialWorkspace(suiteId, initialProductCardId));
+  const pending = usePendingOriginals("suite-studio");
+  const scope = useDraftScope();
+  const { guest, allowAction } = useGuestPreview();
+  const suiteWorkspaceStore = useStudioStore("suite-studio", () => createSuiteWorkspaceStore(scopedStorage(scope)));
+  const boot = useRef(readInitialWorkspace(suiteWorkspaceStore, suiteId, initialProductCardId));
   const [config, setConfig] = useState<Config>(() => boot.current.config),
     [configDirty, setConfigDirty] = useState<boolean>(() => boot.current.configDirty);
   const { platforms: profiles, error: platformsError } = usePlatforms();
-  const { modelSettings, error: settingsError } = useModelSettings();
-  const options = modelSettings ? currentImageOptions(modelSettings) : defaultImageOptions("");
+  const settings = useModelSettings();
+  const { modelSettings, error: settingsError } = settings;
+  const options = modelSettings?.preferences.image ? currentImageOptions(modelSettings) : defaultImageOptions("", { preview: scope !== "offline" });
   const [images, setImages] = useState<ApiImage[]>(() => boot.current.images),
     [clone, setClone] = useState<boolean>(() => boot.current.clone),
     [busy, setBusy] = useState(false),
@@ -216,6 +225,10 @@ export function SuiteStudioPage({
     setConfig((prev) => {
       const next = { ...prev, ...update };
       const targetSuiteId = currentSuiteId ?? null;
+      if (guest && !isConfigDirty({ ...next, sellingPoints: next.sellingPoints.trim() }, profiles.find(p => p.name === "Amazon")?.code ?? profiles[0]?.code)) {
+        suiteWorkspaceStore.clear();
+        return next;
+      }
       suiteWorkspaceStore.updateConfig(next, {
         suiteId: targetSuiteId,
         markDirty: true,
@@ -395,7 +408,7 @@ export function SuiteStudioPage({
       return;
     }
 
-    if (!targetId && skipDefaultFeed.current) {
+    if (!targetId && (guest || pending.entries.length || skipDefaultFeed.current)) {
       skipDefaultFeed.current = false;
       hydrated.current = undefined;
       applyState(null);
@@ -622,6 +635,7 @@ export function SuiteStudioPage({
   };
 
   const startNewSuite = () => {
+    pending.clear();
     suiteWorkspaceStore.clear();
     cardCheckSeq.current += 1;
     hydrated.current = undefined;
@@ -658,6 +672,7 @@ export function SuiteStudioPage({
     setBusy(true);
     setNotice("");
     try {
+      if (!currentSuiteId && scope !== "offline") { await pending.add(files); return; }
       let id = currentSuiteId;
       let nextImages = [...images];
       if (!id) {
@@ -697,14 +712,34 @@ export function SuiteStudioPage({
   };
 
   const generate = async () => {
-    if (!currentSuiteId || !images.length || busy) return;
-    const sourceSuiteId = currentSuiteId;
-    const sourceImages = [...images];
+    if (!allowAction(navigate) || busy) return;
+    if (scope !== "offline") {
+      const reason = modelSettingsReadNotice(settings) ||
+        ((!modelSettings?.preferences.image || !modelSettings.preferences.vision) ? "请先配置默认视觉与生图模型" : "");
+      if (reason) {
+        setNotice(reason);
+        if (settings.error) void settings.refreshModelSettings();
+        return;
+      }
+    }
+    let sourceSuiteId = currentSuiteId;
+    let sourceImages = [...images];
     const submitConfig = { ...effective };
     const isCloneRun = clone;
     setBusy(true);
     setNotice("");
     try {
+      if (!sourceSuiteId && pending.entries.length) {
+        const result = await pending.upload(productNameFor(effective.sellingPoints, pending.entries[0].filename));
+        sourceSuiteId = result.suiteId;
+        sourceImages = result.images;
+        suiteWorkspaceStore.updateConfig(config, { suiteId: sourceSuiteId });
+        suiteWorkspaceStore.setMemoryCache({ suiteId: sourceSuiteId, state: null, images: sourceImages });
+        setImages(sourceImages);
+        route(sourceSuiteId);
+        pending.clear();
+      }
+      if (!sourceSuiteId || !sourceImages.length) return;
       if (!isCloneRun) {
         const nextName =
           submitConfig.productCardId && submitConfig.productCardSummary?.name
@@ -719,7 +754,7 @@ export function SuiteStudioPage({
         submitConfig,
       );
       suiteWorkspaceStore.hydrateFromServer(result.suiteId, submitConfig, true);
-      saveLastSuiteId(result.suiteId);
+
 
       const canUpdateUi = () =>
         mountedRef.current && window.location.pathname.startsWith("/create/suite");
@@ -738,7 +773,7 @@ export function SuiteStudioPage({
         images: latest.inputImages,
       });
       suiteWorkspaceStore.hydrateFromServer(latest.suite.id, fromRun(latest.pipeline), true);
-      saveLastSuiteId(latest.suite.id);
+
 
       if (canUpdateUi()) {
         applyState(latest, seq);
@@ -780,14 +815,15 @@ export function SuiteStudioPage({
           update={patch}
           platforms={profiles}
           options={options}
-          images={images}
+          images={currentSuiteId ? images : pending.images}
+          reorder={!currentSuiteId ? pending.reorder : undefined}
           busy={busy}
           canUpload={!clone}
           upload={(files) => void upload(files)}
           onUploadError={setNotice}
           generate={() => void generate()}
           remove={async (im) => {
-            if (!currentSuiteId) return;
+            if (!currentSuiteId) { pending.remove(im.id); return; }
             setBusy(true);
             try {
               if (!clone) await suiteApi.removeInputImage(currentSuiteId, im.id);
@@ -822,9 +858,10 @@ export function SuiteStudioPage({
               )}
             </div>
           </div>
+          {pending.storageError && <p role="alert">{pending.storageError}</p>}
           {notice && (
             <div className="ss-note" role="alert">
-              {notice}
+              <ModelSettingsMessage message={notice} />
               <button onClick={() => setNotice("")} aria-label="关闭提示">
                 ×
               </button>

@@ -1,3 +1,5 @@
+import { seedVersions } from "./workspace-isolation-fixture.js";
+import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSuiteStudioApp, type AppResponse } from "../server/app.js";
@@ -17,11 +19,11 @@ const editorUpload = "/api/image-editor/sessions/parent/versions/source/restore-
 const credentials = { username: "admin", password: "fixture password", captchaCode: "AB2Z" };
 const anonymous = { authEnabled: true, authenticated: false, user: null };
 
-function studio(authService?: AuthService, repository = new MemorySuiteRepository()) {
+function studio(authService?: AuthService, repository = new MemorySuiteRepository(), taskRepository = new MemoryTaskRepository()) {
   const storage = new MemoryStorage();
   const editor = new ImageEditorService(new MemoryImageEditorRepository(), async () => null, storage, async () => null);
   return createSuiteStudioApp({
-    repository, storage, imageEditorApi: createImageEditorApi(editor), authService, trustProxy: "auto",
+    repository, taskRepository, storage, imageEditorApi: createImageEditorApi(editor), authService, trustProxy: "auto",
   });
 }
 
@@ -45,7 +47,9 @@ async function fixture(repository?: MemorySuiteRepository) {
     now: () => new Date(time), generateCaptchaCode: () => credentials.captchaCode,
   });
   await service.ensureDefaultAdmin();
-  const app = studio(service, repository);
+  const suites = repository ?? new MemorySuiteRepository();
+  const tasks = new MemoryTaskRepository();
+  const app = studio(service, suites, tasks);
   async function captcha() {
     const response = await app.request("GET", "/api/auth/captcha?refresh=1");
     assert.equal(response.headers?.["cache-control"], "no-store");
@@ -55,8 +59,22 @@ async function fixture(repository?: MemorySuiteRepository) {
     return dispatchJsonRequest(app.request, "POST", new URL("http://localhost/api/auth/login"), headers,
       Buffer.from(JSON.stringify({ ...credentials, ...body })), meta);
   }
-  return { app, captcha, login, advance(ms: number) { time += ms; } };
+  return { app, captcha, login, service, suites, tasks, advance(ms: number) { time += ms; } };
 }
+
+test("HTTP 方法大小写统一，会话快照每次请求只读取一次", async t => {
+  const { app, captcha, login, service } = await fixture();
+  const loginResult = await login({ captchaId: await captcha() });
+  const headers = { cookie: loginResult.headers!["set-cookie"].split(";")[0] };
+  const spy = t.mock.method(service, "authenticateHeaders");
+  const path = "/api/auth/session?refresh=1";
+  const direct = await app.request("GET", path, { headers });
+  assert.equal(spy.mock.callCount(), 1);
+  const http = await app.requestHttp("get", new URL(path, "http://localhost"), headers, async () => assert.fail("GET 不应读取请求体"));
+  assert.ok(http);
+  assert.deepEqual(data(http), data(direct));
+  assert.equal(spy.mock.callCount(), 2);
+});
 
 test("without an auth service the offline app stays signed in and business routes stay accessible", async () => {
   const app = studio();
@@ -71,13 +89,13 @@ test("without an auth service the offline app stays signed in and business route
   assert.deepEqual(logout.headers, { "cache-control": "no-store" });
 });
 
-test("only exact public auth routes are open, including before multipart parsing and direct file access", async () => {
+test("private routes require a session, including before multipart parsing and direct file access", async () => {
   const { app } = await fixture();
   const session = await app.request("GET", "/api/auth/session?refresh=1");
   assert.deepEqual(data(session), anonymous);
   assert.equal(session.headers?.["cache-control"], "no-store");
   for (const path of [
-    "/api/suites", "/api/platforms", "/api/model-settings", "/api/product-cards", "/api/listing-copies",
+    "/api/suites", "/api/model-settings", "/api/product-cards", "/api/listing-copies",
     "/api/product-onboarding/sessions", "/api/image-editor/capabilities", "/api/health", "/api/unknown",
     "/api/suites/s/input-images/i/original", "/api/suites/s/input-images/i/preview/original",
     "/api/suites/s/delivery/export", "/api/auth/session/", "/api/auth/session/extra", "/api/auth/login", "/api/auth/logout",
@@ -156,12 +174,12 @@ test("login rejects invalid, replayed and expired challenges, then limits passwo
 });
 
 test("the session cookie unlocks API reads, three file uploads and the original preview until logout", async () => {
-  const { app, captcha, login } = await fixture();
+  const { app, captcha, login, suites, tasks } = await fixture();
   const peer = { remoteAddress: "203.0.113.24" };
   const result = await login({ captchaId: ` ${await captcha()} `, isSecureRequest: true }, { "X-Forwarded-Proto": "https" }, peer);
   const signedIn = data<{ authenticated: boolean; expiresAt: string; user: { id: string; username: string; role: string } }>(result);
   assert.deepEqual(signedIn, {
-    authenticated: true, user: { id: signedIn.user.id, username: "admin", role: "admin" }, expiresAt: "2026-01-08T00:00:00.000Z",
+    authenticated: true, user: { id: signedIn.user.id, displayName: null, email: null, emailVerified: false, username: "admin", role: "admin" }, expiresAt: "2026-01-08T00:00:00.000Z",
   });
   assert.equal(result.headers?.["cache-control"], "no-store");
   const cookie = result.headers?.["set-cookie"] ?? "";
@@ -178,10 +196,13 @@ test("the session cookie unlocks API reads, three file uploads and the original 
   const bytes = Buffer.from(await encoded.arrayBuffer());
   const uploadHeaders = { ...headers, "content-type": encoded.headers.get("content-type")! };
   const suiteUpload = `/api/suites/${suite.id}/input-images`;
-  const uploaded = await dispatchInputImageUpload(app, suiteUpload, bytes, uploadHeaders);
+  const uploaded = await app.requestHttp("post", new URL(suiteUpload, "http://localhost"), uploadHeaders, async () => bytes);
   assert.ok(uploaded);
   const { id: imageId } = data<{ id: string }>(uploaded, 201);
-  for (const path of [listingUpload, editorUpload]) {
+  const editSuite = data<{ id: string }>(await app.request("POST", "/api/suites", { headers, body: { name: "编辑" } }), 201);
+  const source = await seedVersions(editSuite.id, suites, tasks, new MemoryImageEditorRepository(), new MemoryStorage(), "fixture");
+  const ownedUpload = `/api/image-editor/sessions/${source.taskId}/versions/${source.versionId}/restore-inputs`;
+  for (const path of [listingUpload, ownedUpload]) {
     const response = await dispatchInputImageUpload(app, path, bytes, uploadHeaders);
     assert.ok(response);
     data(response, 201);
@@ -212,4 +233,189 @@ test("AUTH_TRUST_PROXY decides which peers can supply the client address and HTT
     }
   }
   assert.equal(authRequestMeta({}, { encrypted: true }, false).isSecureRequest, true);
+});
+
+async function emailFixture() {
+  let time = Date.UTC(2026, 0, 1);
+  const mail: { email: string; code: string }[] = [];
+  const service = new AuthService(new MemoryAuthRepository(), {
+    ...loadAuthServiceOptionsFromEnv({}), adminPassword: credentials.password, generateCaptchaCode: () => credentials.captchaCode,
+    now: () => new Date(time), emailSender: { async send(email, _purpose, code) { mail.push({ email, code }); } },
+  });
+  await service.ensureDefaultAdmin();
+  const app = studio(service);
+  async function post(path: string, body: Record<string, unknown>, cookie = "") {
+    const response = await app.request("POST", "/api/auth/" + path, { body, headers: { cookie } });
+    assert.equal(response.headers?.["cache-control"], "no-store");
+    return response;
+  }
+  async function challenge() {
+    const { captchaId } = data<{ captchaId: string }>(await app.request("GET", "/api/auth/captcha"));
+    return { captchaId, captchaCode: credentials.captchaCode };
+  }
+  async function send(purpose: string, email: string, cookie = "") {
+    return post("email/send-code", { purpose, email, ...await challenge() }, cookie);
+  }
+  async function login(identifier: string, password: string) {
+    return post("login", { identifier, password, ...await challenge() });
+  }
+  return { app, mail, send, post, challenge, login, advance(ms: number) { time += ms; } };
+}
+
+function cookieOf(response: AppResponse) {
+  assert.match(response.headers?.["set-cookie"] ?? "", /picagent_session=.*; HttpOnly/);
+  return response.headers!["set-cookie"].split(";")[0];
+}
+
+test("OTP issuance consumes captcha, enforces cooldown, expiry, supersession and five attempts", async () => {
+  const { post, send, challenge, advance, mail } = await emailFixture();
+  const email = "reader@example.org";
+  const body = { email, username: "reader", password: "reader-password" };
+  const register = (emailCode: string) => post("register", { ...body, emailCode });
+  assertError(await post("email/send-code", { purpose: "register", email }), 400, "CAPTCHA_REQUIRED");
+  const captcha = await challenge();
+  assertError(await post("email/send-code", { ...captcha, captchaCode: "bad", email, purpose: "register" }), 400, "INVALID_CAPTCHA");
+  assertError(await post("email/send-code", { ...captcha, email, purpose: "register" }), 400, "INVALID_CAPTCHA");
+  assert.equal(mail.length, 0);
+  assert.deepEqual(data(await send("register", email)), { sent: true, cooldownSeconds: 90 });
+  const first = mail[0].code;
+  assert.match(first, /^\d{6}$/);
+  const limited = await send("register", email.toUpperCase());
+  assertError(limited, 429, "EMAIL_CODE_COOLDOWN");
+  assert.equal("error" in limited.body && limited.body.error.details?.retryAfterSeconds, 90);
+  advance(600000);
+  assertError(await register(first), 400, "EMAIL_CODE_EXPIRED");
+  data(await send("register", email));
+  const second = mail[1].code;
+  const wrong = second === "000000" ? "000001" : "000000";
+  for (const attempt of await Promise.all(Array.from({ length: 5 }, () => register(wrong)))) {
+    assertError(attempt, 400, "INVALID_EMAIL_CODE");
+  }
+  assertError(await register(second), 400, "INVALID_EMAIL_CODE");
+  advance(90000);
+  data(await send("register", email));
+  const fresh = mail[2].code;
+  advance(90000);
+  data(await send("register", email));
+  if (fresh !== mail[3].code) assertError(await register(fresh), 400, "INVALID_EMAIL_CODE");
+  assert.equal((await register(mail[3].code)).status, 201);
+});
+
+test("reset requests for unknown emails consume the same cooldown and IP budget without delivery", async () => {
+  const { send, advance, mail } = await emailFixture();
+  assert.deepEqual(data(await send("reset_password", "absent@example.org")), { sent: true, cooldownSeconds: 90 });
+  assertError(await send("reset_password", "absent@example.org"), 429, "EMAIL_CODE_COOLDOWN");
+  for (let i = 0; i < 8; i++) data(await send("reset_password", i + "@example.org"));
+  advance(599999);
+  assertError(await send("reset_password", "next@example.org"), 429, "TOO_MANY_EMAIL_CODE_REQUESTS");
+  advance(1);
+  data(await send("reset_password", "next@example.org"));
+  assert.equal(mail.length, 0);
+});
+
+test("registration signs in, both identifiers log in and password recovery revokes all cookies", async () => {
+  const { app, send, post, login, mail } = await emailFixture();
+  const email = "reader@example.org";
+  const username = "Reader-1";
+  const password = "reader-password";
+  data(await send("register", email));
+  const registered = await post("register", { email: email.toUpperCase(), username, password, emailCode: mail[0].code, displayName: " 读者 " });
+  const { user } = data<{ user: { id: string } }>(registered, 201);
+  assert.deepEqual(user, { id: user.id, username, displayName: "读者", role: "user", email, emailVerified: true });
+  const cookies = [cookieOf(registered), cookieOf(await login(email.toUpperCase(), password)), cookieOf(await login(username.toLowerCase(), password))];
+  for (const cookie of cookies) assert.equal((await app.request("GET", "/api/suites", { headers: { cookie } })).status, 200);
+  assert.deepEqual(data(await send("reset_password", email)), { sent: true, cooldownSeconds: 90 });
+  const reset = { email, newPassword: "new-password", emailCode: mail[1].code };
+  const results = await Promise.all([post("password/reset", reset), post("password/reset", reset)]);
+  assert.equal(results.filter(r => r.status === 200).length, 1);
+  assertError(results.find(r => r.status !== 200)!, 400, "INVALID_EMAIL_CODE");
+  for (const cookie of cookies) assertError(await app.request("GET", "/api/suites", { headers: { cookie } }), 401, "UNAUTHORIZED");
+  assertError(await login(email, password), 401, "INVALID_CREDENTIALS");
+  cookieOf(await login(email, reset.newPassword));
+});
+
+test("admin binds a first email and changes password with only the current session retained", async () => {
+  const { app, send, post, login, mail } = await emailFixture();
+  const email = "operator@example.org";
+  const current = cookieOf(await login("ADMIN", credentials.password));
+  const password = "changed-password";
+  const change = (currentPassword: string, newPassword: string, emailCode?: string) =>
+    post("password/change", { currentPassword, newPassword, emailCode }, current);
+  assertError(await post("email/bind", { email }), 401, "UNAUTHORIZED");
+  assertError(await post("password/change", {}), 401, "UNAUTHORIZED");
+  assertError(await send("bind_email", email), 401, "UNAUTHORIZED");
+  assertError(await send("change_password", email, current), 400, "USER_EMAIL_NOT_BOUND");
+  assertError(await change("wrong", password), 401, "INVALID_CURRENT_PASSWORD");
+  assertError(await change(credentials.password, credentials.password), 400, "SAME_PASSWORD");
+  data(await change(credentials.password, password));
+  const other = cookieOf(await login("admin", password));
+  data(await send("bind_email", email, current));
+  const bound = data<{ user: { email: string } }>(await post("email/bind", { email, emailCode: mail[0].code }, current));
+  assert.equal(bound.user.email, email);
+  assertError(await app.request("GET", "/api/suites", { headers: { cookie: other } }), 401, "UNAUTHORIZED");
+  const second = cookieOf(await login(email, password));
+  assertError(await change(password, "updated-password"), 400, "EMAIL_CODE_REQUIRED");
+  data(await send("change_password", "elsewhere@example.org", current));
+  assert.equal(mail[1].email, email);
+  assert.deepEqual(data(await change(password, "updated-password", mail[1].code)), { changed: true });
+  assertError(await app.request("GET", "/api/suites", { headers: { cookie: second } }), 401, "UNAUTHORIZED");
+  assert.equal((await app.request("GET", "/api/suites", { headers: { cookie: current } })).status, 200);
+});
+
+test("registration validates inputs before consuming a code and rejects occupied case variants", async () => {
+  const { post, send, mail, advance } = await emailFixture();
+  const email = "reader@example.org";
+  data(await send("register", email));
+  const body = { email, username: "Reader", password: "password", emailCode: mail[0].code };
+  for (const invalid of [
+    { username: "-abc" }, { username: "ab" }, { username: "x".repeat(33) }, { displayName: "名".repeat(41) },
+    { email: "invalid" }, { password: "1234567" }, { password: "x".repeat(129) },
+  ]) assertError(await post("register", { ...body, ...invalid }), 400, "INVALID_AUTH_INPUT");
+  assert.equal((await post("register", body)).status, 201);
+  assertError(await post("register", { ...body, username: "READER", email: "unused@example.org" }), 409, "USERNAME_ALREADY_IN_USE");
+  assertError(await post("register", { ...body, username: "unused", email: email.toUpperCase() }), 409, "EMAIL_ALREADY_IN_USE");
+  advance(90000);
+  assertError(await send("register", email.toUpperCase()), 409, "EMAIL_ALREADY_IN_USE");
+});
+
+test("password reset returns the same missing and incorrect code errors for known and unknown emails", async () => {
+  const { post, send, mail, advance } = await emailFixture();
+  const existing = "reader@example.org";
+  const absent = "absent@example.org";
+  data(await send("register", existing));
+  data(await post("register", { username: "reader", email: existing, password: "reader-password", emailCode: mail[0].code }), 201);
+  data(await send("reset_password", existing));
+  data(await send("reset_password", absent));
+  assert.equal(mail.length, 2);
+  const correct = mail[1].code;
+  const wrong = correct === "000000" ? "000001" : "000000";
+  async function compareErrors(fields: Record<string, unknown>, expected: string) {
+    const errors = [];
+    for (const email of [existing, absent]) {
+      const result = await post("password/reset", { email, newPassword: "new-password", ...fields });
+      assertError(result, 400, expected);
+      assert.ok("error" in result.body);
+      errors.push(result.body.error);
+    }
+    assert.deepEqual(errors[0], errors[1]);
+  }
+  await compareErrors({}, "EMAIL_CODE_REQUIRED");
+  await compareErrors({ emailCode: " \t " }, "EMAIL_CODE_REQUIRED");
+  await compareErrors({ emailCode: wrong }, "INVALID_EMAIL_CODE");
+  advance(600000);
+  await compareErrors({ emailCode: wrong }, "INVALID_EMAIL_CODE");
+  assertError(await post("password/reset", { email: existing, newPassword: "new-password", emailCode: correct }), 400, "EMAIL_CODE_EXPIRED");
+});
+
+test("captcha and email OTP trim surrounding whitespace without charging blank inputs", async () => {
+  const { post, mail, challenge } = await emailFixture();
+  const email = "reader@example.org";
+  const { captchaId, captchaCode } = await challenge();
+  const requestCode = (id: string, code: string) => post("email/send-code", { email, purpose: "register", captchaId: id, captchaCode: code });
+  assertError(await requestCode("  ", captchaCode), 400, "CAPTCHA_REQUIRED");
+  assertError(await requestCode(captchaId, "  "), 400, "CAPTCHA_REQUIRED");
+  data(await requestCode(" " + captchaId + " ", " " + captchaCode + " "));
+  const register = (emailCode: string) => post("register", { username: "reader", email, password: "reader-password", emailCode });
+  for (let i = 0; i < 5; i++) assertError(await register("  "), 400, "EMAIL_CODE_REQUIRED");
+  assert.equal((await register(" " + mail[0].code + " ")).status, 201);
 });

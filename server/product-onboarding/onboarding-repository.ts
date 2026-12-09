@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import type { Pool, PoolClient } from "pg";
 import {
   emptyProductCardFields,
@@ -173,6 +174,7 @@ function cloneMessage(message: ProductOnboardingMessage): ProductOnboardingMessa
 }
 
 interface MemoryStoredSession {
+  ownerUserId: string | null;
   id: string;
   title: string;
   status: ProductOnboardingStatus;
@@ -233,12 +235,18 @@ function compareDesc(a: { updatedAt: string; createdAt: string; id: string }, b:
 export class MemoryProductOnboardingRepository implements ProductOnboardingRepository {
   private readonly sessions = new Map<string, MemoryStoredSession>();
 
+  private ownedRecord(id: string) {
+    const record = this.sessions.get(id);
+    return record?.ownerUserId === workspaceOwnerId() ? record : undefined;
+  }
+
   async list(query: ProductOnboardingListQuery = {}): Promise<ProductOnboardingSessionListResult> {
     const status = query.status ?? "all";
     const limit = query.limit ?? 20;
     const offset = query.offset ?? 0;
 
     const filtered = [...this.sessions.values()]
+      .filter((record) => record.ownerUserId === workspaceOwnerId())
       .filter((record) => (status === "all" ? true : record.status === status))
       .sort(compareDesc);
 
@@ -251,7 +259,7 @@ export class MemoryProductOnboardingRepository implements ProductOnboardingRepos
   }
 
   async get(id: string): Promise<ProductOnboardingSession | null> {
-    const record = this.sessions.get(id);
+    const record = this.ownedRecord(id);
     return record ? toSessionView(record) : null;
   }
 
@@ -265,6 +273,7 @@ export class MemoryProductOnboardingRepository implements ProductOnboardingRepos
     }));
 
     const record: MemoryStoredSession = {
+      ownerUserId: workspaceOwnerId(),
       id: input.id,
       title: input.title || PRODUCT_ONBOARDING_DEFAULT_TITLE,
       status: "draft",
@@ -284,7 +293,7 @@ export class MemoryProductOnboardingRepository implements ProductOnboardingRepos
     sessionId: string,
     input: AppendOnboardingTurnInput,
   ): Promise<{ session: ProductOnboardingSession } | { conflict: "completed" } | null> {
-    const existing = this.sessions.get(sessionId);
+    const existing = this.ownedRecord(sessionId);
     if (!existing) return null;
     if (existing.status === "completed") return { conflict: "completed" };
 
@@ -314,7 +323,7 @@ export class MemoryProductOnboardingRepository implements ProductOnboardingRepos
     sessionId: string,
     input: UpdateOnboardingDraftInput,
   ): Promise<{ session: ProductOnboardingSession } | { conflict: "completed" } | null> {
-    const existing = this.sessions.get(sessionId);
+    const existing = this.ownedRecord(sessionId);
     if (!existing) return null;
     if (existing.status === "completed") return { conflict: "completed" };
 
@@ -335,7 +344,7 @@ export class MemoryProductOnboardingRepository implements ProductOnboardingRepos
     productCardId: string,
     updatedAt: string,
   ): Promise<{ session: ProductOnboardingSession; alreadyCompleted: boolean } | null> {
-    const existing = this.sessions.get(sessionId);
+    const existing = this.ownedRecord(sessionId);
     if (!existing) return null;
     if (existing.status === "completed") {
       return { session: toSessionView(existing), alreadyCompleted: true };
@@ -352,14 +361,14 @@ export class MemoryProductOnboardingRepository implements ProductOnboardingRepos
   }
 
   async delete(sessionId: string): Promise<ProductOnboardingSession | null> {
-    const existing = this.sessions.get(sessionId);
+    const existing = this.ownedRecord(sessionId);
     if (!existing) return null;
     this.sessions.delete(sessionId);
     return toSessionView(existing);
   }
 
   async getDraftImage(sessionId: string, imageId: string): Promise<ProductOnboardingDraftImage | null> {
-    const existing = this.sessions.get(sessionId);
+    const existing = this.ownedRecord(sessionId);
     if (!existing) return null;
     const found = existing.draftImages.find((image) => image.id === imageId);
     return found ? toDraftImageView(sessionId, found) : null;
@@ -513,9 +522,12 @@ export class PostgresProductOnboardingRepository implements ProductOnboardingRep
     const limit = query.limit ?? 20;
     const offset = query.offset ?? 0;
 
-    const params: unknown[] = [];
-    const whereClause =
-      status !== "all" ? (params.push(status), `WHERE status = $1`) : "";
+    const params: unknown[] = [workspaceOwnerId()];
+    let whereClause = "WHERE owner_user_id IS NOT DISTINCT FROM $1::uuid";
+    if (status !== "all") {
+      params.push(status);
+      whereClause += " AND status = $2";
+    }
 
     const countResult = await this.pool.query<{ total: number }>(
       `SELECT count(*)::int AS total FROM ${SESSIONS_TABLE} ${whereClause}`,
@@ -546,8 +558,8 @@ export class PostgresProductOnboardingRepository implements ProductOnboardingRep
 
   async get(id: string): Promise<ProductOnboardingSession | null> {
     const sessionResult = await this.pool.query<SessionRow>(
-      `SELECT ${SESSION_COLS} FROM ${SESSIONS_TABLE} WHERE id = $1`,
-      [id],
+      `SELECT ${SESSION_COLS} FROM ${SESSIONS_TABLE} WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid`,
+      [id, workspaceOwnerId()],
     );
     const row = sessionResult.rows[0];
     if (!row) return null;
@@ -561,8 +573,8 @@ export class PostgresProductOnboardingRepository implements ProductOnboardingRep
       await client.query("BEGIN");
       const sessionResult = await client.query<SessionRow>(
         `INSERT INTO ${SESSIONS_TABLE}
-          (id, title, status, draft_card_json, draft_images_json, missing_required_fields_json, product_card_id, created_at, updated_at)
-         VALUES ($1,$2,'draft',$3::jsonb,$4::jsonb,$5::jsonb,NULL,$6,$7)
+          (id, title, status, draft_card_json, draft_images_json, missing_required_fields_json, product_card_id, created_at, updated_at, owner_user_id)
+         VALUES ($1,$2,'draft',$3::jsonb,$4::jsonb,$5::jsonb,NULL,$6,$7,$8)
          RETURNING ${SESSION_COLS}`,
         [
           input.id,
@@ -572,6 +584,7 @@ export class PostgresProductOnboardingRepository implements ProductOnboardingRep
           JSON.stringify(input.missingRequiredFields),
           input.createdAt,
           input.updatedAt,
+          workspaceOwnerId(),
         ],
       );
       const messages = await insertMessages(client, input.id, 0, input.messages);
@@ -593,8 +606,8 @@ export class PostgresProductOnboardingRepository implements ProductOnboardingRep
     try {
       await client.query("BEGIN");
       const locked = await client.query<SessionRow>(
-        `SELECT ${SESSION_COLS} FROM ${SESSIONS_TABLE} WHERE id = $1 FOR UPDATE`,
-        [sessionId],
+        `SELECT ${SESSION_COLS} FROM ${SESSIONS_TABLE} WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid FOR UPDATE`,
+        [sessionId, workspaceOwnerId()],
       );
       const current = locked.rows[0];
       if (!current) {
@@ -650,8 +663,8 @@ export class PostgresProductOnboardingRepository implements ProductOnboardingRep
     try {
       await client.query("BEGIN");
       const locked = await client.query<SessionRow>(
-        `SELECT ${SESSION_COLS} FROM ${SESSIONS_TABLE} WHERE id = $1 FOR UPDATE`,
-        [sessionId],
+        `SELECT ${SESSION_COLS} FROM ${SESSIONS_TABLE} WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid FOR UPDATE`,
+        [sessionId, workspaceOwnerId()],
       );
       const current = locked.rows[0];
       if (!current) {
@@ -701,8 +714,8 @@ export class PostgresProductOnboardingRepository implements ProductOnboardingRep
     try {
       await client.query("BEGIN");
       const locked = await client.query<SessionRow>(
-        `SELECT ${SESSION_COLS} FROM ${SESSIONS_TABLE} WHERE id = $1 FOR UPDATE`,
-        [sessionId],
+        `SELECT ${SESSION_COLS} FROM ${SESSIONS_TABLE} WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid FOR UPDATE`,
+        [sessionId, workspaceOwnerId()],
       );
       const current = locked.rows[0];
       if (!current) {
@@ -741,8 +754,8 @@ export class PostgresProductOnboardingRepository implements ProductOnboardingRep
     try {
       await client.query("BEGIN");
       const locked = await client.query<SessionRow>(
-        `SELECT ${SESSION_COLS} FROM ${SESSIONS_TABLE} WHERE id = $1 FOR UPDATE`,
-        [sessionId],
+        `SELECT ${SESSION_COLS} FROM ${SESSIONS_TABLE} WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid FOR UPDATE`,
+        [sessionId, workspaceOwnerId()],
       );
       const current = locked.rows[0];
       if (!current) {
@@ -750,7 +763,7 @@ export class PostgresProductOnboardingRepository implements ProductOnboardingRep
         return null;
       }
       const messages = await fetchMessages(client, sessionId);
-      await client.query(`DELETE FROM ${SESSIONS_TABLE} WHERE id = $1`, [sessionId]);
+      await client.query(`DELETE FROM ${SESSIONS_TABLE} WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid`, [sessionId, workspaceOwnerId()]);
       await client.query("COMMIT");
       return assembleSession(current, messages);
     } catch (error) {
@@ -763,8 +776,8 @@ export class PostgresProductOnboardingRepository implements ProductOnboardingRep
 
   async getDraftImage(sessionId: string, imageId: string): Promise<ProductOnboardingDraftImage | null> {
     const sessionResult = await this.pool.query<{ draftImages: StoredOnboardingDraftImage[] }>(
-      `SELECT draft_images_json AS "draftImages" FROM ${SESSIONS_TABLE} WHERE id = $1`,
-      [sessionId],
+      `SELECT draft_images_json AS "draftImages" FROM ${SESSIONS_TABLE} WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid`,
+      [sessionId, workspaceOwnerId()],
     );
     const row = sessionResult.rows[0];
     if (!row) return null;

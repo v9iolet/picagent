@@ -1,3 +1,4 @@
+import { useGuestPreview, GuestPreviewEmptyState } from "../components/GuestPreviewEmptyState";
 import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { MODEL_CAPABILITIES, capabilityLabels, defaultImageOptions, defaultVideoOptions, type VideoOptions, type ImageOptions, type ModelCapability, type ModelChannel, type ModelChannelInput, type ModelPreferences, type ModelReference, type ModelSettingsView } from "../../shared/model-settings";
 import { modelSettingsApi } from "../api/client";
@@ -318,6 +319,7 @@ export function ModelSettingsPage({ preferences, navigate }: { preferences: bool
   const { modelSettings: settings, error: loadError, refreshModelSettings } = useModelSettings();
   const [drawer, setDrawer] = useState<ModelChannel | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const { guest, allowAction } = useGuestPreview();
   const [saveError, setError] = useState("");
   const error = saveError || loadError?.message;
   const [notice, setNotice] = useState("");
@@ -362,7 +364,7 @@ export function ModelSettingsPage({ preferences, navigate }: { preferences: bool
       </nav>
       {error && <p className="settings-error" role="alert">{error}</p>}
       {notice && <p className="settings-notice" role="status">{notice}</p>}
-      {!settings ? error ? <button className="settings-button" onClick={() => void refreshModelSettings()}>重试</button> : <p role="status">正在读取配置…</p>
+      {guest ? <>{!preferences && <button className="settings-button" onClick={() => allowAction(navigate)}>新增渠道</button>}<GuestPreviewEmptyState variant="page" name="专属模型配置" description="模型渠道和默认模型偏好由各账号独立管理。" /></> : !settings ? error ? <button className="settings-button" onClick={() => void refreshModelSettings()}>重试</button> : <p role="status">正在读取配置…</p>
         : preferences ? <Preferences key={JSON.stringify(settings.preferences)} settings={settings} onSave={savePreferences} />
         : <section aria-labelledby="channels-title">
           <header className="settings-section-head">
@@ -370,9 +372,9 @@ export function ModelSettingsPage({ preferences, navigate }: { preferences: bool
               <h2 id="channels-title">模型渠道</h2>
               <InfoTip
                 label="模型渠道说明"
-                title="实例共用渠道"
+                title="当前账号的模型渠道"
                 align="start"
-                content="同一工作台实例共用这些模型渠道；新增渠道后可在「偏好设置」中选择默认模型。"
+                content="这些模型渠道仅供当前账号使用；新增渠道后可在「偏好设置」中选择默认模型。"
               />
             </div>
             <button type="button" className="settings-button settings-primary" disabled={busy} onClick={() => setDrawer(null)}>新增渠道</button>

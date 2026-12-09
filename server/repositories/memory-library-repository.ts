@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import { assertReferenceAllowed } from "../library-reference-policy.js";
 import { randomUUID } from "node:crypto";
 import type { ImageEditorRepository, ImageEditAttempt, ImageEditChildTask, ImageEditVersion, EditSnapshot } from "../image-editor.js";
@@ -10,6 +11,7 @@ import type {
   LibraryResourceDeletionResult,
   LibraryResourceQuery,
   SuiteTask,
+  SuiteRepository,
   TaskGenerationAttempt,
   TaskImageVersion,
   TaskRepository,
@@ -25,6 +27,7 @@ type MemoryImageEditorApiSource = {
 };
 
 export interface MemoryLibrarySources {
+  suiteRepository?: SuiteRepository;
   taskRepository?: MemoryTaskSource;
   imageEditorRepository?: ImageEditorRepository;
   imageEditorApi?: MemoryImageEditorApiSource;
@@ -183,6 +186,7 @@ function mapMemoryEditVersion(bundle: EditTaskBundle, version: ImageEditVersion,
 
 export class MemoryLibraryRepository implements LibraryRepository {
   private readonly resources = new Map<string, LibraryResource>();
+  private readonly owners = new Map<string, string | null>();
   private readonly references = new Map<string, LibraryReference>();
   private readonly idempotency = new Map<string, string>();
   private readonly deletedAt = new Map<string, string>();
@@ -195,15 +199,25 @@ export class MemoryLibraryRepository implements LibraryRepository {
   bindSources(sources: MemoryLibrarySources): void {
     this.sources = {
       ...this.sources,
+      ...(sources.suiteRepository ? { suiteRepository: sources.suiteRepository } : {}),
       ...(sources.taskRepository ? { taskRepository: sources.taskRepository } : {}),
       ...(sources.imageEditorRepository ? { imageEditorRepository: sources.imageEditorRepository } : {}),
       ...(sources.imageEditorApi ? { imageEditorApi: sources.imageEditorApi } : {}),
     };
   }
 
+  private deletionKey(resourceId: string) {
+    return JSON.stringify([workspaceOwnerId(), resourceId]);
+  }
+
+  async ownsSuite(suiteId: string) {
+    return Boolean(await this.sources.suiteRepository?.getSuite(suiteId));
+  }
+
   addResource(resource: LibraryResource): LibraryResource {
+    this.owners.set(resource.id, workspaceOwnerId());
     this.resources.set(resource.id, resource);
-    this.deletedAt.delete(resource.id);
+    this.deletedAt.delete(this.deletionKey(resource.id));
     return resource;
   }
 
@@ -317,6 +331,41 @@ export class MemoryLibraryRepository implements LibraryRepository {
       }
     }
 
+    const owner = workspaceOwnerId();
+    const suiteRepo = this.sources.suiteRepository;
+    const suites = new Set(await suiteRepo?.listOwnedSuiteIdsIncludingDeleted() ?? []);
+    if (suiteRepo) {
+      for (const suiteId of suites) {
+        for (const image of await suiteRepo.getInputImages(suiteId)) {
+          const versions = await suiteRepo.listBaseImageVersions(suiteId, image.id);
+          if (!versions.length) continue;
+          const attempts = await suiteRepo.listGenerationAttempts(suiteId, image.id);
+          for (const version of versions) {
+            const id = `base:${version.id}`;
+            if (entries.has(id)) continue;
+            const attempt = attempts.find(item => item.id === version.attemptId);
+            const resource: LibraryResource = {
+              id, resourceType: "base_image", suiteId, baseVersionId: version.id, resourceVersionId: version.id,
+              title: `白底底图 · 版本 ${version.versionNumber}`, summary: `${image.originalFilename} · ${version.width} × ${version.height}`,
+              mimeType: version.mimeType, previewUrl: `/api/library/resources/${id}/preview`, status: "published",
+              taskId: null, imageVersionId: null, templateVersionId: null, stage: null,
+              source: { objectKey: version.objectKey, inputImageId: image.id, versionNumber: version.versionNumber,
+                model: attempt?.model, channel: attempt?.channel, promptTemplateVersionId: attempt?.promptTemplateVersionId },
+              promptSnapshot: { prompt: attempt?.prompt, templateVersionId: attempt?.promptTemplateVersionId, dynamicInput: attempt?.dynamicInput },
+              createdAt: version.createdAt, updatedAt: version.createdAt,
+            };
+            entries.set(id, { resource, archivedByTask: false });
+          }
+        }
+      }
+    }
+    for (const [id, { resource }] of entries) {
+      if (resource.resourceType === "prompt_template") continue;
+      const owned = resource.resourceType === "reverse_reference_asset" || !resource.suiteId
+        ? (this.owners.get(id) ?? null) === owner
+        : suites.has(resource.suiteId) || (!this.sources.suiteRepository && owner === null);
+      if (!owned) entries.delete(id);
+    }
     return entries;
   }
 
@@ -327,7 +376,7 @@ export class MemoryLibraryRepository implements LibraryRepository {
     const entries = await this.collectEntries();
     const filtered = [...entries.values()]
       .filter(({ resource, archivedByTask }) => {
-        if (this.deletedAt.has(resource.id) || archivedByTask) return false;
+        if (this.deletedAt.has(this.deletionKey(resource.id)) || archivedByTask) return false;
         if (resource.resourceType === "input_image") return false;
         if (query.scope === "image" && resource.resourceType === "prompt_template") return false;
         if (query.resourceType && resource.resourceType !== query.resourceType) return false;
@@ -354,7 +403,7 @@ export class MemoryLibraryRepository implements LibraryRepository {
     const entries = await this.collectEntries();
     const entry = entries.get(resourceId);
     if (!entry) return null;
-    if (!options?.includeDeleted && (this.deletedAt.has(resourceId) || entry.archivedByTask)) return null;
+    if (!options?.includeDeleted && (this.deletedAt.has(this.deletionKey(resourceId)) || entry.archivedByTask)) return null;
     return entry.resource;
   }
 
@@ -369,10 +418,10 @@ export class MemoryLibraryRepository implements LibraryRepository {
     const resource = entries.get(resourceId)?.resource;
     if (!resource) return null;
     if (resource.resourceType === "prompt_template") throw new Error("LIBRARY_RESOURCE_FORBIDDEN");
-    const existing = this.deletedAt.get(resourceId);
+    const existing = this.deletedAt.get(this.deletionKey(resourceId));
     if (existing) return { id: resourceId, deletedAt: existing, alreadyDeleted: true };
     const now = new Date().toISOString();
-    this.deletedAt.set(resourceId, now);
+    this.deletedAt.set(this.deletionKey(resourceId), now);
     return { id: resourceId, deletedAt: now, alreadyDeleted: false };
   }
 
@@ -385,16 +434,16 @@ export class MemoryLibraryRepository implements LibraryRepository {
     }
     const deletedIds: string[] = [];
     const alreadyDeletedIds: string[] = [];
-    const notFoundIds: string[] = [];
+    const notFoundIds = uniqueIds.filter(id => !entries.has(id));
+    if (workspaceOwnerId() && notFoundIds.length) return { deletedIds, alreadyDeletedIds, notFoundIds, deletedCount: 0 };
     const now = new Date().toISOString();
     for (const id of uniqueIds) {
       const resource = entries.get(id)?.resource;
-      if (!resource) {
-        notFoundIds.push(id);
-      } else if (this.deletedAt.has(id)) {
+      if (!resource) continue;
+      if (this.deletedAt.has(this.deletionKey(id))) {
         alreadyDeletedIds.push(id);
       } else {
-        this.deletedAt.set(id, now);
+        this.deletedAt.set(this.deletionKey(id), now);
         deletedIds.push(id);
       }
     }
@@ -402,15 +451,22 @@ export class MemoryLibraryRepository implements LibraryRepository {
   }
 
   async restoreResource(resourceId: string): Promise<void> {
-    this.deletedAt.delete(resourceId);
+    if (await this.getResource(resourceId, { includeDeleted: true })) this.deletedAt.delete(this.deletionKey(resourceId));
   }
 
   async createReference(input: { suiteId: string; resourceId: string; targetType: "plan" | "task"; targetId: string; idempotencyKey: string; createdBy?: string | null }) {
     const resource = await this.getResource(input.resourceId);
     if (!resource) throw new Error("LIBRARY_RESOURCE_NOT_FOUND");
+    if (!await this.ownsSuite(input.suiteId)) throw new Error("LIBRARY_RESOURCE_NOT_FOUND");
     assertReferenceAllowed(resource, input.suiteId, input.targetType);
     const existingId = this.idempotency.get(`${input.suiteId}:${input.idempotencyKey}`);
-    if (existingId) return { reference: this.references.get(existingId)!, duplicate: true };
+    if (existingId) {
+      const reference = this.references.get(existingId)!;
+      if (reference.resourceId !== input.resourceId || reference.targetType !== input.targetType || reference.targetId !== input.targetId) {
+        throw new Error("LIBRARY_VERSION_INVALID");
+      }
+      return { reference, duplicate: true };
+    }
     const duplicate = [...this.references.values()].find((reference) => reference.suiteId === input.suiteId && reference.resourceId === input.resourceId && reference.targetType === input.targetType && reference.targetId === input.targetId && !reference.archivedAt);
     if (duplicate) { this.idempotency.set(`${input.suiteId}:${input.idempotencyKey}`, duplicate.id); return { reference: duplicate, duplicate: true }; }
     const now = new Date().toISOString();
@@ -420,22 +476,27 @@ export class MemoryLibraryRepository implements LibraryRepository {
   }
 
   async listReferences(suiteId: string, targetType?: "plan" | "task", targetId?: string) {
-    return [...this.references.values()].filter((reference) => reference.suiteId === suiteId && !reference.archivedAt && (!targetType || reference.targetType === targetType) && (!targetId || reference.targetId === targetId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    if (!await this.ownsSuite(suiteId)) return [];
+    const entries = await this.collectEntries();
+    return [...this.references.values()].filter(ref => entries.has(ref.resourceId)).filter((reference) => reference.suiteId === suiteId && !reference.archivedAt && (!targetType || reference.targetType === targetType) && (!targetId || reference.targetId === targetId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   async archiveReference(suiteId: string, referenceId: string) {
     const reference = this.references.get(referenceId);
-    if (!reference || reference.suiteId !== suiteId) return null;
+    if (!reference || reference.suiteId !== suiteId || !await this.ownsSuite(suiteId) || !await this.getResource(reference.resourceId, { includeDeleted: true })) return null;
     const archived = { ...reference, archivedAt: new Date().toISOString() };
     this.references.set(reference.id, archived); return archived;
   }
 
   async createReverseReferenceAsset(input: { suiteId?: string | null; title: string; summary?: string; objectKey: string; mimeType: string; promptSnapshot: Record<string, unknown>; visualStructure?: Record<string, unknown>; source?: Record<string, unknown> }): Promise<LibraryResource> {
     const now = new Date().toISOString();
+    if (input.suiteId && (this.sources.suiteRepository || workspaceOwnerId()) && !await this.ownsSuite(input.suiteId)) {
+      throw new Error("LIBRARY_RESOURCE_NOT_FOUND");
+    }
     const existing = [...this.resources.values()].find(
-      (item) => item.resourceType === "reverse_reference_asset" && item.source.objectKey === input.objectKey,
+      (item) => this.owners.get(item.id) === workspaceOwnerId() && item.resourceType === "reverse_reference_asset" && item.source.objectKey === input.objectKey,
     );
-    const wasDeleted = existing ? this.deletedAt.has(existing.id) : false;
+    const wasDeleted = existing ? this.deletedAt.has(this.deletionKey(existing.id)) : false;
     const id = existing?.id ?? `reverse:${randomUUID()}`;
     const stage = input.source?.origin === "replica" ? "replica_prompt" : "task_image";
     const resource: LibraryResource = {
@@ -452,20 +513,22 @@ export class MemoryLibraryRepository implements LibraryRepository {
       templateVersionId: typeof input.source?.templateVersionId === "string" ? input.source.templateVersionId : null,
       resourceVersionId: existing?.resourceVersionId ?? randomUUID(),
       stage,
-      source: { objectKey: input.objectKey, ...(input.source ?? {}), visualStructure: input.visualStructure ?? {} },
+      source: { ...(input.source ?? {}), objectKey: input.objectKey, visualStructure: input.visualStructure ?? {} },
       status: wasDeleted ? "draft" : (existing?.status ?? "draft"),
       promptSnapshot: input.promptSnapshot,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     };
+    this.owners.set(resource.id, workspaceOwnerId());
     this.resources.set(resource.id, resource);
-    this.deletedAt.delete(resource.id);
+    this.deletedAt.delete(this.deletionKey(resource.id));
     return resource;
   }
 
   async setResourceStatus(resourceId: string, status: LibraryAssetStatus) {
-    if (this.deletedAt.has(resourceId)) return null;
-    const resource = this.resources.get(resourceId); if (!resource) return null;
+    if (this.deletedAt.has(this.deletionKey(resourceId))) return null;
+    const resource = await this.getResource(resourceId);
+    if (!resource || resource.resourceType !== "reverse_reference_asset") return null;
     const next = { ...resource, status, updatedAt: new Date().toISOString() }; this.resources.set(resourceId, next); return next;
   }
 }

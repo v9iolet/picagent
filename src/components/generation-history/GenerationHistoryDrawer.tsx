@@ -1,3 +1,4 @@
+import { useGuestPreview, GuestPreviewEmptyState } from "../GuestPreviewEmptyState";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { fetchApiResponse } from "../../api/http";
 import {
@@ -61,6 +62,7 @@ export function GenerationHistoryDrawer({
   renderMeta,
   title = "生成记录",
 }: GenerationHistoryDrawerProps) {
+  const { guest } = useGuestPreview();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
@@ -159,7 +161,7 @@ export function GenerationHistoryDrawer({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || guest) return;
     void loadPage(0, true, debouncedKeyword);
   }, [open, origin, debouncedKeyword, loadPage]);
 
@@ -231,7 +233,7 @@ export function GenerationHistoryDrawer({
       </div>
 
       <div ref={bodyRef} className="gh-body">
-        {loading ? (
+        {guest ? <GuestPreviewEmptyState name="生成记录" description="查看历史批次并继续创作。" /> : loading ? (
           <p className="gh-state" role="status">
             正在加载生成记录…
           </p>

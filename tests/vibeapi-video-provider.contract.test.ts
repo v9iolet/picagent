@@ -42,6 +42,9 @@ async function fixture(t: TestContext, handler: RequestListener, downloadTimeout
   }, downloadTimeoutMs, submitTimeoutMs, queryTimeoutMs), fetcher, channel, port, task: { channel, providerTaskId: "task/id" } };
 }
 
+// 此文件的模型网关是本地 HTTP 测试桩。
+process.env.MODEL_ALLOW_PRIVATE_BASE_URL = "true";
+
 test("submit and poll using the gateway wire protocol, normalize all states and failures", async t => {
   let response: unknown = { id: "task/id", status: "queued" };
   let count = 0;
@@ -96,6 +99,8 @@ test("submit and poll using the gateway wire protocol, normalize all states and 
 });
 
 test("content auth, CDN redirect and direct URL, private redirects and invalid containers", async t => {
+  delete process.env.MODEL_ALLOW_PRIVATE_BASE_URL;
+  t.after(() => { process.env.MODEL_ALLOW_PRIVATE_BASE_URL = "true"; });
   let location = "";
   let payload = bytes;
   const { provider, task, port } = await fixture(t, (req, res) => {
@@ -132,6 +137,19 @@ test("production socket DNS policy rejects mixed public and private answers", as
   t.after(() => dispatcher.destroy());
   const { task } = await fixture(t, () => assert.fail("private DNS answer reached socket"));
   await assert.rejects(new VibeApiVideoProvider(fetch, dispatcher).downloadVideo(task), { code: "UNSAFE_VIDEO_URL" });
+});
+
+test("content maps blocked socket DNS to UNSAFE_VIDEO_URL with the default channel policy", async t => {
+  const { task } = await fixture(t, () => assert.fail("请求不应到达网关"));
+  delete process.env.MODEL_ALLOW_PRIVATE_BASE_URL;
+  t.after(() => { process.env.MODEL_ALLOW_PRIVATE_BASE_URL = "true"; });
+  const lookup = t.mock.method(dns.promises, "lookup", async (host, options) => {
+    assert.equal(host, "gateway.test");
+    assert.equal(options.all, true);
+    return [{ address: "10.0.0.1", family: 4 }];
+  });
+  await assert.rejects(new VibeApiVideoProvider().downloadVideo(task), { code: "UNSAFE_VIDEO_URL" });
+  assert.equal(lookup.mock.callCount(), 1);
 });
 
 test("chunked download aborts the connection after crossing 120 MiB", { timeout: 15000 }, async t => {

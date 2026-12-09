@@ -1,10 +1,7 @@
 import { getJson, postJson } from "./http.js";
 
-export interface ApiAuthUser {
-  id: string;
-  username: string;
-  role: "admin";
-}
+export type { AuthUser as ApiAuthUser } from "../../shared/auth.js";
+import type { AuthUser as ApiAuthUser } from "../../shared/auth.js";
 
 export interface ApiAuthSession {
   authEnabled: boolean;
@@ -20,12 +17,11 @@ export interface ApiCaptchaChallenge {
   ttlSeconds: number;
 }
 
-export interface ApiLoginInput {
-  username: string;
+export type ApiLoginInput = ({ username: string } | { identifier: string }) & {
   password: string;
   captchaId: string;
   captchaCode: string;
-}
+};
 
 export interface ApiLoginResult {
   authenticated: true;
@@ -33,9 +29,27 @@ export interface ApiLoginResult {
   expiresAt: string;
 }
 
+export type EmailPurpose = "register" | "reset_password" | "change_password" | "bind_email";
+export interface RegisterInput {
+  email: string;
+  emailCode: string;
+  username: string;
+  displayName?: string;
+  password: string;
+}
+
 export const authApi = {
   getSession: () => getJson<ApiAuthSession>("/api/auth/session"),
   getCaptcha: () => getJson<ApiCaptchaChallenge>("/api/auth/captcha"),
   login: (input: ApiLoginInput) => postJson<ApiLoginResult>("/api/auth/login", input),
+  sendEmailCode: (input: { purpose: EmailPurpose; email?: string; captchaId: string; captchaCode: string }) =>
+    postJson<{ sent: boolean; cooldownSeconds: number }>("/api/auth/email/send-code", input),
+  register: (input: RegisterInput) => postJson<ApiLoginResult>("/api/auth/register", input),
+  resetPassword: (input: { email: string; emailCode: string; newPassword: string }) =>
+    postJson<{ reset: boolean }>("/api/auth/password/reset", input),
+  changePassword: (input: { currentPassword: string; newPassword: string; emailCode?: string }) =>
+    postJson<{ changed: boolean }>("/api/auth/password/change", input),
+  bindEmail: (input: { email: string; emailCode: string }) =>
+    postJson<{ user: ApiAuthUser }>("/api/auth/email/bind", input),
   logout: () => postJson<{ ok: boolean }>("/api/auth/logout"),
 };

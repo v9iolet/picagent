@@ -69,6 +69,7 @@ export function registerDeliveryRoutes(router: Router, {
       deps.planRepository?.getLatestSnapshot(suite.id) ?? Promise.resolve(null),
       deps.taskRepository.listTasks(suite.id),
     ]);
+    if ([...selectedTaskIds].some(id => !tasks.some(task => task.id === id))) return fail("INVALID_SUITE_TASK", 404);
     const taskAggregates = await Promise.all(tasks.map(async (task) => {
       const history = await deps.taskRepository!.listTaskVersions(task.id);
       return { ...taskView(task), versions: history.versions.map(taskVersionView), attempts: history.attempts.map(taskAttemptView), slots: [] };

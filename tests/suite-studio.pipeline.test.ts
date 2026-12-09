@@ -4,6 +4,9 @@ import { randomUUID } from "node:crypto";
 import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
 import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
 import { createSuiteStudioApp } from "../server/app.js";
+import type { AuthService } from "../server/auth/auth-service.js";
+import { getCurrentActor, runWithOwnerUserId, type RequestActor } from "../server/auth/request-actor.js";
+import { createRoleSessions } from "./role-sessions-fixture.js";
 import { waitUntil } from "../server/suite-pipeline.js";
 import { MemoryStorage } from "../server/storage/memory-storage.js";
 import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
@@ -75,8 +78,8 @@ async function pipelineFixture(options: {
   const taskRepository = new MemoryTaskRepository();
   const supplements: string[] = [];
   let categoryCalls = 0;
-  const createApp = () => createSuiteStudioApp({
-    repository, storage, pipelineRepository: pipeline, promptRepository: prompts,
+  const createApp = (authService?: AuthService) => createSuiteStudioApp({
+    authService, repository, storage, pipelineRepository: pipeline, promptRepository: prompts,
     planRepository, categoryPromptRepository, taskRepository,
     imageGenerationConcurrency: options.imageGenerationConcurrency,
     imageRetryDelayMs: options.imageRetryDelayMs ?? 0,
@@ -153,10 +156,10 @@ function expectError(response: AppResponse, status: number, code: string) {
   assert.equal(response.body.error.code, code);
 }
 
-async function waitPipeline(app: ReturnType<typeof createSuiteStudioApp>, suiteId: string, statuses: string[]) {
+async function waitPipeline(app: SuiteStudioApp, suiteId: string, statuses: string[], headers?: Record<string, string>) {
   const deadline = Date.now() + 3_000;
   while (Date.now() < deadline) {
-    const response = await app.request("GET", `/api/suites/${suiteId}/studio-state`);
+    const response = await app.request("GET", `/api/suites/${suiteId}/studio-state`, { headers });
     assert.equal(response.status, 200);
     const pipeline = (response.body as any).data.pipeline;
     if (pipeline && statuses.includes(pipeline.status)) return pipeline;
@@ -165,6 +168,36 @@ async function waitPipeline(app: ReturnType<typeof createSuiteStudioApp>, suiteI
   }
   assert.fail(`Pipeline ${suiteId} did not reach ${statuses.join(" or ")}`);
 }
+
+test("普通用户提交套图后，后台规划、分类提示词和生图均保留提交人的身份", async () => {
+  const { service, reader } = await createRoleSessions();
+  const session = await service.authenticateHeaders(reader);
+  assert.ok(session.authenticated);
+  const actors = new Map<string, RequestActor>();
+  const submitted = Promise.withResolvers<void>();
+  const fixture = await runWithOwnerUserId(session.user.id, () => pipelineFixture({
+    beforePlan: () => { actors.set("plan", getCurrentActor()); },
+    beforeCategory: async () => {
+      await submitted.promise;
+      actors.set("category", getCurrentActor());
+    },
+    beforeImage: async () => { actors.set("image", getCurrentActor()); },
+  }));
+  const app = fixture.newApp(service);
+  expectError(await app.request("GET", "/api/prompt-templates", { headers: reader }), 403, "FORBIDDEN");
+  const response = await app.request("POST", "/api/suites/one-click-generate", {
+    headers: { ...reader, "idempotency-key": "authenticated-pipeline" },
+    body: { suiteId: fixture.suite.id, config: oneCard },
+  });
+  submitted.resolve();
+  assert.equal(response.status, 202, JSON.stringify(response.body));
+  await waitPipeline(app, fixture.suite.id, ["completed"], reader);
+  for (const stage of ["plan", "category", "image"]) {
+    assert.deepEqual(actors.get(stage), {
+      kind: "user", role: "user", userId: session.user.id, username: "", sessionId: "",
+    }, stage);
+  }
+});
 
 async function seedLegacyRefinePause(fixture: Awaited<ReturnType<typeof pipelineFixture>>, platform: string) {
   const timestamp = new Date().toISOString();

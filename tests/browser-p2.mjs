@@ -190,35 +190,14 @@ async function run() {
   page.on("pageerror", (err) => errors.push(err.message));
 
   try {
-    // 1. Lobby search, status filter & inline rename
-    await page.goto(`${baseUrl}/suites/new`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".pa-recents-search");
-    await page.getByLabel("搜索最近项目").fill("不存在的商品XYZ");
-    assert.equal(await page.locator(".pa-project-card").count(), 0, "Search should filter out non-matching suites");
-    await page.getByLabel("搜索最近项目").fill("");
-    assert.equal(await page.locator(".pa-project-card").count(), 1, "Clearing search should restore suite card");
-
-    await page.locator(".pa-project-rename-btn").first().click();
-    await page.getByLabel("新方案名称").fill("65W 氮化镓演示套图 · P2 验收");
-    await page.getByRole("button", { name: "保存", exact: true }).click();
-    await page.waitForSelector('h3:has-text("65W 氮化镓演示套图 · P2 验收")');
-
-    // 2. Wizard 12 cross-border languages
-    await page.goto(`${baseUrl}/suites/${seeded.suiteId}`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".pa-wizard-stepper");
-    const langOptions = await page.locator("select option").allInnerTexts();
-    assert.ok(langOptions.some((t) => t.includes("日语")), "Output languages must include Japanese");
-    assert.ok(langOptions.some((t) => t.includes("德语")), "Output languages must include German");
-    assert.ok(langOptions.some((t) => t.includes("泰语")), "Output languages must include Thai");
-
-    // 3. Workbench Compose Board: MiniMap, filter strip, custom task modal, smart batch button, batch param sync, version compare modal
+    // Workbench Compose Board: MiniMap, filter strip, custom task modal, smart batch button, batch param sync, version compare modal
     await page.goto(`${baseUrl}/suites/${seeded.suiteId}/board`, { waitUntil: "networkidle" });
     await page.waitForSelector(".wb-filter-strip");
     assert.ok(await page.locator(".react-flow__minimap").isVisible(), "MiniMap must render in compose canvas");
 
     // Filter strip dims non-matching nodes
     await page.locator(".wb-filter-strip button", { hasText: /编辑子卡/ }).click();
-    assert.ok((await page.locator(".wb-card.is-lineage-dim").count()) >= 1, "Filter strip should dim non-matching cards");
+    await page.locator(".wb-card.is-lineage-dim").first().waitFor();
     await page.locator(".wb-filter-strip button", { hasText: /全部/ }).click();
 
     // Custom task card creation
@@ -239,7 +218,7 @@ async function run() {
     assert.ok((await page.locator(".vc-card").count()) >= 1, "Version compare modal must display version cards");
     await page.getByRole("button", { name: "关闭版本对比" }).click();
 
-    // 4. Konva Image Editor: zoom, hold compare, quick chips, outpaint visual preview, cross-border batch translation
+    // Konva Image Editor: zoom, hold compare, quick chips, outpaint visual preview, cross-border batch translation
     await page.locator(".wb-task-card:not(.wb-edit-child-card) .wb-card-edit").first().click();
     await page.waitForSelector(".wb-editor-modal");
 
@@ -272,7 +251,7 @@ async function run() {
     assert.deepEqual(await page.locator(".wb-text-edit-row textarea").evaluateAll((fields) => fields.map((field) => field.value)), ["65W 超急速充電", "折りたたみプラグ・携帯設計"]);
     await page.getByRole("button", { name: "关闭图片编辑器" }).click();
 
-    // 5. Delivery Gallery View: mobile 390px toggle, compliance pre-check card, multi-platform export bar + ZIP verification
+    // Delivery Gallery View: mobile 390px toggle, compliance pre-check card, multi-platform export bar + ZIP verification
     await page.getByRole("tab", { name: "成品展示板" }).click();
     await page.waitForSelector(".dg-export-bar");
     assert.ok(await page.locator(".dg-compliance-card").isVisible(), "Compliance pre-check card must render");

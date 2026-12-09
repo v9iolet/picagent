@@ -1,5 +1,5 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 import { defaultVideoOptions } from "../../shared/model-settings.js";
 import { parseViralPlatformRatio, validateViralVideoForm, type ViralVideoForm } from "../../shared/viral-video.js";
@@ -10,12 +10,7 @@ import { VIRAL_ORIGINAL_MAX_BYTES } from "../request-body-limit.js";
 import type { ViralBatch, ViralProductImage } from "../repositories/viral-video-repository.js";
 import type { StudioServices } from "../services/studio-services.js";
 import type { StorageAdapter } from "../types.js";
-import { creatorSeeds } from "./creator-seeds.js";
-import { hasAnimationChunk } from "./creator-images.js";
-
-const builtinCreatorPortraitUrls = new Set(creatorSeeds
-  .map(creator => creator.externalImageUrl)
-  .filter((url): url is string => url !== null && /^\/viral-video\/creators\/portrait-[1-9]\d*\.webp$/.test(url)));
+import { hasAnimationChunk, readBuiltinPortrait } from "./creator-images.js";
 
 export class BatchError extends Error {
   constructor(readonly code: string, message: string, readonly status = 400) { super(message); }
@@ -70,16 +65,20 @@ export async function requiredObject(storage: StorageAdapter, key: string) {
   return object;
 }
 
-export async function prepareBatch(s: StudioServices, payload: unknown, keys: string[]) {
-  const body = asRecord(payload);
-  const entries = body.productImages ?? body.images;
-  if (!Array.isArray(entries) || entries.length < 1 || entries.length > 5) throw new BatchError("INVALID_PRODUCT_IMAGES", "请上传 1–5 张商品原图");
+export async function resolveVideoReferences(s: StudioServices, body: Record<string, unknown>) {
   const card = await resolvePublishedProductCardSnapshot(body.productCardId, s.productCardRepository);
-  if (!card.ok) throw new BatchError("PRODUCT_CARD_NOT_AVAILABLE", "请选择已发布的商品信息卡");
+  if (!card.ok) throw new BatchError("PRODUCT_CARD_NOT_AVAILABLE", "请选择已发布的商品信息卡", workspaceOwnerId() ? card.response.status : 400);
   const repo = s.viralVideoRepository;
   const hook = isUuid(body.hookId) ? await repo.getHook(body.hookId) : null;
   const creator = isUuid(body.creatorId) ? await repo.getCreator(body.creatorId.toLowerCase()) : null;
-  if ((body.hookId != null && !hook) || (body.creatorId != null && !creator)) throw new BatchError("INVALID_REFERENCE", "所选钩子或达人不可用");
+  if ((body.hookId != null && !hook) || (body.creatorId != null && !creator)) throw new BatchError("INVALID_REFERENCE", "所选钩子或达人不可用", workspaceOwnerId() ? 404 : 400);
+  return { card, hook, creator };
+}
+
+export async function prepareBatch(s: StudioServices, payload: unknown, keys: string[], { card, hook, creator }: Awaited<ReturnType<typeof resolveVideoReferences>>) {
+  const body = asRecord(payload);
+  const entries = body.productImages ?? body.images;
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > 5) throw new BatchError("INVALID_PRODUCT_IMAGES", "请上传 1–5 张商品原图");
   const input = { productImageCount: entries.length, productCardId: card.snapshot?.cardId, sellingPoints: body.sellingPoints ?? "",
     market: body.market, language: body.language, platformRatio: body.platformRatio, durationSeconds: body.durationSeconds,
     resolution: body.resolution, creationMode: body.creationMode, needPostCopy: body.needPostCopy,
@@ -113,14 +112,8 @@ export async function prepareBatch(s: StudioServices, payload: unknown, keys: st
       objectKey, thumbnailObjectKey, width: img.width, height: img.height, sha256: createHash("sha256").update(img.original).digest("hex") });
   }
   if (creator && !creator.objectKey) {
-    if (!creator.externalImageUrl || !builtinCreatorPortraitUrls.has(creator.externalImageUrl)) {
-      throw new BatchError("INVALID_CREATOR_IMAGE", "系统达人图片不可用");
-    }
-    const path = creator.externalImageUrl;
-    const bytes = await readFile("dist" + path).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-      return readFile("public" + path);
-    });
+    const bytes = await readBuiltinPortrait(creator.externalImageUrl);
+    if (!bytes) throw new BatchError("INVALID_CREATOR_IMAGE", "系统达人图片不可用");
     const key = `viral-videos/${suiteId}/creator.webp`;
     await put(key, bytes, "image/webp");
     await put(key + ".thumb.webp", await sharp(bytes).resize(240,240,{fit:"inside"}).webp().toBuffer(), "image/webp");

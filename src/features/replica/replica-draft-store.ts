@@ -1,4 +1,4 @@
-import { createTextStorageStore, createWebStorageStore, type StorageLike } from "../../lib/draft-storage";
+import { createWebStorageStore, type StorageLike } from "../../lib/draft-storage";
 import { sanitizeSelectedProductCardSummary } from "../../components/product-card-picker/types";
 import {
   replicaDraftBlobStorage,
@@ -61,20 +61,6 @@ interface PersistedReplicaDraft {
   config: ReplicaConfigDraft;
   references: PersistedReplicaReferenceMeta[];
   products: PersistedReplicaProductMeta[];
-}
-
-const lastSuite = createTextStorageStore({ storage: "sessionStorage", key: REPLICA_LAST_SUITE_STORAGE_KEY });
-
-export function readLastReplicaSuiteId(): string | null {
-  return lastSuite.read()?.trim() || null;
-}
-
-export function saveLastReplicaSuiteId(id: string): void {
-  lastSuite.write(id);
-}
-
-export function clearLastReplicaSuiteId(): void {
-  lastSuite.remove();
 }
 
 const VALID_LANGUAGES = new Set<string>(REPLICA_LANGUAGE_OPTIONS.map((item) => item.value));
@@ -141,8 +127,8 @@ function isDefaultConfig(config: ReplicaConfigDraft): boolean {
   return (
     config.sceneType === INITIAL_REPLICA_CONFIG.sceneType &&
     config.cloneLevel === INITIAL_REPLICA_CONFIG.cloneLevel &&
-    config.unifiedRequirement === INITIAL_REPLICA_CONFIG.unifiedRequirement &&
-    config.productInfo === INITIAL_REPLICA_CONFIG.productInfo &&
+    config.unifiedRequirement.trim() === INITIAL_REPLICA_CONFIG.unifiedRequirement &&
+    config.productInfo.trim() === INITIAL_REPLICA_CONFIG.productInfo &&
     config.productCardId === INITIAL_REPLICA_CONFIG.productCardId &&
     config.productCardSummary === INITIAL_REPLICA_CONFIG.productCardSummary &&
     config.styleUnified === INITIAL_REPLICA_CONFIG.styleUnified &&
@@ -1048,5 +1034,3 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
     },
   };
 }
-
-export const replicaDraftStore = createReplicaDraftStore();

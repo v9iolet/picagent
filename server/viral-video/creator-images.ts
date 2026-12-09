@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { creatorSeeds } from "./creator-seeds.js";
 import sharp from "sharp";
 import { fail } from "../api-errors.js";
 import { ok } from "../api-response.js";
@@ -6,6 +8,18 @@ import { VIRAL_ORIGINAL_MAX_BYTES } from "../request-body-limit.js";
 import type { StudioServices } from "../services/studio-services.js";
 import type { CreatorView } from "../../shared/viral-video-creators.js";
 import type { CreatorRecord } from "./creator-record.js";
+
+const builtinCreatorPortraitUrls = new Set(creatorSeeds
+  .map(creator => creator.externalImageUrl)
+  .filter((url): url is string => url !== null && /^\/viral-video\/creators\/portrait-[1-9]\d*\.webp$/.test(url)));
+
+export async function readBuiltinPortrait(path: string | null) {
+  if (!path || !builtinCreatorPortraitUrls.has(path)) return null;
+  return readFile("dist" + path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return readFile("public" + path);
+  });
+}
 
 export function creatorView(record: CreatorRecord): CreatorView {
   const { objectKey, thumbnailObjectKey, externalImageUrl, ...profile } = record;

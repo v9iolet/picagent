@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import ipaddr from "ipaddr.js";
@@ -139,7 +140,8 @@ export async function uploadHookMedia(storage: StorageAdapter, form: FormData) {
       throw new HookInputError("HOOK_COVER_INVALID", "请选择 PNG、JPEG 或 WebP 封面");
     }
   }
-  const prefix = "viral-hooks/" + randomUUID();
+  const owner = workspaceOwnerId();
+  const prefix = owner ? `viral-hooks/${owner}/${randomUUID()}` : `viral-hooks/${randomUUID()}`;
   const mov = boxes(bytes).next().value!.data.toString("latin1", 0, 4) === "qt  ";
   const videoObjectKey = prefix + (mov ? "/video.mov" : "/video.mp4");
   const coverObjectKey = coverBytes ? prefix + "/cover.webp" : null;

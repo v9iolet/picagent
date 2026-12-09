@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "./auth/request-actor.js";
 import { randomUUID } from "node:crypto";
 import { fail as failApi } from "./api-errors.js";
 import { ok, type AppResponse } from "./api-response.js";
@@ -12,18 +13,36 @@ const editErrors: Record<string, string> = {
   RESTORE_PRODUCT_IMAGE_TOO_LARGE: "商品外观依据图不能超过 10 MB",
 };
 const fail = (code: string, status = 400): ImageEditorApiResponse => {
+  if (code === "RESTORE_PRODUCT_REFERENCE_INVALID" && workspaceOwnerId()) return failApi(code, 404);
   if (code === "IMAGE_EDIT_IN_PROGRESS") return failApi(code, 409);
   if (code === "IMAGE_PROVIDER_NOT_CONFIGURED" || code === "OCR_PROVIDER_UNAVAILABLE") {
     const purpose = code === "OCR_PROVIDER_UNAVAILABLE" ? "多模态" : "生图";
-    return { status: 503, body: { error: { code, message: `请前往配置 → 偏好设置，选择默认${purpose}模型` }, requestId: randomUUID() } };
+    return failApi(code, 503, `请前往配置 → 偏好设置，选择默认${purpose}模型`);
   }
   return { status, body: { error: { code, message: editErrors[code] ?? code }, requestId: randomUUID() } };
 };
 
 export function createImageEditorApi(service: ImageEditorService) {
   return {
+    setRootAccess: service.setRootAccess.bind(service),
     async request(method: string, path: string, options: { headers?: Record<string, string | undefined>; body?: unknown } = {}): Promise<ImageEditorApiResponse> {
       const body = options.body && typeof options.body === "object" ? options.body as Record<string, unknown> : {};
+      if (workspaceOwnerId()) {
+        const [pathname, query] = path.split("?", 2);
+        const [, , , resource, id, action, version] = pathname.split("/");
+        const missing = () => fail("EDIT_SOURCE_NOT_FOUND", 404);
+        if (id && ["tasks", "source-cards", "sessions"].includes(resource)) {
+          const operation = body.operation && typeof body.operation === "object" ? body.operation as Record<string, unknown> : {};
+          const sourceVersions = [new URLSearchParams(query).get("sourceVersionId"), body.sourceVersionId, operation.sourceVersionId,
+            body.parentVersionId, operation.parentVersionId, action === "versions" ? version : null];
+          if ([body.sourceCardId, operation.sourceCardId].some(card => card != null && card !== id)) return missing();
+          if (!await service.canAccessCard(id)) return missing();
+          for (const value of new Set(sourceVersions)) {
+            if (value != null && (typeof value !== "string" || !await service.canAccessCard(id, value))) return missing();
+          }
+        }
+        if (resource === "attempts" && id && !await service.canAccessAttempt(id)) return missing();
+      }
       const idempotencyKey = options.headers?.["idempotency-key"] ?? options.headers?.["Idempotency-Key"];
       if (method === "GET" && path === "/api/image-editor/capabilities") return ok(await service.capabilities());
       const sessionMatch = path.match(/^\/api\/image-editor\/sessions\/([^/?]+)(?:\?(.*))?$/);
@@ -123,7 +142,8 @@ export function createImageEditorApi(service: ImageEditorService) {
     clearFinalVersions(childTaskIds: string[]) {
       return service.clearFinalVersions(childTaskIds);
     },
-    getVersion(childTaskId: string, versionId: string) {
+    async getVersion(childTaskId: string, versionId: string) {
+      if (!await service.canAccessCard(childTaskId)) return null;
       return service.getVersion(childTaskId, versionId);
     },
     setOnVersionCompleted(listener: ImageEditVersionCompletedListener) {

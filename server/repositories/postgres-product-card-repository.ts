@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import type { Pool, PoolClient } from "pg";
 import {
   buildProductCardImagePreviewUrl,
@@ -177,8 +178,8 @@ export class PostgresProductCardRepository implements ProductCardRepository {
     const limit = query.limit ?? 24;
     const offset = query.offset ?? 0;
 
-    const conditions: string[] = [];
-    const params: unknown[] = [];
+    const conditions = ["c.owner_user_id IS NOT DISTINCT FROM $1::uuid"];
+    const params: unknown[] = [workspaceOwnerId()];
 
     if (status !== "all") {
       params.push(status);
@@ -243,8 +244,8 @@ export class PostgresProductCardRepository implements ProductCardRepository {
 
   async get(id: string): Promise<ProductCard | null> {
     const cardResult = await this.pool.query<CardRow>(
-      `SELECT ${CARD_COLS} FROM ${CARDS_TABLE} WHERE id = $1`,
-      [id],
+      `SELECT ${CARD_COLS} FROM ${CARDS_TABLE} WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid`,
+      [id, workspaceOwnerId()],
     );
     const cardRow = cardResult.rows[0];
     if (!cardRow) return null;
@@ -265,8 +266,8 @@ export class PostgresProductCardRepository implements ProductCardRepository {
           id, status, name, selling_points_json, specifications, materials_craft,
           audience_scenarios, package_contents, pain_points_comparison,
           usage_demo_highlights, certifications_prohibitions, source_session_id,
-          revision, created_at, updated_at
-        ) VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+          revision, created_at, updated_at, owner_user_id
+        ) VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
         RETURNING ${CARD_COLS}`,
         [
           input.id,
@@ -284,6 +285,7 @@ export class PostgresProductCardRepository implements ProductCardRepository {
           input.revision,
           input.createdAt,
           input.updatedAt,
+          workspaceOwnerId(),
         ],
       );
       await insertImages(client, input.images);
@@ -324,7 +326,7 @@ export class PostgresProductCardRepository implements ProductCardRepository {
            certifications_prohibitions = $10,
            revision = revision + 1,
            updated_at = $11
-         WHERE id = $1
+         WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $12::uuid
          RETURNING ${CARD_COLS}`,
         [
           id,
@@ -338,6 +340,7 @@ export class PostgresProductCardRepository implements ProductCardRepository {
           input.fields.usageDemoHighlights,
           input.fields.certificationsProhibitions,
           input.updatedAt,
+          workspaceOwnerId(),
         ],
       );
       const cardRow = cardResult.rows[0];
@@ -369,8 +372,8 @@ export class PostgresProductCardRepository implements ProductCardRepository {
 
   async setStatus(id: string, status: ProductCardStatus, updatedAt: string): Promise<ProductCard | null> {
     const updated = await this.pool.query<{ id: string }>(
-      `UPDATE ${CARDS_TABLE} SET status = $2, updated_at = $3 WHERE id = $1 RETURNING id`,
-      [id, status, updatedAt],
+      `UPDATE ${CARDS_TABLE} SET status = $2, updated_at = $3 WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $4::uuid RETURNING id`,
+      [id, status, updatedAt, workspaceOwnerId()],
     );
     if (!updated.rowCount) return null;
     return this.get(id);
@@ -381,8 +384,8 @@ export class PostgresProductCardRepository implements ProductCardRepository {
     try {
       await client.query("BEGIN");
       const cardResult = await client.query<CardRow>(
-        `SELECT ${CARD_COLS} FROM ${CARDS_TABLE} WHERE id = $1 FOR UPDATE`,
-        [id],
+        `SELECT ${CARD_COLS} FROM ${CARDS_TABLE} WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid FOR UPDATE`,
+        [id, workspaceOwnerId()],
       );
       const cardRow = cardResult.rows[0];
       if (!cardRow) {
@@ -393,7 +396,7 @@ export class PostgresProductCardRepository implements ProductCardRepository {
         `SELECT ${IMAGE_COLS} FROM ${IMAGES_TABLE} WHERE product_card_id = $1 ORDER BY ordinal ASC`,
         [id],
       );
-      await client.query(`DELETE FROM ${CARDS_TABLE} WHERE id = $1`, [id]);
+      await client.query(`DELETE FROM ${CARDS_TABLE} WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $2::uuid`, [id, workspaceOwnerId()]);
       await client.query("COMMIT");
       return assembleProductCard(cardRow, imagesResult.rows.map(normalizeImageRow));
     } catch (error) {
@@ -406,8 +409,9 @@ export class PostgresProductCardRepository implements ProductCardRepository {
 
   async getImage(cardId: string, imageId: string): Promise<ProductCardSupplierImage | null> {
     const result = await this.pool.query<ImageRow>(
-      `SELECT ${IMAGE_COLS} FROM ${IMAGES_TABLE} WHERE product_card_id = $1 AND id = $2`,
-      [cardId, imageId],
+      `SELECT ${IMAGE_COLS} FROM ${IMAGES_TABLE} WHERE product_card_id = $1 AND id = $2
+        AND EXISTS (SELECT 1 FROM ${CARDS_TABLE} WHERE id = $1 AND owner_user_id IS NOT DISTINCT FROM $3::uuid)`,
+      [cardId, imageId, workspaceOwnerId()],
     );
     return result.rows[0] ? normalizeImageRow(result.rows[0]) : null;
   }

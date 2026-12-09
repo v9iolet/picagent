@@ -1,20 +1,21 @@
 import { useState } from "react";
-import type { ApiImage } from "../../api/client";
+import type { OriginalPreview } from "../../hooks/usePendingOriginals";
 import { IMAGE_UPLOAD_ACCEPT, useImageUpload } from "../../hooks/useImageUpload";
 import { ProductImageGuideTip } from "../product-image-guide/ProductImageGuideTip";
 
 const maxProductImages = 6;
 
-interface Props {
-  images: ApiImage[];
+interface Props<T extends OriginalPreview> {
+  images: T[];
   busy: boolean;
   canUpload: boolean;
   upload: (files: File[]) => void;
   onUploadError: (message: string) => void;
-  remove: (image: ApiImage) => void;
+  reorder?: (from: string, to: string) => void;
+  remove: (image: T) => void;
 }
 
-export function StudioProductImageUpload({ images, busy, canUpload, upload, onUploadError, remove }: Props) {
+export function StudioProductImageUpload<T extends OriginalPreview>({ images, busy, canUpload, upload, onUploadError, remove, reorder }: Props<T>) {
   const [drag, setDrag] = useState(false);
   const { prepareFiles } = useImageUpload({
     existingCount: images.length,
@@ -52,7 +53,14 @@ export function StudioProductImageUpload({ images, busy, canUpload, upload, onUp
         }}
       >
         {images.map((im) => (
-          <div className="ss-thumb" key={im.id}>
+          <div className="ss-thumb" key={im.id} draggable={Boolean(reorder) && !busy}
+            onDragStart={event => event.dataTransfer.setData("text/plain", im.id)}
+            onDragEnd={() => setDrag(false)}
+            onDrop={event => {
+              setDrag(false);
+              const from = event.dataTransfer.getData("text/plain");
+              if (from && reorder && !busy) { event.preventDefault(); event.stopPropagation(); reorder(from, im.id); }
+            }}>
             <img alt={im.originalFilename} src={im.thumbnailPreviewUrl} />
             <button type="button" aria-label={"移除 " + im.originalFilename} onClick={() => remove(im)}>
               ×

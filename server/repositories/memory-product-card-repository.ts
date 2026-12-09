@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import {
   buildProductCardImagePreviewUrl,
   type ProductCard,
@@ -16,6 +17,7 @@ import type {
 } from "../types.js";
 
 interface StoredCardRecord {
+  ownerUserId: string | null;
   id: string;
   status: ProductCardStatus;
   fields: ProductCardFields;
@@ -94,6 +96,15 @@ function compareDesc(a: StoredCardRecord, b: StoredCardRecord): number {
 export class MemoryProductCardRepository implements ProductCardRepository {
   private readonly cards = new Map<string, StoredCardRecord>();
 
+  countOwned(userId: string) {
+    return [...this.cards.values()].filter(card => card.ownerUserId === userId).length;
+  }
+
+  private ownedRecord(id: string) {
+    const record = this.cards.get(id);
+    return record?.ownerUserId === workspaceOwnerId() ? record : undefined;
+  }
+
   async list(query: ProductCardListQuery = {}): Promise<ProductCardListResult> {
     const status = query.status ?? "published";
     const keyword = (query.keyword ?? "").trim().toLowerCase();
@@ -101,6 +112,7 @@ export class MemoryProductCardRepository implements ProductCardRepository {
     const offset = query.offset ?? 0;
 
     const filtered = [...this.cards.values()]
+      .filter((record) => record.ownerUserId === workspaceOwnerId())
       .filter((record) => (status === "all" ? true : record.status === status))
       .filter((record) => {
         if (!keyword) return true;
@@ -121,12 +133,13 @@ export class MemoryProductCardRepository implements ProductCardRepository {
   }
 
   async get(id: string): Promise<ProductCard | null> {
-    const found = this.cards.get(id);
+    const found = this.ownedRecord(id);
     return found ? toProductCard(found) : null;
   }
 
   async create(input: CreateProductCardRecordInput): Promise<ProductCard> {
     const record: StoredCardRecord = {
+      ownerUserId: workspaceOwnerId(),
       id: input.id,
       status: input.status,
       fields: cloneFields(input.fields),
@@ -141,7 +154,7 @@ export class MemoryProductCardRepository implements ProductCardRepository {
   }
 
   async update(id: string, input: UpdateProductCardRecordInput): Promise<ProductCard | null> {
-    const existing = this.cards.get(id);
+    const existing = this.ownedRecord(id);
     if (!existing) return null;
     const updated: StoredCardRecord = {
       ...existing,
@@ -155,7 +168,7 @@ export class MemoryProductCardRepository implements ProductCardRepository {
   }
 
   async setStatus(id: string, status: ProductCardStatus, updatedAt: string): Promise<ProductCard | null> {
-    const existing = this.cards.get(id);
+    const existing = this.ownedRecord(id);
     if (!existing) return null;
     const updated: StoredCardRecord = {
       ...existing,
@@ -167,14 +180,14 @@ export class MemoryProductCardRepository implements ProductCardRepository {
   }
 
   async delete(id: string): Promise<ProductCard | null> {
-    const existing = this.cards.get(id);
+    const existing = this.ownedRecord(id);
     if (!existing) return null;
     this.cards.delete(id);
     return toProductCard(existing);
   }
 
   async getImage(cardId: string, imageId: string): Promise<ProductCardSupplierImage | null> {
-    const existing = this.cards.get(cardId);
+    const existing = this.ownedRecord(cardId);
     if (!existing) return null;
     const image = existing.images.find((item) => item.id === imageId);
     return image ? toSupplierImage(image) : null;

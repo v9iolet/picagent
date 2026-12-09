@@ -1,6 +1,8 @@
+import { useGuestPreview } from "../GuestPreviewEmptyState";
+import { type OriginalPreview } from "../../hooks/usePendingOriginals";
 import { ResolutionCostNote } from "../ResolutionCostNote";
 import { Fragment, useId, useRef, useState } from "react";
-import type { ApiImage, ApiPlatformProfile } from "../../api/client";
+import type { ApiPlatformProfile } from "../../api/client";
 import type { ImageOptions } from "../../../shared/model-settings";
 import {
   SUITE_CATEGORY_GROUPS,
@@ -34,16 +36,18 @@ interface Props {
   update: (patch: Partial<Config>) => void;
   platforms: ApiPlatformProfile[];
   options: ImageOptions;
-  images: ApiImage[];
+  images: OriginalPreview[];
+  reorder?: (from: string, to: string) => void;
   busy: boolean;
   canUpload: boolean;
   upload: (files: File[]) => void;
   onUploadError: (message: string) => void;
-  remove: (image: ApiImage) => void;
+  remove: (image: OriginalPreview) => void;
   generate: () => void;
 }
 export function ConfigPanel({
   config: c,
+  reorder,
   update,
   platforms,
   options,
@@ -55,6 +59,7 @@ export function ConfigPanel({
   remove,
   generate,
 }: Props) {
+  const { guest } = useGuestPreview();
   const [showLayouts, setShowLayouts] = useState(false);
   const [showProductCardPicker, setShowProductCardPicker] = useState(false);
   const platformSelectId = useId();
@@ -92,7 +97,7 @@ export function ConfigPanel({
       <fieldset className="ss-scroll" disabled={busy}>
         <div className="ss-eyebrow">SUITE STUDIO</div>
         <h1>商品套图</h1>
-        <StudioProductImageUpload images={images} busy={busy} canUpload={canUpload} upload={upload} onUploadError={onUploadError} remove={remove} />
+        <StudioProductImageUpload reorder={reorder} images={images} busy={busy} canUpload={canUpload} upload={upload} onUploadError={onUploadError} remove={remove} />
         <section>
           <h2>生成设置</h2>
           <div className="ss-fields">
@@ -313,7 +318,7 @@ export function ConfigPanel({
         }
       />
       <footer>
-        <button className="ss-primary" disabled={busy || !images.length || !profile} onClick={generate}>
+        <button className="ss-primary" disabled={busy || !guest && (!images.length || !profile)} onClick={generate}>
           {c.listingCopy ? "一键生成套图与商品上架文案" : "一键生成套图"}（{count}张）
         </button>
       </footer>

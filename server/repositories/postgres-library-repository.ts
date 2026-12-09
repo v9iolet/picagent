@@ -1,3 +1,4 @@
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import { UUID_RE } from "../http/validators.js";
 import { assertReferenceAllowed } from "../library-reference-policy.js";
 import { randomUUID } from "node:crypto";
@@ -193,7 +194,7 @@ function mapReverseRow(row: any): LibraryResource {
     templateVersionId: typeof row.source?.templateVersionId === "string" ? row.source.templateVersionId : null,
     resourceVersionId: row.id,
     stage,
-    source: { objectKey: row.objectKey, visualStructure: row.visualStructure, ...row.source },
+    source: { ...row.source, objectKey: row.objectKey, visualStructure: row.visualStructure },
     status: row.status,
     promptSnapshot: row.promptSnapshot,
     createdAt: row.createdAt,
@@ -251,6 +252,15 @@ function parseResourceId(resourceId: string): ParsedResourceId | null {
 export class PostgresLibraryRepository implements LibraryRepository {
   constructor(private readonly pool: Pool) {}
 
+  async ownsSuite(suiteId: string) {
+    if (!UUID_RE.test(suiteId)) return false;
+    const result = await this.pool.query(
+      `SELECT 1 FROM suite_workbench.suites WHERE id=$1 AND deleted_at IS NULL AND owner_user_id IS NOT DISTINCT FROM $2::uuid`,
+      [suiteId, workspaceOwnerId()],
+    );
+    return Boolean(result.rowCount);
+  }
+
   private async findResourceWithMeta(resourceId: string): Promise<{ resource: LibraryResource; archivedByTask: boolean } | null> {
     const parsed = parseResourceId(resourceId);
     if (!parsed) return null;
@@ -278,8 +288,8 @@ export class PostgresLibraryRepository implements LibraryRepository {
           i.id::text AS "resourceVersionId", NULL::text AS "templateVersionId", NULL::text AS stage,
           jsonb_build_object('objectKey', i.original_object_key, 'originalFilename', i.original_filename, 'ordinal', i.ordinal) AS source,
           i.created_at AS "createdAt", i.created_at AS "updatedAt"
-         FROM suite_workbench.input_images i WHERE i.id = $1::uuid`,
-        [parsed.uuid],
+         FROM suite_workbench.input_images i WHERE i.id = $1::uuid AND i.suite_id IN (SELECT id FROM suite_workbench.suites WHERE owner_user_id IS NOT DISTINCT FROM $2::uuid)`,
+        [parsed.uuid, workspaceOwnerId()],
       );
       return result.rows[0] ? { resource: normalizeTimestamps({ ...result.rows[0], status: "published" as const }), archivedByTask: false } : null;
     }
@@ -296,8 +306,8 @@ export class PostgresLibraryRepository implements LibraryRepository {
          FROM suite_workbench.base_image_versions b
          JOIN suite_workbench.input_images i ON i.id = b.input_image_id
          JOIN suite_workbench.generation_attempts ga ON ga.id = b.attempt_id
-         WHERE b.id = $1::uuid`,
-        [parsed.uuid],
+         WHERE b.id = $1::uuid AND b.suite_id IN (SELECT id FROM suite_workbench.suites WHERE owner_user_id IS NOT DISTINCT FROM $2::uuid)`,
+        [parsed.uuid, workspaceOwnerId()],
       );
       return result.rows[0] ? { resource: normalizeTimestamps({ ...result.rows[0], status: "published" as const }), archivedByTask: false } : null;
     }
@@ -308,8 +318,8 @@ export class PostgresLibraryRepository implements LibraryRepository {
          FROM suite_workbench.task_image_versions v
          JOIN suite_workbench.suite_tasks t ON t.id = v.task_id
          JOIN suite_workbench.task_generation_attempts a ON a.id = v.attempt_id
-         WHERE v.id = $1::uuid`,
-        [parsed.uuid],
+         WHERE v.id = $1::uuid AND t.suite_id IN (SELECT id FROM suite_workbench.suites WHERE owner_user_id IS NOT DISTINCT FROM $2::uuid)`,
+        [parsed.uuid, workspaceOwnerId()],
       );
       const row = result.rows[0];
       if (!row) return null;
@@ -394,8 +404,8 @@ export class PostgresLibraryRepository implements LibraryRepository {
         JOIN suite_workbench.image_edit_snapshots s ON s.id = c.snapshot_id
         LEFT JOIN deepest d ON true
         LEFT JOIN suite_workbench.suite_tasks t ON t.id = d.source_card_uuid
-        WHERE ev.id = $1::uuid`,
-        [parsed.uuid],
+        WHERE ev.id = $1::uuid AND t.suite_id IN (SELECT id FROM suite_workbench.suites WHERE owner_user_id IS NOT DISTINCT FROM $2::uuid)`,
+        [parsed.uuid, workspaceOwnerId()],
       );
       const row = result.rows[0];
       if (!row) return null;
@@ -405,8 +415,8 @@ export class PostgresLibraryRepository implements LibraryRepository {
     const result = await this.pool.query<any>(
       `SELECT id, suite_id AS "suiteId", title, summary, mime_type AS "mimeType", object_key AS "objectKey",
         prompt_snapshot_json AS "promptSnapshot", visual_structure_json AS "visualStructure", source_json AS source, status, created_at AS "createdAt", updated_at AS "updatedAt"
-       FROM suite_workbench.reverse_reference_assets WHERE id = $1::uuid`,
-      [parsed.uuid],
+       FROM suite_workbench.reverse_reference_assets WHERE id = $1::uuid AND owner_user_id IS NOT DISTINCT FROM $2::uuid`,
+      [parsed.uuid, workspaceOwnerId()],
     );
     return result.rows[0] ? { resource: mapReverseRow(result.rows[0]), archivedByTask: false } : null;
   }
@@ -454,8 +464,8 @@ export class PostgresLibraryRepository implements LibraryRepository {
     }
     if (inputUuids.length) {
       const res = await this.pool.query<{ id: string }>(
-        `SELECT id::text AS id FROM suite_workbench.input_images WHERE id = ANY($1::uuid[])`,
-        [inputUuids],
+        `SELECT id::text AS id FROM suite_workbench.input_images WHERE id = ANY($1::uuid[]) AND suite_id IN (SELECT id FROM suite_workbench.suites WHERE owner_user_id IS NOT DISTINCT FROM $2::uuid)`,
+        [inputUuids, workspaceOwnerId()],
       );
       for (const row of res.rows) existing.add(`input:${row.id}`);
     }
@@ -465,8 +475,8 @@ export class PostgresLibraryRepository implements LibraryRepository {
          FROM suite_workbench.base_image_versions b
          JOIN suite_workbench.input_images i ON i.id = b.input_image_id
          JOIN suite_workbench.generation_attempts ga ON ga.id = b.attempt_id
-         WHERE b.id = ANY($1::uuid[])`,
-        [baseUuids],
+         WHERE b.id = ANY($1::uuid[]) AND b.suite_id IN (SELECT id FROM suite_workbench.suites WHERE owner_user_id IS NOT DISTINCT FROM $2::uuid)`,
+        [baseUuids, workspaceOwnerId()],
       );
       for (const row of res.rows) existing.add(`base:${row.id}`);
     }
@@ -477,8 +487,8 @@ export class PostgresLibraryRepository implements LibraryRepository {
          FROM suite_workbench.task_image_versions v
          JOIN suite_workbench.suite_tasks t ON t.id = v.task_id
          JOIN suite_workbench.task_generation_attempts a ON a.id = v.attempt_id
-         WHERE v.id = ANY($1::uuid[])`,
-        [allTaskVersionUuids],
+         WHERE v.id = ANY($1::uuid[]) AND t.suite_id IN (SELECT id FROM suite_workbench.suites WHERE owner_user_id IS NOT DISTINCT FROM $2::uuid)`,
+        [allTaskVersionUuids, workspaceOwnerId()],
       );
       const byId = new Map(res.rows.map((row) => [row.id, row.process_object_keys_json]));
       for (const uuid of taskVersionUuids) {
@@ -491,22 +501,14 @@ export class PostgresLibraryRepository implements LibraryRepository {
         }
       }
     }
-    if (editVersionUuids.length) {
-      const res = await this.pool.query<{ id: string }>(
-        `SELECT ev.id::text AS id
-         FROM suite_workbench.image_edit_versions ev
-         JOIN suite_workbench.image_edit_child_tasks c ON c.id = ev.child_task_id
-         JOIN suite_workbench.image_edit_attempts a ON a.id = ev.attempt_id
-         JOIN suite_workbench.image_edit_snapshots s ON s.id = c.snapshot_id
-         WHERE ev.id = ANY($1::uuid[])`,
-        [editVersionUuids],
-      );
-      for (const row of res.rows) existing.add(`edit-version:${row.id}`);
+    for (const uuid of editVersionUuids) {
+      const id = `edit-version:${uuid}`;
+      if (await this.findResourceRaw(id)) existing.add(id);
     }
     if (reverseUuids.length) {
       const res = await this.pool.query<{ id: string }>(
-        `SELECT id::text AS id FROM suite_workbench.reverse_reference_assets WHERE id = ANY($1::uuid[])`,
-        [reverseUuids],
+        `SELECT id::text AS id FROM suite_workbench.reverse_reference_assets WHERE id = ANY($1::uuid[]) AND owner_user_id IS NOT DISTINCT FROM $2::uuid`,
+        [reverseUuids, workspaceOwnerId()],
       );
       for (const row of res.rows) existing.add(`reverse:${row.id}`);
     }
@@ -585,23 +587,23 @@ export class PostgresLibraryRepository implements LibraryRepository {
         jsonb_build_object('prompt', ga.prompt, 'templateVersionId', ga.prompt_template_version_id, 'dynamicInput', ga.dynamic_input_json) AS "promptSnapshot",
         b.created_at AS "createdAt", b.created_at AS "updatedAt"
         FROM suite_workbench.base_image_versions b JOIN suite_workbench.input_images i ON i.id = b.input_image_id JOIN suite_workbench.generation_attempts ga ON ga.id = b.attempt_id
-        WHERE ($1::uuid IS NULL OR b.suite_id = $1) AND ($2::text IS NULL OR i.original_filename ILIKE $2)
-          AND NOT EXISTS (SELECT 1 FROM suite_workbench.library_resource_deletions d WHERE d.resource_id = 'base:' || b.id::text)
-        ORDER BY b.created_at DESC`, [suiteId, needle]);
+        WHERE b.suite_id IN (SELECT id FROM suite_workbench.suites WHERE owner_user_id IS NOT DISTINCT FROM $3::uuid) AND ($1::uuid IS NULL OR b.suite_id = $1) AND ($2::text IS NULL OR i.original_filename ILIKE $2)
+          AND NOT EXISTS (SELECT 1 FROM suite_workbench.library_resource_deletions d WHERE d.owner_user_id IS NOT DISTINCT FROM $3::uuid AND d.resource_id = 'base:' || b.id::text)
+        ORDER BY b.created_at DESC`, [suiteId, needle, workspaceOwnerId()]);
       resources.push(...result.rows.map((row) => ({ ...row, status: "published" as const })));
     }
     if (!query.resourceType || query.resourceType === "task_image_version" || query.resourceType === "process_image") {
       const taskVersionFilter = query.resourceType === "task_image_version"
-        ? " AND NOT EXISTS (SELECT 1 FROM suite_workbench.library_resource_deletions d WHERE d.resource_id = 'task-version:' || v.id::text)"
+        ? " AND NOT EXISTS (SELECT 1 FROM suite_workbench.library_resource_deletions d WHERE d.owner_user_id IS NOT DISTINCT FROM $3::uuid AND d.resource_id = 'task-version:' || v.id::text)"
         : "";
       const result = await this.pool.query<any>(`SELECT v.id AS version_id, v.task_id, v.object_key, v.delivery_object_key, v.delivery_size_json, v.process_object_keys_json, v.prompt_snapshot_json, a.model, v.context_snapshot_json->'channel' AS channel, v.mime_type, v.width, v.height, v.version_number, v.created_at,
         t.suite_id, t.title AS task_title, t.image_type, t.prompt_draft, t.origin_kind
         FROM suite_workbench.task_image_versions v JOIN suite_workbench.suite_tasks t ON t.id = v.task_id
         JOIN suite_workbench.task_generation_attempts a ON a.id = v.attempt_id
-        WHERE ($1::uuid IS NULL OR t.suite_id = $1)
+        WHERE t.suite_id IN (SELECT id FROM suite_workbench.suites WHERE owner_user_id IS NOT DISTINCT FROM $3::uuid) AND ($1::uuid IS NULL OR t.suite_id = $1)
           AND ($2::text IS NULL OR t.title ILIKE $2 OR t.prompt_draft ILIKE $2 OR (t.origin_kind = 'aplus' AND 'A+详情' ILIKE $2))
           AND t.status <> 'archived'${taskVersionFilter}
-        ORDER BY v.created_at DESC`, [suiteId, needle]);
+        ORDER BY v.created_at DESC`, [suiteId, needle, workspaceOwnerId()]);
       for (const row of result.rows) {
         if (!query.resourceType || query.resourceType === "task_image_version") resources.push(mapTaskVersionRow(row));
         if ((!query.resourceType || query.resourceType === "process_image") && Array.isArray(row.process_object_keys_json)) {
@@ -629,7 +631,7 @@ export class PostgresLibraryRepository implements LibraryRepository {
           FROM suite_workbench.suite_tasks t
           JOIN suite_workbench.image_edit_child_tasks c
             ON c.source_card_id = t.id::text
-          WHERE ($1::uuid IS NULL OR t.suite_id = $1)
+          WHERE t.suite_id IN (SELECT id FROM suite_workbench.suites WHERE owner_user_id IS NOT DISTINCT FROM $3::uuid) AND ($1::uuid IS NULL OR t.suite_id = $1)
             AND t.status <> 'archived'
             AND c.status <> 'archived'
           UNION ALL
@@ -692,9 +694,9 @@ export class PostgresLibraryRepository implements LibraryRepository {
             OR concat('编辑生成 · ', CASE WHEN tree.origin_kind = 'aplus' THEN 'A+详情' WHEN tree.origin_kind = 'replica' THEN '爆品图复刻' WHEN tree.image_type = 'main' THEN '主图' ELSE '详情页' END, ' · ',
               CASE WHEN tree.origin_kind = 'aplus' AND ev.delivery_object_key IS NOT NULL THEN COALESCE(ev.delivery_size_json->>'width', ev.width::text) ELSE ev.width::text END, ' × ',
               CASE WHEN tree.origin_kind = 'aplus' AND ev.delivery_object_key IS NOT NULL THEN COALESCE(ev.delivery_size_json->>'height', ev.height::text) ELSE ev.height::text END) ILIKE $2)
-          AND NOT EXISTS (SELECT 1 FROM suite_workbench.library_resource_deletions d WHERE d.resource_id = 'edit-version:' || ev.id::text)
+          AND NOT EXISTS (SELECT 1 FROM suite_workbench.library_resource_deletions d WHERE d.owner_user_id IS NOT DISTINCT FROM $3::uuid AND d.resource_id = 'edit-version:' || ev.id::text)
         ORDER BY ev.created_at DESC`,
-        [suiteId, needle],
+        [suiteId, needle, workspaceOwnerId()],
       );
       resources.push(...result.rows.map(mapEditVersionRow));
     }
@@ -702,9 +704,9 @@ export class PostgresLibraryRepository implements LibraryRepository {
       const result = await this.pool.query<any>(`SELECT id, suite_id AS "suiteId", title, summary, mime_type AS "mimeType", object_key AS "objectKey",
         prompt_snapshot_json AS "promptSnapshot", visual_structure_json AS "visualStructure", source_json AS source, status, created_at AS "createdAt", updated_at AS "updatedAt"
         FROM suite_workbench.reverse_reference_assets r
-        WHERE ($1::uuid IS NULL OR r.suite_id = $1 OR r.suite_id IS NULL) AND ($2::text IS NULL OR r.title ILIKE $2 OR r.summary ILIKE $2)
-          AND NOT EXISTS (SELECT 1 FROM suite_workbench.library_resource_deletions d WHERE d.resource_id = 'reverse:' || r.id::text)
-        ORDER BY r.updated_at DESC`, [suiteId, needle]);
+        WHERE r.owner_user_id IS NOT DISTINCT FROM $3::uuid AND ($1::uuid IS NULL OR r.suite_id = $1 OR r.suite_id IS NULL) AND ($2::text IS NULL OR r.title ILIKE $2 OR r.summary ILIKE $2)
+          AND NOT EXISTS (SELECT 1 FROM suite_workbench.library_resource_deletions d WHERE d.owner_user_id IS NOT DISTINCT FROM $3::uuid AND d.resource_id = 'reverse:' || r.id::text)
+        ORDER BY r.updated_at DESC`, [suiteId, needle, workspaceOwnerId()]);
       resources.push(...result.rows.map(mapReverseRow));
     }
     if (resources.length > 0 && (!query.resourceType || query.resourceType === "process_image")) {
@@ -713,8 +715,8 @@ export class PostgresLibraryRepository implements LibraryRepository {
         .map((resource) => resource.id);
       if (idsToCheck.length > 0) {
         const deleted = await this.pool.query<{ resource_id: string }>(
-          `SELECT resource_id FROM suite_workbench.library_resource_deletions WHERE resource_id = ANY($1::text[])`,
-          [idsToCheck],
+          `SELECT resource_id FROM suite_workbench.library_resource_deletions WHERE owner_user_id IS NOT DISTINCT FROM $2::uuid AND resource_id = ANY($1::text[])`,
+          [idsToCheck, workspaceOwnerId()],
         );
         if (deleted.rows.length > 0) {
           const deletedSet = new Set(deleted.rows.map((row) => row.resource_id));
@@ -738,8 +740,8 @@ export class PostgresLibraryRepository implements LibraryRepository {
     if (!options?.includeDeleted) {
       if (found.archivedByTask) return null;
       const deleted = await this.pool.query<{ resource_id: string }>(
-        `SELECT resource_id FROM suite_workbench.library_resource_deletions WHERE resource_id = $1`,
-        [resourceId],
+        `SELECT resource_id FROM suite_workbench.library_resource_deletions WHERE owner_user_id IS NOT DISTINCT FROM $2::uuid AND resource_id = $1`,
+        [resourceId, workspaceOwnerId()],
       );
       if (deleted.rows.length > 0) return null;
     }
@@ -758,17 +760,19 @@ export class PostgresLibraryRepository implements LibraryRepository {
     if (resource.resourceType === "prompt_template") throw new Error("LIBRARY_RESOURCE_FORBIDDEN");
     const result = await this.pool.query<{ resource_id: string; deleted_at: unknown; already_deleted: boolean }>(
       `WITH ins AS (
-        INSERT INTO suite_workbench.library_resource_deletions (resource_id, deleted_at)
-        VALUES ($1, now())
-        ON CONFLICT (resource_id) DO NOTHING
+        INSERT INTO suite_workbench.library_resource_deletions (resource_id, deleted_at, owner_user_id)
+        SELECT $1, now(), $2::uuid WHERE NOT EXISTS (
+          SELECT 1 FROM suite_workbench.library_resource_deletions WHERE owner_user_id IS NOT DISTINCT FROM $2::uuid AND resource_id = $1
+        )
+        ON CONFLICT DO NOTHING
         RETURNING resource_id, deleted_at, false AS already_deleted
       )
       SELECT resource_id, deleted_at, already_deleted FROM ins
       UNION ALL
       SELECT resource_id, deleted_at, true AS already_deleted
       FROM suite_workbench.library_resource_deletions
-      WHERE resource_id = $1 AND NOT EXISTS (SELECT 1 FROM ins)`,
-      [resourceId],
+      WHERE owner_user_id IS NOT DISTINCT FROM $2::uuid AND resource_id = $1 AND NOT EXISTS (SELECT 1 FROM ins)`,
+      [resourceId, workspaceOwnerId()],
     );
     const row = result.rows[0];
     return {
@@ -782,15 +786,16 @@ export class PostgresLibraryRepository implements LibraryRepository {
     const uniqueIds = [...new Set(resourceIds)];
     const { validIds, notFoundIds, hasPromptTemplate } = await this.findExistingIds(uniqueIds);
     if (hasPromptTemplate) throw new Error("LIBRARY_RESOURCE_FORBIDDEN");
-    if (validIds.length === 0) {
+    if (!validIds.length || (workspaceOwnerId() && notFoundIds.length)) {
       return { deletedIds: [], alreadyDeletedIds: [], notFoundIds, deletedCount: 0 };
     }
     const inserted = await this.pool.query<{ resource_id: string }>(
-      `INSERT INTO suite_workbench.library_resource_deletions (resource_id, deleted_at)
-       SELECT id, now() FROM unnest($1::text[]) AS id
-       ON CONFLICT (resource_id) DO NOTHING
+      `INSERT INTO suite_workbench.library_resource_deletions (resource_id, deleted_at, owner_user_id)
+       SELECT id, now(), $2::uuid FROM unnest($1::text[]) AS id
+       WHERE NOT EXISTS (SELECT 1 FROM suite_workbench.library_resource_deletions WHERE owner_user_id IS NOT DISTINCT FROM $2::uuid AND resource_id = id)
+       ON CONFLICT DO NOTHING
        RETURNING resource_id`,
-      [validIds],
+      [validIds, workspaceOwnerId()],
     );
     const insertedSet = new Set(inserted.rows.map((row) => row.resource_id));
     const deletedIds = validIds.filter((id) => insertedSet.has(id));
@@ -799,17 +804,25 @@ export class PostgresLibraryRepository implements LibraryRepository {
   }
 
   async restoreResource(resourceId: string): Promise<void> {
-    await this.pool.query(`DELETE FROM suite_workbench.library_resource_deletions WHERE resource_id = $1`, [resourceId]);
+    await this.pool.query(`DELETE FROM suite_workbench.library_resource_deletions WHERE owner_user_id IS NOT DISTINCT FROM $2::uuid AND resource_id = $1`, [resourceId, workspaceOwnerId()]);
   }
 
   async createReference(input: { suiteId: string; resourceId: string; targetType: "plan" | "task"; targetId: string; idempotencyKey: string; createdBy?: string | null }) {
     const resource = await this.getResource(input.resourceId); if (!resource) throw new Error("LIBRARY_RESOURCE_NOT_FOUND");
+    if (!await this.ownsSuite(input.suiteId)) throw new Error("LIBRARY_RESOURCE_NOT_FOUND");
     assertReferenceAllowed(resource, input.suiteId, input.targetType);
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
       const existing = await client.query<any>(`SELECT id, suite_id AS "suiteId", resource_id AS "resourceId", resource_type AS "resourceType", target_type AS "targetType", target_id AS "targetId", resource_version_id AS "resourceVersionId", snapshot_json AS snapshot, created_at AS "createdAt", created_by AS "createdBy", archived_at AS "archivedAt" FROM suite_workbench.library_references WHERE suite_id=$1 AND idempotency_key=$2`, [input.suiteId, input.idempotencyKey]);
-      if (existing.rows[0]) { await client.query("COMMIT"); return { reference: mapReference(existing.rows[0]), duplicate: true }; }
+      if (existing.rows[0]) {
+        const reference = mapReference(existing.rows[0]);
+        if (reference.resourceId !== input.resourceId || reference.targetType !== input.targetType || reference.targetId !== input.targetId) {
+          throw new Error("LIBRARY_VERSION_INVALID");
+        }
+        await client.query("COMMIT");
+        return { reference, duplicate: true };
+      }
       const targetExists = input.targetType === "task"
         ? await client.query("SELECT 1 FROM suite_workbench.suite_tasks WHERE id=$1 AND suite_id=$2", [input.targetId, input.suiteId])
         : await client.query("SELECT 1 FROM suite_workbench.plan_snapshots WHERE id=$1 AND suite_id=$2", [input.targetId, input.suiteId]);
@@ -822,19 +835,28 @@ export class PostgresLibraryRepository implements LibraryRepository {
   }
 
   async listReferences(suiteId: string, targetType?: "plan" | "task", targetId?: string) {
+    if (!await this.ownsSuite(suiteId)) return [];
     const result = await this.pool.query<any>(`SELECT id, suite_id AS "suiteId", resource_id AS "resourceId", resource_type AS "resourceType", target_type AS "targetType", target_id AS "targetId", resource_version_id AS "resourceVersionId", snapshot_json AS snapshot, created_at AS "createdAt", created_by AS "createdBy", archived_at AS "archivedAt" FROM suite_workbench.library_references WHERE suite_id=$1 AND archived_at IS NULL AND ($2::text IS NULL OR target_type=$2) AND ($3::text IS NULL OR target_id=$3) ORDER BY created_at DESC`, [suiteId, targetType ?? null, targetId ?? null]);
-    return result.rows.map(mapReference);
+    const { validIds } = await this.findExistingIds(result.rows.map(row => row.resourceId));
+    const visible = new Set(validIds);
+    return result.rows.filter(row => visible.has(row.resourceId)).map(mapReference);
   }
 
   async archiveReference(suiteId: string, referenceId: string) {
+    if (!await this.ownsSuite(suiteId) || !UUID_RE.test(referenceId)) return null;
+    const found = await this.pool.query<{ resource_id: string }>(
+      "SELECT resource_id FROM suite_workbench.library_references WHERE suite_id=$1 AND id=$2", [suiteId, referenceId],
+    );
+    if (!found.rows[0] || !await this.findResourceRaw(found.rows[0].resource_id)) return null;
     const result = await this.pool.query<any>(`UPDATE suite_workbench.library_references SET archived_at=COALESCE(archived_at, now()) WHERE suite_id=$1 AND id=$2 RETURNING id, suite_id AS "suiteId", resource_id AS "resourceId", resource_type AS "resourceType", target_type AS "targetType", target_id AS "targetId", resource_version_id AS "resourceVersionId", snapshot_json AS snapshot, created_at AS "createdAt", created_by AS "createdBy", archived_at AS "archivedAt"`, [suiteId, referenceId]);
     return result.rows[0] ? mapReference(result.rows[0]) : null;
   }
 
   async createReverseReferenceAsset(input: { suiteId?: string | null; title: string; summary?: string; objectKey: string; mimeType: string; promptSnapshot: Record<string, unknown>; visualStructure?: Record<string, unknown>; source?: Record<string, unknown> }): Promise<LibraryResource> {
-    const result = await this.pool.query<any>(`INSERT INTO suite_workbench.reverse_reference_assets (suite_id,title,summary,object_key,mime_type,prompt_snapshot_json,visual_structure_json,source_json)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-      ON CONFLICT (object_key) DO UPDATE SET
+    if (input.suiteId && !await this.ownsSuite(input.suiteId)) throw new Error("LIBRARY_RESOURCE_NOT_FOUND");
+    const result = await this.pool.query<any>(`INSERT INTO suite_workbench.reverse_reference_assets (suite_id,title,summary,object_key,mime_type,prompt_snapshot_json,visual_structure_json,source_json,owner_user_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+      ON CONFLICT (COALESCE(owner_user_id, '00000000-0000-0000-0000-000000000000'::uuid), object_key) DO UPDATE SET
         suite_id = EXCLUDED.suite_id,
         title = EXCLUDED.title,
         summary = EXCLUDED.summary,
@@ -845,19 +867,19 @@ export class PostgresLibraryRepository implements LibraryRepository {
         status = CASE
           WHEN EXISTS (
             SELECT 1 FROM suite_workbench.library_resource_deletions d
-            WHERE d.resource_id = 'reverse:' || suite_workbench.reverse_reference_assets.id::text
+            WHERE d.owner_user_id IS NOT DISTINCT FROM $9::uuid AND d.resource_id = 'reverse:' || suite_workbench.reverse_reference_assets.id::text
           ) THEN 'draft'
           ELSE suite_workbench.reverse_reference_assets.status
         END,
         archived_at = CASE
           WHEN EXISTS (
             SELECT 1 FROM suite_workbench.library_resource_deletions d
-            WHERE d.resource_id = 'reverse:' || suite_workbench.reverse_reference_assets.id::text
+            WHERE d.owner_user_id IS NOT DISTINCT FROM $9::uuid AND d.resource_id = 'reverse:' || suite_workbench.reverse_reference_assets.id::text
           ) THEN NULL
           ELSE suite_workbench.reverse_reference_assets.archived_at
         END,
         updated_at = now()
-      RETURNING id, suite_id AS "suiteId", title, summary, mime_type AS "mimeType", object_key AS "objectKey", prompt_snapshot_json AS "promptSnapshot", visual_structure_json AS "visualStructure", source_json AS source, status, created_at AS "createdAt", updated_at AS "updatedAt"`, [input.suiteId ?? null, input.title, input.summary ?? "", input.objectKey, input.mimeType, JSON.stringify(input.promptSnapshot), JSON.stringify(input.visualStructure ?? {}), JSON.stringify(input.source ?? {})]);
+      RETURNING id, suite_id AS "suiteId", title, summary, mime_type AS "mimeType", object_key AS "objectKey", prompt_snapshot_json AS "promptSnapshot", visual_structure_json AS "visualStructure", source_json AS source, status, created_at AS "createdAt", updated_at AS "updatedAt"`, [input.suiteId ?? null, input.title, input.summary ?? "", input.objectKey, input.mimeType, JSON.stringify(input.promptSnapshot), JSON.stringify(input.visualStructure ?? {}), JSON.stringify(input.source ?? {}), workspaceOwnerId()]);
     const row = result.rows[0];
     await this.restoreResource(`reverse:${row.id}`);
     return mapReverseRow(row);
@@ -870,10 +892,10 @@ export class PostgresLibraryRepository implements LibraryRepository {
     const result = await this.pool.query<any>(
       `UPDATE suite_workbench.reverse_reference_assets r
        SET status=$2, updated_at=now(), archived_at=CASE WHEN $2='archived' THEN COALESCE(archived_at,now()) ELSE archived_at END
-       WHERE r.id=$1::uuid
-         AND NOT EXISTS (SELECT 1 FROM suite_workbench.library_resource_deletions d WHERE d.resource_id = 'reverse:' || r.id::text)
+       WHERE r.id=$1::uuid AND r.owner_user_id IS NOT DISTINCT FROM $3::uuid
+         AND NOT EXISTS (SELECT 1 FROM suite_workbench.library_resource_deletions d WHERE d.owner_user_id IS NOT DISTINCT FROM $3::uuid AND d.resource_id = 'reverse:' || r.id::text)
        RETURNING id, suite_id AS "suiteId", title, summary, mime_type AS "mimeType", object_key AS "objectKey", prompt_snapshot_json AS "promptSnapshot", visual_structure_json AS "visualStructure", source_json AS source, status, created_at AS "createdAt", updated_at AS "updatedAt"`,
-      [rawId, status],
+      [rawId, status, workspaceOwnerId()],
     );
     if (!result.rows[0]) return null;
     return mapReverseRow(result.rows[0]);

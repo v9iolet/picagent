@@ -1,3 +1,4 @@
+import { getCurrentActor } from "../auth/request-actor.js";
 import { defaultImageOptions, type ModelCapability } from "../../shared/model-settings.js";
 import { GptImageProvider } from "../providers/gpt-image-provider.js";
 import { DashScopeLlmClient } from "../providers/dashscope-llm-client.js";
@@ -5,10 +6,11 @@ import type { StudioDependencies } from "../app-dependencies.js";
 
 export function createModelResolvers(deps: StudioDependencies) {
   const resolveModel = (capability: ModelCapability) => deps.modelSettings?.resolve(capability);
+  const useInjectedProvider = () => !deps.modelSettings || getCurrentActor().kind === "offline_test";
   const resolveImage = async () => {
     const selected = await resolveModel("image");
     return {
-      provider: selected ? new GptImageProvider(selected.baseUrl, selected.apiKey) : deps.provider,
+      provider: selected ? new GptImageProvider(selected.baseUrl, selected.apiKey) : useInjectedProvider() ? deps.provider : undefined,
       model: selected?.model ?? "gpt-image-2",
       channel: selected?.source,
       imageOptions: selected?.imageOptions ?? defaultImageOptions(selected?.model ?? "gpt-image-2"),
@@ -16,7 +18,7 @@ export function createModelResolvers(deps: StudioDependencies) {
   };
   const resolveVision = async () => {
     const selected = await resolveModel("vision");
-    return selected ? new DashScopeLlmClient(selected.baseUrl, selected.apiKey, selected.model, 300_000, selected.source) : deps.llmClient;
+    return selected ? new DashScopeLlmClient(selected.baseUrl, selected.apiKey, selected.model, 300_000, selected.source) : useInjectedProvider() ? deps.llmClient : undefined;
   };
   return { resolveImage, resolveVision };
 }

@@ -19,7 +19,7 @@ export function createIdempotencyKey(cryptoApi: CryptoSource | undefined = globa
 }
 
 export class ApiHttpError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string) {
+  constructor(message: string, readonly status: number, readonly code?: string, readonly details?: Record<string, unknown>) {
     super(message);
     this.name = "ApiHttpError";
   }
@@ -45,8 +45,8 @@ export async function fetchApiResponse(path: string, init?: RequestInit): Promis
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetchApiResponse(path, init);
-  const payload = await response.json().catch(() => null) as { data?: T; error?: { code?: string; message?: string } } | null;
-  if (!response.ok) throw new ApiHttpError(payload?.error?.message ?? "请求失败", response.status, payload?.error?.code);
+  const payload = await response.json().catch(() => null) as { data?: T; error?: { code?: string; message?: string; details?: Record<string, unknown> } } | null;
+  if (!response.ok) throw new ApiHttpError(payload?.error?.message ?? "请求失败", response.status, payload?.error?.code, payload?.error?.details);
   return payload?.data as T;
 }
 

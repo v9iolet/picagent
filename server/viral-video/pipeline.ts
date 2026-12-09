@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { getCurrentActor, runAsWorkspaceOwner, runWithOwnerUserId, runWithRequestActor } from "../auth/request-actor.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import sharp from "sharp";
@@ -189,14 +191,14 @@ export function createViralPipeline(s: StudioServices) {
     }
   }
   function enqueue(batch: ViralBatch, version: ViralVersion, channel: VideoChannel) {
-    queue.push(() => submit(batch, version, channel));
+    queue.push(AsyncLocalStorage.bind(() => runAsWorkspaceOwner(() => submit(batch, version, channel))));
     drain();
   }
 
   async function script(batch: ViralBatch, run: SuitePipelineRun, channel: VideoChannel) {
     try {
       const prompts = deps.promptRepository;
-      const vision = deps.llmClient ?? await s.resolveVision();
+      const vision = (getCurrentActor().kind === "offline_test" ? deps.llmClient : undefined) ?? await s.resolveVision();
       if (!vision || !prompts) throw new BatchError("VIRAL_SCRIPT_UNAVAILABLE", "编剧模型或模板库不可用");
       const input = batch.inputSnapshot as unknown as ViralScriptInput;
       const ruleCodes = Object.entries(input.viralTypes ?? {}).filter(([, count]) => count > 0).map(([code]) => "viral-video.rule." + code);
@@ -240,17 +242,20 @@ export function createViralPipeline(s: StudioServices) {
       if (!await repo.savePlan(batch.suiteId, plan, cards, { run, title, suites: deps.repository, pipelines: runs })) return;
       for (const card of cards) enqueue(batch, card.version, channel);
     } catch (err) {
-      await runs.updateRun(run.id, { status: "failed", errorCode: "VIRAL_SCRIPT_FAILED",
+      await runs.updateRun(run.id, { status: "failed", errorCode: err instanceof BatchError ? err.code : "VIRAL_SCRIPT_FAILED",
         errorMessage: err instanceof BatchError ? err.message :
           err instanceof SyntaxError || (err instanceof Error && err.message === "INVALID_VIRAL_SCRIPT_PLAN")
             ? "编剧返回的分镜格式不正确，请重试" : "编剧服务暂时不可用，请稍后重试", completedAt: now() }, run);
     }
   }
 
-  return { enqueue, sync: (v: ViralVersion, channel: VideoChannel) => attach(v, channel, true),
-    startScript: (batch: ViralBatch, run: SuitePipelineRun, channel: VideoChannel) => background(script(batch, run, channel)),
+  return { enqueue, sync: (v: ViralVersion, channel: VideoChannel) => runAsWorkspaceOwner(() => attach(v, channel, true)),
+    startScript: (batch: ViralBatch, run: SuitePipelineRun, channel: VideoChannel) => background(runAsWorkspaceOwner(() => script(batch, run, channel))),
     async resumeInFlightViralVideoTasks() {
-      for (const version of await repo.listInFlightVersions(deps.repository)) attach(version);
+      for (const version of await repo.listInFlightVersions(deps.repository)) {
+        if (version.ownerUserId) runWithOwnerUserId(version.ownerUserId, () => attach(version));
+        else if (!deps.authService) runWithRequestActor({ kind: "offline_test" }, () => attach(version));
+      }
     },
     async dispose() { controller.abort(); queue.length = 0; await Promise.allSettled([...jobs]); },
   };

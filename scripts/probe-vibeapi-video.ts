@@ -1,4 +1,5 @@
 /** Read-only by default. Pass --execute to submit one text-to-video task. */
+import { runWithRequestActor } from "../server/auth/request-actor.js";
 import { setTimeout as wait } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { Pool } from "pg";
@@ -18,7 +19,7 @@ async function probe() {
     options: "-c default_transaction_read_only=on",
   });
   try {
-    const channel = await new ModelSettings(new PostgresModelSettingsRepository(pool)).resolve("video");
+    const channel = await runWithRequestActor({ kind: "offline_test" }, () => new ModelSettings(new PostgresModelSettingsRepository(pool)).resolve("video"));
     const videoOptions = channel ? (channel.videoOptions ?? defaultVideoOptions(channel.model)) : null;
     const summary = JSON.stringify({
       mode: values.execute ? "execute" : "dry-run",

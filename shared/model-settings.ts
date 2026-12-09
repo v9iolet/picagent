@@ -20,11 +20,11 @@ export function isQwenImageModel(modelId: string): boolean {
   return /\bqwen-image/i.test(modelId);
 }
 
-export function defaultImageOptions(modelId: string): ImageOptions {
+export function defaultImageOptions(modelId: string, { preview = false } = {}): ImageOptions {
   if (isGeminiImageModel(modelId)) {
     return { sizes: ["1K", "2K", "4K"], aspectRatios: [...GEMINI_IMAGE_ASPECT_RATIOS], sizeMode: "pixels" };
   }
-  if (isQwenImageModel(modelId)) {
+  if ((!modelId && preview) || isQwenImageModel(modelId)) {
     return { sizes: ["1K", "2K"], aspectRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "16:9", "9:16"], sizeMode: "pixels" };
   }
   // omyai 的 flare-special 验证记录见 docs/image-models.md；系列默认值可由渠道显式覆盖。

@@ -1,3 +1,4 @@
+import { useGuestPreview, GuestPreviewEmptyState } from "../components/GuestPreviewEmptyState";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { Modal } from "../components/ui/Modal";
 import { useToast } from "../components/ui/ToastProvider";
@@ -39,6 +40,7 @@ function imagePreview(resource: ApiLibraryResource) {
 export function ImageAssetsPage({ navigate }: { navigate: (to: string) => void }) {
   const [query, setQuery] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
+  const { guest } = useGuestPreview();
   const [resourceFilter, setResourceFilter] = useState<ImageResourceFilter>("all");
   const [statusFilter, setStatusFilter] = useState<"all" | "published" | "draft" | "archived">("published");
   const [page, setPage] = useState(1);
@@ -49,7 +51,7 @@ export function ImageAssetsPage({ navigate }: { navigate: (to: string) => void }
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirmState | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!guest);
   const [error, setError] = useState("");
   const { showToast: notify } = useToast();
   const [promptModal, setPromptModal] = useState<ApiLibraryResource | null>(null);
@@ -65,6 +67,7 @@ export function ImageAssetsPage({ navigate }: { navigate: (to: string) => void }
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   useEffect(() => {
+    if (guest) return;
     let active = true;
     const sequence = ++loadSequence.current;
     setLoading(true);
@@ -325,7 +328,7 @@ export function ImageAssetsPage({ navigate }: { navigate: (to: string) => void }
           </div>
           <div className="style-results">
             <div className="style-grid">
-              {loading ? (
+              {guest ? <GuestPreviewEmptyState variant="page" name="图片库" description="在这里检索和管理已归档的图片资产。" /> : loading ? (
                 <div className="style-library-loading">正在加载图片资产…</div>
               ) : items.length ? (
                 items.map((item) => {

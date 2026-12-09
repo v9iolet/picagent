@@ -1,3 +1,8 @@
+import { useGuestPreview } from "../components/GuestPreviewEmptyState";
+import { createTextStorageStore } from "../lib/draft-storage";
+import { scopedStorage, scopedBlobs } from "../lib/draft-scope";
+import { useDraftScope, useStudioStore } from "../context/DraftBoundary";
+import { ModelSettingsMessage } from "./shared";
 import { usePolling } from "../hooks/usePolling";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { defaultImageOptions } from "../../shared/model-settings";
@@ -15,10 +20,7 @@ import { ReplicaBatchPreview } from "../features/replica/ReplicaBatchPreview";
 import { ReplicaConfigPanel } from "../features/replica/ReplicaConfigPanel";
 import { ReplicaEmptyState } from "../features/replica/ReplicaEmptyState";
 import {
-  clearLastReplicaSuiteId,
-  readLastReplicaSuiteId,
-  replicaDraftStore,
-  saveLastReplicaSuiteId,
+  createReplicaDraftStore, REPLICA_LAST_SUITE_STORAGE_KEY,
 } from "../features/replica/replica-draft-store";
 import {
   allowedReplicaSizes,
@@ -47,17 +49,24 @@ export function ReplicaStudioPage({
   initialProductCardId?: string;
   navigate: (path: string, options?: { replace?: boolean }) => void;
 }) {
+  const scope = useDraftScope();
+  const { allowAction } = useGuestPreview();
+  const [storage] = useState(() => scopedStorage(scope));
+  const replicaDraftStore = useStudioStore("replica-studio", () => createReplicaDraftStore({
+    storage, legacySessionStorage: storage, blobStorage: scopedBlobs(scope, "replica-studio"),
+  }));
+  const [lastSuite] = useState(() => createTextStorageStore({ storage, key: REPLICA_LAST_SUITE_STORAGE_KEY }));
   const draft = useSyncExternalStore(replicaDraftStore.subscribe, replicaDraftStore.getSnapshot);
   const { references, products, config, refNotice, productNotice } = draft;
 
   const { modelSettings, error: settingsError } = useModelSettings();
-  const imageOptions = modelSettings ? currentImageOptions(modelSettings) : defaultImageOptions("");
+  const imageOptions = modelSettings?.preferences.image ? currentImageOptions(modelSettings) : defaultImageOptions("", { preview: scope !== "offline" });
   const [submitting, setSubmitting] = useState(false);
   const [pageNotice, setPageNotice] = useState("");
 
   const [currentState, setCurrentState] = useState<ReplicaStudioState | null>(null);
   const [loadingBatch, setLoadingBatch] = useState(() =>
-    Boolean(suiteId || (!initialProductCardId && readLastReplicaSuiteId())),
+    Boolean(suiteId || (!initialProductCardId && lastSuite.read())),
   );
   const [batchError, setBatchError] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
@@ -185,7 +194,7 @@ export function ReplicaStudioPage({
       };
     }
 
-    const savedId = suiteId ? null : readLastReplicaSuiteId();
+    const savedId = suiteId ? null : lastSuite.read();
     const targetId = suiteId ?? savedId ?? undefined;
     const isExplicitReload = reloadTick !== lastReloadTickRef.current;
     lastReloadTickRef.current = reloadTick;
@@ -216,7 +225,7 @@ export function ReplicaStudioPage({
       .then((state) => {
         if (!live || seq < appliedSeqRef.current) return;
         if (!suiteId && state.suite.origin !== "replica") {
-          clearLastReplicaSuiteId();
+          lastSuite.remove();
           loadedSuiteIdRef.current = undefined;
           applyState(null);
           return;
@@ -224,7 +233,7 @@ export function ReplicaStudioPage({
         loadedSuiteIdRef.current = state.suite.id;
         applyState(state, seq);
         if (state.suite.origin === "replica") {
-          saveLastReplicaSuiteId(state.suite.id);
+          lastSuite.write(state.suite.id);
         }
         if (!suiteId) {
           navigate(`/create/replica?suite=${encodeURIComponent(state.suite.id)}`, { replace: true });
@@ -235,11 +244,11 @@ export function ReplicaStudioPage({
         loadedSuiteIdRef.current = undefined;
         applyState(null);
         if (!suiteId) {
-          clearLastReplicaSuiteId();
+          lastSuite.remove();
           setBatchError("");
         } else {
-          if (readLastReplicaSuiteId() === suiteId) {
-            clearLastReplicaSuiteId();
+          if (lastSuite.read() === suiteId) {
+            lastSuite.remove();
           }
           setBatchError(message(error));
         }
@@ -321,7 +330,7 @@ export function ReplicaStudioPage({
   );
 
   const handleStartNew = useCallback(() => {
-    clearLastReplicaSuiteId();
+    lastSuite.remove();
     cardLoadSeqRef.current += 1;
     replicaDraftStore.clearDraft();
     loadedSuiteIdRef.current = undefined;
@@ -336,8 +345,8 @@ export function ReplicaStudioPage({
 
   const handleBatchDeleted = useCallback(
     (deletedId: string) => {
-      if (readLastReplicaSuiteId() === deletedId || suiteId === deletedId) {
-        clearLastReplicaSuiteId();
+      if (lastSuite.read() === deletedId || suiteId === deletedId) {
+        lastSuite.remove();
       }
       loadedSuiteIdRef.current = undefined;
       applyState(null);
@@ -355,7 +364,7 @@ export function ReplicaStudioPage({
     (id: string) => {
       setHistoryOpen(false);
       setBatchError("");
-      saveLastReplicaSuiteId(id);
+      lastSuite.write(id);
       if (id === suiteId) {
         setReloadTick((n) => n + 1);
         return;
@@ -366,6 +375,7 @@ export function ReplicaStudioPage({
   );
 
   const handleSubmit = useCallback(async () => {
+    if (!allowAction(navigate)) return;
     const submitState = getReplicaSubmitState(references, products, effectiveConfig, submitting);
     if (!submitState.canSubmit) return;
 
@@ -400,7 +410,7 @@ export function ReplicaStudioPage({
       });
 
       replicaDraftStore.clearDraft();
-      saveLastReplicaSuiteId(result.suiteId);
+      lastSuite.write(result.suiteId);
       loadedSuiteIdRef.current = undefined;
 
       const stillOnReplicaPage =
@@ -500,7 +510,7 @@ export function ReplicaStudioPage({
 
           {pageNotice && (
             <div className="ss-note" role="alert">
-              {pageNotice}
+              <ModelSettingsMessage message={pageNotice} />
               <button type="button" onClick={() => setPageNotice("")} aria-label="关闭提示">
                 ×
               </button>

@@ -50,7 +50,7 @@ async function waitForStatus(app: Awaited<ReturnType<typeof fixture>>["app"], su
   for (let i = 0; i < timeout; i += 1) {
     const response = await app.request("GET", `/api/suites/${suiteId}/category-prompts`);
     const data = (response.body as any).data;
-    if (data.status === expected || data.requests.some((item: any) => item.status === expected)) return data;
+    if (data.status === expected || (expected === "failed" && data.requests.some((item: any) => item.status === expected))) return data;
     await new Promise((resolve) => setTimeout(resolve, 2));
   }
   throw new Error("category prompt timeout");
