@@ -98,7 +98,7 @@ test("管理员登录、一次性验证码、刷新保持会话、撤销和退�
   await captcha.press("Enter");
   await page.waitForURL(suiteUrl);
   await page.locator(".pa-topbar-right").getByText("admin", { exact: true }).waitFor();
-  assert.deepEqual(await page.locator(".pa-rail-item").allInnerTexts(), ["首页", "创建", "商品库", "图片库", "模板库", "配置", "用户管理"]);
+  assert.deepEqual(await page.locator(".pa-rail-item").allInnerTexts(), ["首页", "创建", "商品库", "图片库", "模板库", "配置", "用户"]);
   await page.reload();
   await page.getByRole("button", { name: "admin", exact: true }).waitFor();
   assert.equal(page.url(), suiteUrl);
@@ -462,7 +462,7 @@ test("管理员从左侧用户管理完成开户、筛选、改密、禁用启�
   await page.locator('[name="password"]').fill("woshisheng_666");
   await page.locator('[name="captchaCode"]').fill(captchaCode);
   await page.getByRole("button", { name: "登录工作台" }).click();
-  await page.locator(".pa-rail-item").filter({ hasText: "用户管理" }).click();
+  await page.locator(".pa-rail-item").filter({ hasText: "用户" }).click();
   await page.waitForURL("**/admin/users");
   await page.goto(new URL("/admin/users/", url).href);
   const self = page.getByRole("row").filter({ hasText: "当前账号" });
