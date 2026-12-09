@@ -64,18 +64,26 @@ test("environment defaults, explicit password sync and TTL parsing", () => {
   });
   const options = loadAuthServiceOptionsFromEnv({
     AUTH_ADMIN_USERNAME: " ops ", AUTH_ADMIN_PASSWORD: " password ", AUTH_CAPTCHA_TTL_SECONDS: "45",
+    AUTH_EMAIL_CODE_TTL_SECONDS: "240", AUTH_EMAIL_CODE_COOLDOWN_SECONDS: "75", AUTH_EMAIL_CODE_DAILY_LIMIT: "8",
     AUTH_SESSION_TTL_HOURS: "3", AUTH_COOKIE_SECURE: "false",
   });
   assert.equal(options.adminUsername, "ops");
   assert.equal(options.adminPassword, "password");
   assert.equal(options.syncAdminPassword, true);
+  assert.equal(options.emailCodeTtlSeconds, 240);
+  assert.equal(options.emailCodeCooldownSeconds, 75);
+  assert.equal(options.emailCodeDailyLimit, 8);
   assert.equal(options.captchaTtlSeconds, 45);
   assert.equal(options.sessionTtlHours, 3);
   assert.equal(options.cookieSecure, false);
   const invalid = loadAuthServiceOptionsFromEnv({
+    AUTH_EMAIL_CODE_TTL_SECONDS: "0", AUTH_EMAIL_CODE_COOLDOWN_SECONDS: "1.5", AUTH_EMAIL_CODE_DAILY_LIMIT: "invalid",
     AUTH_ADMIN_PASSWORD: " ", AUTH_CAPTCHA_TTL_SECONDS: "-2", AUTH_SESSION_TTL_HOURS: "0.5", AUTH_COOKIE_SECURE: "true",
   });
   assert.equal(invalid.syncAdminPassword, false);
+  assert.equal(invalid.emailCodeTtlSeconds, 300);
+  assert.equal(invalid.emailCodeCooldownSeconds, 90);
+  assert.equal(invalid.emailCodeDailyLimit, 10);
   assert.equal(invalid.captchaTtlSeconds, 180);
   assert.equal(invalid.sessionTtlHours, 168);
   assert.equal(invalid.cookieSecure, true);

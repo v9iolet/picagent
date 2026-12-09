@@ -97,6 +97,21 @@ export function AuthForm({ mode, onSuccess }: { mode: Mode; onSuccess: () => voi
     return !message;
   }
 
+  function validateField(target: EventTarget, onBlur: boolean) {
+    if (login || !(target instanceof HTMLInputElement)) return;
+    if (onBlur || fieldErrors[target.name]) validate(target);
+    if (target.name === "password" && fieldErrors.confirmPassword) {
+      const confirmation = target.form?.elements.namedItem("confirmPassword");
+      if (confirmation instanceof HTMLInputElement) validate(confirmation);
+    }
+  }
+
+  function startCooldown(seconds: number) {
+    const at = Math.floor(Date.now() / 1000);
+    setNow(at);
+    setCooldownUntil(at + seconds);
+  }
+
   function accessibility(name: string) {
     return { "aria-invalid": Boolean(fieldErrors[name]), "aria-describedby": fieldErrors[name] ? fieldId + name : undefined };
   }
@@ -127,15 +142,13 @@ export function AuthForm({ mode, onSuccess }: { mode: Mode; onSuccess: () => voi
     setSent(false);
     try {
       const result = await auth.sendEmailCode({ purpose: mode, email: change ? undefined : emailField.value.trim(), captchaId, captchaCode });
-      const sentAt = Math.floor(Date.now() / 1000);
-      setNow(sentAt);
-      setCooldownUntil(sentAt + result.cooldownSeconds);
+      startCooldown(result.cooldownSeconds);
       setCaptchaOpen(false);
       setSent(true);
     } catch (cause) {
       const retryAfter = cause instanceof ApiHttpError && cause.details?.retryAfterSeconds;
       if (typeof retryAfter === "number" && retryAfter > 0) {
-        setCooldownUntil(Math.floor(Date.now() / 1000) + retryAfter);
+        startCooldown(retryAfter);
       }
       const message = cause instanceof Error ? cause.message : "发送失败，请重试";
       if (cause instanceof ApiHttpError && ["INVALID_CAPTCHA", "CAPTCHA_EXPIRED", "CAPTCHA_REQUIRED"].includes(cause.code ?? "")) {
@@ -192,12 +205,8 @@ export function AuthForm({ mode, onSuccess }: { mode: Mode; onSuccess: () => voi
     }
   }
 
-  return <><form ref={form} onSubmit={submit} noValidate={!login} onBlur={event => {
-    if (!login && event.target instanceof HTMLInputElement) validate(event.target);
-  }} onChange={event => {
-    const input = event.target;
-    if (!login && input instanceof HTMLInputElement && fieldErrors[input.name]) validate(input);
-  }}>
+  return <><form ref={form} onSubmit={submit} noValidate={!login}
+    onBlur={event => validateField(event.target, true)} onChange={event => validateField(event.target, false)}>
     {needEmail && <>
       <label>邮箱<input name="email" type="email" autoComplete="email" required
       placeholder="请输入邮箱地址" {...accessibility("email")} readOnly={change || busy} defaultValue={change ? auth.user?.email ?? "" : ""} /></label>{fieldError("email")}
