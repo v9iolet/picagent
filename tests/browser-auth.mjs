@@ -323,7 +323,9 @@ test("访客预览、注册回跳、普通用户导航与管理员路由守卫",
   await page.getByRole("button", { name: "注册账号" }).click();
   await page.getByRole("alert").filter({ hasText: "两次输入的密码不一致" }).waitFor();
   assert.ok(!calls.some(call => call.path === "/api/auth/register"));
-  await page.locator('[name="confirmPassword"]').fill("abc123456");
+  await page.locator('[name="password"]').fill("abc123457");
+  await page.getByRole("alert").filter({ hasText: "两次输入的密码不一致" }).waitFor({ state: "hidden" });
+  assert.equal(await page.locator('[name="confirmPassword"]').getAttribute("aria-invalid"), "false");
   const username = page.locator('[name="username"]');
   await username.fill("_designer");
   await username.blur();

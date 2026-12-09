@@ -197,3 +197,4 @@ body:has(.login-page) {
 .login-card .login-notice { margin-top: 14px; }
 .login-card .login-submit { margin-top: 16px; }
 .login-card .auth-send { padding: 8px 12px; border: 1px solid #d4d4d8; border-radius: 8px; background: #f4f5fa; }
+.login-card .login-submit + .auth-send { margin-top: 10px; }
