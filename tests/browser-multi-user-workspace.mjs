@@ -69,7 +69,13 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   }, "node_modules/.vite-multi-user-workspace");
   const goto = (path, target = page) => target.goto(new URL(path, url).href);
   const errors = [];
-  page.on("pageerror", err => errors.push(err.message));
+  const watchErrors = target => target.on("pageerror", err => errors.push(err.message));
+  watchErrors(page);
+  page.context().on("page", watchErrors);
+  function assertNoGeneration() {
+    assert.deepEqual(calls.filter(call => call.method !== "GET" && !call.path.startsWith("/api/auth/")), []);
+    assert.deepEqual(gateway.calls, []);
+  }
   async function verifyOtp(scope, purpose, address) {
     await scope.getByAltText("图形验证码").waitFor();
     await field(scope, "captchaCode").fill(captchaCode);
@@ -104,6 +110,14 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   const image = page.getByAltText("gan65-product.jpg", { exact: true });
   const brief = page.getByLabel("商品卖点与生成要求");
   const generate = page.getByRole("button", { name: /^一键生成套图/ });
+  const standardNav = ["首页", "创建", "商品库", "图片库", "配置"];
+  for (const path of ["/products", "/assets", "/settings"]) {
+    await goto(path);
+    const loginLink = page.locator(".guest-preview-page").getByRole("link", { name: "前往登录" });
+    await loginLink.waitFor();
+    assert.equal(await loginLink.getAttribute("href"), "/login?next=" + encodeURIComponent(path));
+    assert.deepEqual(await page.locator(".pa-rail-item").allInnerTexts(), standardNav);
+  }
   const drafts = [
     ["/", "新品商品信息输入", "选择供应商参考图"],
     ["/create/aplus", "商品卖点与生成要求", "上传商品原图"],
@@ -112,6 +126,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   ];
   for (const [path, label, upload] of drafts) {
     await goto(path);
+    if (path === "/create/viral-video") await button(page, "陈默").waitFor();
     await page.getByLabel(label).fill("注册前草稿 " + path);
     await page.getByLabel(upload, { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
     await image.waitFor();
@@ -132,11 +147,21 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await generate.click();
   await page.waitForURL(new URL("/login?next=%2Fcreate%2Fsuite&reason=action", url).href);
   await page.getByText(/当前已填写的配置与所选图片已保留/).waitFor();
+  await page.getByAltText("图形验证码").waitFor();
+  const publicReads = new Set(["/api/auth/session", "/api/auth/captcha", "/api/platforms", "/api/viral-video/creators"]);
+  for (const call of calls) {
+    assert.notEqual(call.status, 401, call.path);
+    assert.equal(call.method, "GET", call.path);
+    assert.ok(publicReads.has(call.path), call.path);
+    if (call.path === "/api/viral-video/creators") assert.equal(new URLSearchParams(call.query).get("scope"), "system");
+  }
   await page.getByRole("link", { name: /立即注册/ }).click();
   await register("user_a");
   assert.equal(new URL(page.url()).pathname, suite);
   await image.waitFor();
   assert.equal(await brief.inputValue(), input);
+  assertNoGeneration();
+  assert.deepEqual(await page.locator(".pa-rail-item").allInnerTexts(), standardNav);
   for (const [path, label] of drafts) {
     await goto(path);
     await image.waitFor();
@@ -144,17 +169,19 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   }
   await goto(suite);
   await image.waitFor();
+  const missingModels = page.getByRole("status").filter({ hasText: "尚未配置默认" });
+  await missingModels.waitFor();
+  const notice = page.getByRole("alert").filter({ hasText: "请先配置默认视觉与生图模型" });
+  assert.equal(await notice.count(), 0);
   await generate.click();
-  const notice = page.getByRole("status").filter({ hasText: "尚未配置默认" });
   await notice.waitFor();
-  assert.deepEqual(calls.filter(x => x.method !== "GET" && !x.path.startsWith("/api/auth/")), []);
-  assert.deepEqual(gateway.calls, []);
+  assertNoGeneration();
   const [settings] = await Promise.all([page.waitForEvent("popup"), notice.getByRole("link").click()]);
   await configureChannel(settings, gateway);
   await settings.close();
   await goto(suite);
   await image.waitFor();
-  await notice.waitFor({ state: "hidden" });
+  await missingModels.waitFor({ state: "hidden" });
   await generate.click();
   await page.getByRole("region", { name: "生成批次" }).locator('[data-status="completed"]').waitFor({ timeout: 20000 });
   const batchPath = new URL(page.url()).pathname;
@@ -217,6 +244,13 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await button(change, "修改密码").click();
   await change.waitFor({ state: "hidden" });
   await logout("user_a");
+  await goto("/login");
+  await login(page, "user_a", password);
+  await page.getByRole("alert").filter({ hasText: "账号或密码错误" }).waitFor();
+  await goto("/login");
+  await login(page, "user_a", "changed-secret");
+  await button(page, "user_a").waitFor();
+  await logout("user_a");
   await goto("/forgot-password");
   await field(page, "email").fill(email("user_a"));
   await verifyOtp(page, "reset_password", email("user_a"));
@@ -229,6 +263,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
 
   const adminContext = await page.context().browser().newContext();
   t.after(() => adminContext.close());
+  adminContext.on("page", watchErrors);
   const admin = await adminContext.newPage();
   await goto("/login", admin);
   await login(admin, "admin", "woshisheng_666");
@@ -244,7 +279,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   assert.equal(await admin.locator(".style-card").count(), 1);
   await goto("/admin/users", admin);
   const self = admin.getByRole("row").filter({ hasText: "@admin" });
-  for (const action of ["禁用", "删除"]) assert.ok(await button(self, action).isDisabled());
+  for (const action of ["禁用", "强制下线", "删除"]) assert.ok(await button(self, action).isDisabled());
   const row = admin.getByRole("row").filter({ hasText: "@user_a" });
   await row.getByText("商品卡 1 · 批次 1").waitFor();
   const dialog = admin.getByRole("dialog");
