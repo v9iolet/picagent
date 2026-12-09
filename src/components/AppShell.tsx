@@ -48,7 +48,7 @@ export function AppShell({
     { key: "assets", label: "图片库", to: "/assets", icon: "image" },
     ...((admin || !auth?.authEnabled) ? [{ key: "templates" as const, label: "模板库", to: "/templates", icon: "files" }] : []),
     { key: "settings", label: "配置", to: "/settings", icon: "sliders" },
-    ...(admin ? [{ key: "users" as const, label: "用户管理", to: "/admin/users", icon: "users" }] : []),
+    ...(admin ? [{ key: "users" as const, label: "用户", to: "/admin/users", icon: "users" }] : []),
   ];
 
   return (

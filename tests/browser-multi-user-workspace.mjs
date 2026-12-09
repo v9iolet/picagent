@@ -270,7 +270,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await goto("/login", admin);
   await login(admin, "admin", "woshisheng_666");
   await button(admin, "admin").waitFor();
-  assert.deepEqual(await admin.locator(".pa-rail-item").allInnerTexts(), ["首页", "创建", "商品库", "图片库", "模板库", "配置", "用户管理"]);
+  assert.deepEqual(await admin.locator(".pa-rail-item").allInnerTexts(), ["首页", "创建", "商品库", "图片库", "模板库", "配置", "用户"]);
   await createAdminAssets(admin, url);
   await goto("/products", admin);
   await admin.locator("[data-product-card-id]").filter({ hasText: "管理员商品" }).waitFor();
