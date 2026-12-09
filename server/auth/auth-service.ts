@@ -26,6 +26,7 @@ export interface AuthServiceOptions {
   maxLoginFailures: number;
   rateLimitWindowMs: number;
   emailSender?: EmailSender;
+  emailCodeDailyLimit: number;
   emailCodeTtlSeconds: number;
   emailCodeCooldownSeconds: number;
   now?: () => Date;
@@ -41,8 +42,9 @@ export function loadAuthServiceOptionsFromEnv(env = process.env): AuthServiceOpt
   const password = env.AUTH_ADMIN_PASSWORD?.trim();
   const secure = env.AUTH_COOKIE_SECURE?.trim().toLowerCase();
   return {
-    emailCodeTtlSeconds: positiveInteger(env.AUTH_EMAIL_CODE_TTL_SECONDS, 600),
-    emailCodeCooldownSeconds: positiveInteger(env.AUTH_EMAIL_CODE_COOLDOWN_SECONDS, 60),
+    emailCodeDailyLimit: positiveInteger(env.AUTH_EMAIL_CODE_DAILY_LIMIT, 10),
+    emailCodeTtlSeconds: positiveInteger(env.AUTH_EMAIL_CODE_TTL_SECONDS, 300),
+    emailCodeCooldownSeconds: positiveInteger(env.AUTH_EMAIL_CODE_COOLDOWN_SECONDS, 90),
     adminUsername: env.AUTH_ADMIN_USERNAME?.trim() || "admin",
     adminPassword: password || "woshisheng_666",
     syncAdminPassword: Boolean(password),
@@ -240,7 +242,11 @@ export class AuthService {
       if (purpose === "change_password" && (!actor?.email || !actor.emailVerified)) throw new AuthError("USER_EMAIL_NOT_BOUND");
       const email = normalizedEmail(purpose === "change_password" ? actor?.email : body.email);
       const owner = await tx.findUserByEmail(email);
-      await tx.lockEmail(email, purpose);
+      await tx.lockEmail(email);
+      const dayStart = new Date(now.getTime() - 24 * 60 * minute);
+      if (await tx.countCodesSince(email, dayStart) >= this.options.emailCodeDailyLimit) {
+        throw new AuthError("TOO_MANY_EMAIL_CODES_TODAY", 429);
+      }
       const latest = await tx.latestCode(email, purpose);
       if (latest) {
         const retryAfterSeconds = Math.ceil((latest.createdAt.getTime() + cooldownSeconds * 1000 - now.getTime()) / 1000);

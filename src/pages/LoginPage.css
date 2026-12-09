@@ -192,7 +192,8 @@ body:has(.login-page) {
 .auth-links { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; margin-top: 18px; }
 .login-card a { color: #494971; font-size: 14px; }
 .login-card label input { margin-top: 7px; }
-.login-card small { color: #64646f; }
+.auth-field-error { margin: 5px 0; color: #9f1239; font-size: 13px; }
+.login-card input[aria-invalid="true"] { border-color: #be123c; }
 .login-card .login-notice { margin-top: 14px; }
 .login-card .login-submit { margin-top: 16px; }
 .login-card .auth-send { padding: 8px 12px; border: 1px solid #d4d4d8; border-radius: 8px; background: #f4f5fa; }

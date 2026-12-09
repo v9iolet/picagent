@@ -30,8 +30,10 @@ export function createEmailSender(env = process.env, deliver?: (message: CreateE
       const message = { from, to: email, subject, text, html: `<p>${text}</p>` };
       try {
         const result = await (deliver ? deliver(message) : client.emails.send(message, { signal: AbortSignal.timeout(10_000) }));
-        if (result.error) throw new Error("Resend delivery error");
-      } catch {
+        if (result.error) throw result.error;
+      } catch (error) {
+        const name = error && typeof error === "object" && "name" in error ? error.name : undefined;
+        console.warn("[Resend] 发信失败", typeof name === "string" && /^[a-z_]{1,64}$/i.test(name) ? name : "unknown_error");
         throw new AuthError("EMAIL_DELIVERY_FAILED", 503);
       }
     },

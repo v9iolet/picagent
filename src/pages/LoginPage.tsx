@@ -48,7 +48,7 @@ export function LoginPage({ path, reason, nextPath, navigate }: {
         <h1 id="login-heading">{title}</h1>
         {reason === "action" && <p className="login-notice">请登录或注册后继续操作，当前已填写的配置与所选图片已保留</p>}
         {mode === "login" && auth.notice && <p className="login-notice" role="status">{auth.notice}</p>}
-        <AuthForm mode={mode} onSuccess={() => {
+        <AuthForm key={mode} mode={mode} onSuccess={() => {
           if (mode === "reset_password") {
             showToast("密码已重置，请使用新密码登录", { tone: "success" });
             navigate(link("/login"), { replace: true });

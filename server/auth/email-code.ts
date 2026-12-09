@@ -37,7 +37,7 @@ export function requireEmailCode(input: unknown) {
 
 export async function consumeEmailCode(tx: AuthRepository, email: string, purpose: EmailPurpose, userId: string | null, input: unknown, now: Date) {
   const code = requireEmailCode(input);
-  await tx.lockEmail(email, purpose);
+  await tx.lockEmail(email);
   const row = await tx.latestCode(email, purpose);
   if (!row || row.consumedAt || row.userId !== userId) throw new AuthError("INVALID_EMAIL_CODE");
   const matched = /^\d{6}$/.test(code) &&

@@ -143,8 +143,14 @@ export class PostgresAuthRepository implements AuthRepository {
     return result.rowCount ?? 0;
   }
 
-  async lockEmail(email: string, purpose: EmailPurpose) {
-    await this.db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [purpose + ":" + email]);
+  async lockEmail(email: string) {
+    await this.db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [email]);
+  }
+
+  async countCodesSince(email: string, since: Date) {
+    const { rows } = await this.db.query<{ count: number }>(`SELECT count(*)::int AS count FROM suite_workbench.auth_email_codes
+      WHERE email_normalized=$1 AND created_at > $2`, [email, since]);
+    return rows[0].count;
   }
 
   async latestCode(email: string, purpose: EmailPurpose) {

@@ -10,6 +10,7 @@ export const authErrorMessages = {
   EMAIL_CODE_REQUIRED: "请输入邮箱验证码",
   EMAIL_CODE_EXPIRED: "邮箱验证码已过期",
   EMAIL_CODE_COOLDOWN: "验证码发送过于频繁，请稍后再试",
+  TOO_MANY_EMAIL_CODES_TODAY: "该邮箱近 24 小时获取验证码次数已达上限，请稍后再试",
   TOO_MANY_EMAIL_CODE_REQUESTS: "验证码请求过多，请稍后再试",
   EMAIL_ALREADY_IN_USE: "该邮箱已被注册或不可用",
   USERNAME_ALREADY_IN_USE: "该用户名已被使用",

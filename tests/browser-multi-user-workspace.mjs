@@ -77,9 +77,11 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
     assert.deepEqual(gateway.calls, []);
   }
   async function verifyOtp(scope, purpose, address) {
-    await scope.getByAltText("图形验证码").waitFor();
-    await field(scope, "captchaCode").fill(captchaCode);
     await button(scope, "获取邮箱验证码").click();
+    const challenge = page.getByRole("dialog", { name: "验证后发送邮箱验证码" });
+    await challenge.getByAltText("图形验证码").waitFor();
+    await field(challenge, "captchaCode").fill(captchaCode);
+    await button(challenge, "确认发送").click();
     await scope.getByRole("button", { name: /秒后重新获取/ }).waitFor();
     const otp = mail.get(purpose + address);
     assert.match(otp, /^\d{6}$/);
