@@ -112,14 +112,23 @@ export function createSuiteStudioApp(deps: StudioDependencies): SuiteStudioApp {
     return response.then(result => ({ ...result, headers: { ...result.headers, "cache-control": "no-store" } }));
   }
 
-  function request(method: string, path: string, options: RequestOptions = {}) {
-    if (!isApiPathname(path.split("?", 1)[0])) return Promise.resolve(fail("NOT_FOUND", 404));
-    return guarded(options.headers, () => requireRouteAccess(method, path), () => dispatchRequest(method, path, options));
+  function withRouteAccess<T>(method: string, path: string, headers: RequestHeaders | undefined, run: () => Promise<T>) {
+    // The session handler reads and returns the snapshot itself.
+    if (method.toUpperCase() === "GET" && path.split("?", 1)[0] === "/api/auth/session") {
+      return runWithRequestActor({ kind: "guest" }, run);
+    }
+    return guarded(headers, () => requireRouteAccess(method, path), run);
   }
 
-  const requestHttp: SuiteStudioApp["requestHttp"] = (method, url, headers, readBody, meta) => {
+  function request(method: string, path: string, options: RequestOptions = {}) {
+    if (!isApiPathname(path.split("?", 1)[0])) return Promise.resolve(fail("NOT_FOUND", 404));
+    return withRouteAccess(method, path, options.headers, () => dispatchRequest(method, path, options));
+  }
+
+  const requestHttp: SuiteStudioApp["requestHttp"] = (rawMethod, url, headers, readBody, meta) => {
+    const method = rawMethod.toUpperCase();
     const path = url.pathname + url.search;
-    return guarded(headers, () => requireRouteAccess(method, path), async () => {
+    return withRouteAccess(method, path, headers, async () => {
       // Public GETs have no input. In particular, a private portrait is denied before consuming any bytes.
       if (method === "GET" && getCurrentActor().kind === "guest") return dispatchRequest(method, path, { headers, ...meta });
       const body = await readBody();
