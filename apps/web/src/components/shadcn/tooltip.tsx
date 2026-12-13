@@ -1,6 +1,6 @@
 import type { ComponentProps } from "react";
 import { Tooltip as Primitive } from "radix-ui";
-import { cn } from "../../lib/utils";
+import { cn } from "@/lib/utils";
 
 export const TooltipProvider = Primitive.Provider;
 export const Tooltip = Primitive.Root;

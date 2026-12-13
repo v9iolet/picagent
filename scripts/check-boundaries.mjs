@@ -67,6 +67,8 @@ for (const [dir, allowed] of Object.entries(layers)) {
       assert.equal(typeof specifier, "string", message);
       if (specifier.startsWith(".")) {
         assert(resolve(dirname(path), specifier).startsWith(root + sep), message);
+      } else if (dir === "apps/web" && specifier.startsWith("@/")) {
+        assert(resolve(root, specifier.slice(2)).startsWith(root + sep), message);
       } else if (isBuiltin(specifier)) {
         assert(!browser, message);
       } else {

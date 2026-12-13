@@ -1,7 +1,7 @@
 import type { ComponentProps } from "react";
 import { Check, ChevronDown, ChevronUp } from "lucide-react";
 import { Select as Primitive } from "radix-ui";
-import { cn } from "../../lib/utils";
+import { cn } from "@/lib/utils";
 
 export const Select = Primitive.Root;
 export const SelectValue = Primitive.Value;
@@ -22,8 +22,12 @@ export function SelectTrigger({ children, className, ...props }: ComponentProps<
   </Primitive.Trigger>;
 }
 
-export function SelectContent({ children, className, position = "popper", ...props }: ComponentProps<typeof Primitive.Content>) {
-  return <Primitive.Portal>
+type ContentProps = ComponentProps<typeof Primitive.Content> & {
+  container?: ComponentProps<typeof Primitive.Portal>["container"];
+};
+
+export function SelectContent({ children, className, container, position = "popper", ...props }: ContentProps) {
+  return <Primitive.Portal container={container}>
     <Primitive.Content position={position} sideOffset={4} className={cn(
       "z-[100] max-h-(--radix-select-content-available-height) min-w-(--radix-select-trigger-width) overflow-hidden rounded-md border border-solid border-border bg-popover text-popover-foreground shadow-lg",
       className,
