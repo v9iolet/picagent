@@ -516,8 +516,8 @@ test("图片资源库联动：画布单卡归档后 /assets 隐藏且预览仍 2
   // 1. Open /assets -> both generated task cards (商品视图 1, 商品视图 2) appear under AI 生成结果
   await page.goto(url + "assets");
   await page.getByRole("radio", { name: "AI 生成结果", exact: true }).check();
-  await page.locator(".style-card", { hasText: "商品视图 1" }).waitFor();
-  await page.locator(".style-card", { hasText: "商品视图 2" }).waitFor();
+  await page.getByRole("article").filter({ hasText: "商品视图 1" }).waitFor();
+  await page.getByRole("article").filter({ hasText: "商品视图 2" }).waitFor();
   await page.getByText("第 1 / 1 页 · 共 2 项").waitFor();
 
   // Record task 1's version preview URL before archiving
@@ -533,8 +533,8 @@ test("图片资源库联动：画布单卡归档后 /assets 隐藏且预览仍 2
   await page.goto(url + "assets");
   await page.getByRole("radio", { name: "AI 生成结果", exact: true }).check();
   await page.getByText("第 1 / 1 页 · 共 1 项").waitFor();
-  await page.locator(".style-card", { hasText: "商品视图 2" }).waitFor();
-  assert.equal(await page.locator(".style-card", { hasText: "商品视图 1" }).count(), 0);
+  await page.getByRole("article").filter({ hasText: "商品视图 2" }).waitFor();
+  assert.equal(await page.getByRole("article").filter({ hasText: "商品视图 1" }).count(), 0);
   const archivedPreview = await page.request.get(url + `api/library/resources/${encodeURIComponent(`task-version:${task1VersionId}`)}/preview`);
   assert.equal(archivedPreview.status(), 200);
 
@@ -553,22 +553,22 @@ test("图片资源库联动：画布单卡归档后 /assets 隐藏且预览仍 2
   await page.goto(url + "assets");
   await page.getByRole("radio", { name: "AI 生成结果", exact: true }).check();
   await page.getByText("第 1 / 1 页 · 共 2 项").waitFor();
-  const editedCard = page.locator(".style-card", { hasText: "商品视图 2 · 编辑版本 1" });
+  const editedCard = page.getByRole("article").filter({ hasText: "商品视图 2 · 编辑版本 1" });
   await editedCard.waitFor();
   await editedCard.click();
-  const inspector = page.locator(".style-inspector");
+  const inspector = page.getByRole("complementary", { name: "图片详情" });
   await inspector.getByText("编辑生成", { exact: true }).waitFor();
-  const detailImg = inspector.locator(".style-detail-image img");
+  const detailImg = inspector.getByRole("img");
   await detailImg.waitFor();
   assert.equal(await detailImg.evaluate((el) => el.complete && el.naturalWidth > 0), true);
 
   await inspector.getByRole("button", { name: "删除图片" }).click();
-  const confirm = page.getByRole("dialog");
+  const confirm = page.getByRole("alertdialog");
   await confirm.waitFor();
   await confirm.getByRole("button", { name: "确认删除" }).click();
   await page.getByText("图片已从资源库删除").waitFor();
   await page.getByText("第 1 / 1 页 · 共 1 项").waitFor();
-  assert.equal(await page.locator(".style-card", { hasText: "商品视图 2 · 编辑版本 1" }).count(), 0);
+  assert.equal(await page.getByRole("article").filter({ hasText: "商品视图 2 · 编辑版本 1" }).count(), 0);
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join("; ")}`);
 });

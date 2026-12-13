@@ -269,25 +269,25 @@ test("图片资源库：超过 24 张图片分页翻页批量删除、真实 tot
   page.on("pageerror", (error) => errors.push(error.message));
 
   await page.goto(url + "assets");
-  await page.locator(".style-card").first().waitFor();
+  await page.getByRole("article").first().waitFor();
   assert.equal(await page.getByRole("radio", { name: "全部生成图", exact: true }).count(), 1);
   assert.equal(await page.getByRole("radio", { name: "商品实拍原图", exact: true }).count(), 0);
-  assert.equal(await page.locator(".style-card", { hasText: "不应展示的实拍原图" }).count(), 0);
-  assert.equal(await page.locator(".style-card").count(), 24);
+  assert.equal(await page.getByRole("article").filter({ hasText: "不应展示的实拍原图" }).count(), 0);
+  assert.equal(await page.getByRole("article").count(), 24);
   await page.getByText("第 1 / 2 页 · 共 27 项").waitFor();
   await page.getByText("当前共 27 项").waitFor();
 
   // Navigate to page 2 -> 3 items visible (extra-03, extra-02, extra-01)
   await page.getByRole("button", { name: "下一页" }).click();
   await page.getByText("第 2 / 2 页 · 共 27 项").waitFor();
-  await page.locator(".style-card", { hasText: "分页图片 01" }).waitFor();
-  assert.equal(await page.locator(".style-card").count(), 3);
+  await page.getByRole("article").filter({ hasText: "分页图片 01" }).waitFor();
+  assert.equal(await page.getByRole("article").count(), 3);
 
   // Select 2 items on page 2 and batch delete
   await page.getByLabel("选择 分页图片 01").check();
   await page.getByLabel("选择 分页图片 02").check();
   await page.getByRole("button", { name: "批量删除 (2)" }).click();
-  const confirm = page.getByRole("dialog");
+  const confirm = page.getByRole("alertdialog");
   await confirm.waitFor();
   assert.match(await confirm.innerText(), /删除后不会影响已生成的任务和历史记录/);
   await confirm.getByRole("button", { name: "确认删除" }).click();
@@ -295,25 +295,25 @@ test("图片资源库：超过 24 张图片分页翻页批量删除、真实 tot
 
   // Still on page 2 with 1 remaining item and updated total = 25
   await page.getByText("第 2 / 2 页 · 共 25 项").waitFor();
-  await page.locator(".style-card", { hasText: "分页图片 03" }).waitFor();
-  assert.equal(await page.locator(".style-card").count(), 1);
+  await page.getByRole("article").filter({ hasText: "分页图片 03" }).waitFor();
+  assert.equal(await page.getByRole("article").count(), 1);
 
   // Select-all current page (the last 1 item on page 2) and delete -> auto-fallback to page 1 (24 items)
   await page.getByLabel("全选当前页").check();
   await page.getByRole("button", { name: "批量删除 (1)" }).click();
-  const confirmLast = page.getByRole("dialog");
+  const confirmLast = page.getByRole("alertdialog");
   await confirmLast.waitFor();
   await confirmLast.getByRole("button", { name: "确认删除" }).click();
   await page.getByText("已删除 1 张图片").waitFor();
   await page.getByText("第 1 / 1 页 · 共 24 项").waitFor();
-  await page.locator(".style-card", { hasText: "可删除白底图 A" }).waitFor();
-  assert.equal(await page.locator(".style-card").count(), 24);
+  await page.getByRole("article").filter({ hasText: "可删除白底图 A" }).waitFor();
+  assert.equal(await page.getByRole("article").count(), 24);
 
   // Filter by resourceType=base_image -> server returns only the 3 base images (lib-a, lib-b, lib-c)
   await page.getByRole("radio", { name: "白底底图", exact: true }).check();
   await page.getByText("第 1 / 1 页 · 共 3 项").waitFor();
-  await page.locator(".style-card", { hasText: "可删除白底图 A" }).waitFor();
-  assert.equal(await page.locator(".style-card").count(), 3);
+  await page.getByRole("article").filter({ hasText: "可删除白底图 A" }).waitFor();
+  assert.equal(await page.getByRole("article").count(), 3);
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join("; ")}`);
 });
@@ -332,9 +332,9 @@ test("画布已绑资源软删除后：节点预览正常、选择器仅展示�
 
   // 2. Delete base:lib-a from /assets detail panel
   await page.goto(url + "assets");
-  await page.locator(".style-card", { hasText: "可删除白底图 A" }).click();
+  await page.getByRole("article").filter({ hasText: "可删除白底图 A" }).click();
   await page.getByRole("button", { name: "删除图片" }).click();
-  const singleConfirm = page.getByRole("dialog");
+  const singleConfirm = page.getByRole("alertdialog");
   await singleConfirm.waitFor();
   assert.match(await singleConfirm.innerText(), /删除后不会影响已生成的任务和历史记录/);
   await singleConfirm.getByRole("button", { name: "确认删除" }).click();
@@ -435,7 +435,7 @@ test("复刻结果区删除一张单卡后：/assets 中该卡生成图消失，
   await page.goto(url + "assets");
   await page.getByRole("radio", { name: "AI 生成结果", exact: true }).check();
   await page.getByText("第 1 / 1 页 · 共 1 项").waitFor();
-  assert.equal(await page.locator(".style-card").count(), 1);
+  assert.equal(await page.getByRole("article").count(), 1);
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join("; ")}`);
 });

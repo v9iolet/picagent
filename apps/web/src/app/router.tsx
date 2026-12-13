@@ -1,3 +1,4 @@
+import { Button } from "../components/shadcn/button";
 import { lazy, Suspense, useEffect } from "react";
 import {
   createRootRouteWithContext, createRoute, createRouter, Outlet, redirect, useLocation, useParams,
@@ -193,9 +194,9 @@ function AdminLayout() {
   const path = useLocation({ select: location => location.pathname });
   if (!auth.authEnabled || auth.user?.role === "admin") return <Outlet />;
   return <AppShell activeNav={path.startsWith("/admin") ? "users" : "templates"} crumbs={[{ label: "访问受限" }]}>
-    <section className="pa-access-denied">
-      <h1>403 · 无权访问此页面（仅管理员可用）</h1>
-      <button type="button" className="pa-topbar-btn" onClick={() => void router.navigate({ to: "/" })}>返回首页</button>
+    <section className="mx-auto mt-24 grid max-w-lg justify-items-center gap-4 rounded-xl bg-card p-8 shadow-sm">
+      <h1 className="text-xl">403 · 无权访问此页面（仅管理员可用）</h1>
+      <Button type="button" onClick={() => void router.navigate({ to: "/" })}>返回首页</Button>
     </section>
   </AppShell>;
 }
@@ -211,8 +212,10 @@ const users = createRoute({
 const replace = { replace: true, search: true, hash: true } as const;
 const library = createRoute({
   getParentRoute: page, path: "/style-library", validateSearch: librarySearch,
-  beforeLoad: ({ search }) => {
-    if (search.tab === "templates") throw redirect({ ...replace, to: "/templates" });
+  beforeLoad: ({ search, location }) => {
+    if (search.tab !== "templates") return;
+    const { tab, ...rest } = parseSearch(location.searchStr);
+    throw redirect({ href: "/templates" + stringifySearch(rest) + (location.hash ? "#" + location.hash : ""), replace: true });
   },
   component: () => <ImageAssetsPage />,
 });

@@ -149,15 +149,15 @@ test("PromptTemplatesPage shows only active templates with usedBy tags by defaul
   page.on("pageerror", (err) => errors.push(err.message));
 
   await page.goto(`${baseUrl}/templates`, { waitUntil: "networkidle" });
-  await page.waitForSelector(".template-card");
+  await page.waitForSelector('[data-testid="template-card"]');
 
   // 1. Default filter is "在用" and shows the original templates plus A+ planning, image, AI writing and module rules.
   const expectedActiveCount = 7 + 3 + APLUS_MODULES.length + 16;
   const expectedRetiredCount = 20;
-  const activeCount = await page.locator(".template-card").count();
+  const activeCount = await page.locator('[data-testid="template-card"]').count();
   assert.equal(activeCount, expectedActiveCount, "Expected only active templates by default");
 
-  const allCardsText = await page.locator(".template-list-grid").innerText();
+  const allCardsText = await page.getByRole("region", { name: "模板列表" }).innerText();
   for (const label of [
     "套图·结构规划",
     "套图·品类提示词",
@@ -175,8 +175,8 @@ test("PromptTemplatesPage shows only active templates with usedBy tags by defaul
   }
 
   // 2. Scroll the active template list at 1280x720 to the last card and verify it is visible inside viewport
-  const grid = page.locator(".template-list-grid");
-  const lastActiveCard = page.locator(".template-card").last();
+  const grid = page.getByRole("region", { name: "模板列表" });
+  const lastActiveCard = page.locator('[data-testid="template-card"]').last();
   await lastActiveCard.scrollIntoViewIfNeeded();
   const activeScroll = await grid.evaluate((el) => ({
     scrollHeight: el.scrollHeight,
@@ -190,10 +190,10 @@ test("PromptTemplatesPage shows only active templates with usedBy tags by defaul
   assert.ok(lastActiveBox.y >= 0 && lastActiveBox.y + lastActiveBox.height <= 720, "Last active card must be visible within 1280x720 viewport after scrolling");
 
   // 3. Switch to "已下架" and verify retired templates load and scroll to the very last item
-  await page.locator(".style-filter-panel label", { hasText: "已下架" }).click();
-  await page.waitForFunction((count) => document.querySelectorAll(".template-card").length === count, expectedRetiredCount);
+  await page.getByRole("radio", { name: "已下架", exact: true }).click();
+  await page.waitForFunction((count) => document.querySelectorAll('[data-testid="template-card"]').length === count, expectedRetiredCount);
 
-  const lastRetiredCard = page.locator(".template-card").last();
+  const lastRetiredCard = page.locator('[data-testid="template-card"]').last();
   await lastRetiredCard.scrollIntoViewIfNeeded();
   const retiredScroll = await grid.evaluate((el) => ({
     scrollHeight: el.scrollHeight,
@@ -210,28 +210,44 @@ test("PromptTemplatesPage shows only active templates with usedBy tags by defaul
   );
 
   // 4. Switch back to "在用" and verify copy -> edit -> save -> draft filter -> publish flow still works
-  await page.locator(".style-filter-panel label", { hasText: "在用" }).click();
-  await page.waitForFunction((count) => document.querySelectorAll(".template-card").length === count, expectedActiveCount);
-  await page.locator(".template-card", { hasText: "套图·白底精修" }).click();
+  await page.getByRole("radio", { name: "在用", exact: true }).click();
+  await page.waitForFunction((count) => document.querySelectorAll('[data-testid="template-card"]').length === count, expectedActiveCount);
+  await page.locator('[data-testid="template-card"]', { hasText: "套图·白底精修" }).click();
+  const body = page.getByLabel("System Prompt");
+  await body.waitFor();
+  assert.equal(await body.isEditable(), false);
   await page.getByRole("button", { name: "复制新草稿" }).click();
   await page.getByRole("button", { name: "保存草稿" }).waitFor({ state: "visible" });
+  const original = await body.inputValue();
+  await body.fill(" ");
+  await body.blur();
+  await page.getByRole("alert").filter({ hasText: "请填写 System Prompt" }).waitFor();
+  await body.fill(original + "\n保持商品细节。");
+  assert.ok(await page.getByRole("button", { name: "发布此版本" }).isDisabled());
   await page.getByRole("button", { name: "保存草稿" }).click();
+  await page.getByText("模板草稿已保存").waitFor();
   // Switching to "草稿" filter shows the newly created draft even though v1 is still published
-  await page.locator(".style-filter-panel label", { hasText: "草稿" }).click();
-  await page.waitForFunction(() => document.querySelectorAll(".template-card").length === 1);
-  assert.match(await page.locator(".template-card").first().innerText(), /v2/);
+  await page.getByRole("radio", { name: "草稿", exact: true }).click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="template-card"]').length === 1);
+  assert.match(await page.locator('[data-testid="template-card"]').first().innerText(), /v2/);
   await page.getByRole("button", { name: "发布此版本" }).click();
-  await page.locator(".style-filter-panel label", { hasText: "在用" }).click();
-  await page.waitForFunction((count) => document.querySelectorAll(".template-card").length === count, expectedActiveCount);
-  await page.locator(".template-card", { hasText: "套图·白底精修" }).click();
+  await page.getByRole("radio", { name: "在用", exact: true }).click();
+  await page.waitForFunction((count) => document.querySelectorAll('[data-testid="template-card"]').length === count, expectedActiveCount);
+  await page.locator('[data-testid="template-card"]', { hasText: "套图·白底精修" }).click();
   await page.waitForFunction(() =>
-    Array.from(document.querySelectorAll(".style-version-row")).some((row) =>
+    Array.from(document.querySelectorAll('[aria-label="模板版本"] button')).some((row) =>
       row.textContent?.includes("v2 · 在用"),
     ),
   );
 
+  await page.getByRole("button", { name: /v2 · 在用/ }).click();
+  assert.ok((await body.inputValue()).includes("保持商品细节。"));
+  assert.equal(await body.isEditable(), false);
+  await page.getByRole("button", { name: /v1 · 已下架/ }).click();
+  assert.equal(await body.inputValue(), original);
+
   // Verify inspector panel is also scrollable when content overflows
-  const inspectorScroll = await page.locator(".inspector-body").evaluate((el) => {
+  const inspectorScroll = await page.getByRole("complementary", { name: "模板详情与版本" }).evaluate((el) => {
     el.scrollTop = el.scrollHeight;
     return { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, scrollTop: el.scrollTop };
   });
@@ -244,13 +260,29 @@ test("PromptTemplatesPage shows only active templates with usedBy tags by defaul
     ["爆款视频编剧", 1], ["爆款视频类型规则", 13],
     ["爆款视频 AI 帮写", 1], ["出镜达人生成提示词", 1],
   ]) {
-    await page.locator(".style-filter-panel").getByText(stage, { exact: true }).click();
+    await page.getByRole("region", { name: "模板筛选" }).getByText(stage, { exact: true }).click();
     await page.waitForFunction(({ stage, count }) => {
-      const cards = Array.from(document.querySelectorAll(".template-card"));
+      const cards = Array.from(document.querySelectorAll('[data-testid="template-card"]'));
       return cards.length === count && cards.every((card) =>
-        [...card.querySelectorAll(".badge")].some((badge) => badge.textContent === stage));
+        [...card.querySelectorAll('[data-testid="template-stage"]')].some((badge) => badge.textContent === stage));
     }, { stage, count });
   }
+
+  await page.getByRole("button", { name: "新建模板" }).click();
+  const create = page.getByRole("dialog", { name: "新建模板草稿" });
+  await create.getByLabel("模板代码").fill("custom-template");
+  await create.getByLabel("模板名称").fill("测试模板");
+  await create.getByRole("combobox", { name: "执行阶段" }).click();
+  await page.getByRole("option", { name: "计划生成" }).click();
+  await create.getByLabel("System Prompt").fill("测试正文");
+  await create.getByRole("button", { name: "创建草稿" }).click();
+  await page.getByTestId("template-card").filter({ hasText: "测试模板" }).waitFor();
+  await page.getByRole("button", { name: "发布此版本" }).click();
+  await page.getByText("没有匹配的提示词模板").waitFor();
+  await page.getByRole("radio", { name: "在用", exact: true }).click();
+  await page.getByTestId("template-card").filter({ hasText: "测试模板" }).click();
+  await page.getByRole("button", { name: "下线", exact: true }).click();
+  await page.getByText("模板版本已下线").waitFor();
 
   assert.deepEqual(errors, [], `Expected no uncaught page errors, got: ${errors.join("; ")}`);
 });

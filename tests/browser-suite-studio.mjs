@@ -257,8 +257,9 @@ test("配置读取失败可重试，创作页切换复用平台与模型设置�
   await page.getByRole("link", { name: "爆品图复刻", exact: true }).click();
   await page.getByLabel("比例", { exact: true }).locator('option[value="3:2"]').waitFor({ state: "attached" });
   await page.getByRole("link", { name: "配置", exact: true }).click();
-  await page.getByRole("link", { name: "偏好设置", exact: true }).click();
-  await page.getByLabel("默认生图模型", { exact: true }).selectOption("");
+  await page.getByRole("tab", { name: "偏好设置", exact: true }).click();
+  await page.getByLabel("默认生图模型", { exact: true }).click();
+  await page.getByRole("option", { name: "未设置", exact: true }).click();
   await page.getByRole("button", { name: "保存偏好" }).click();
   await page.getByText("偏好设置已保存", { exact: true }).first().waitFor();
   await page.getByRole("link", { name: "创建", exact: true }).click();
@@ -289,8 +290,10 @@ test("视频规格能力按模型填充，支持保存修改与取消视频能�
   await group.getByLabel(/画面比例/).fill("3:4");
   await group.getByLabel("参考图上限").fill("2");
   await group.getByLabel("参考视频上限").fill("1");
-  await group.getByLabel("支持音轨开关").uncheck();
-  await group.getByLabel("公网直链要求").selectOption("videos_only");
+  await group.getByRole("switch", { name: "支持音轨开关" }).click();
+  assert.equal(await group.getByRole("switch", { name: "支持音轨开关" }).isChecked(), false);
+  await group.getByLabel("公网直链要求").click();
+  await page.getByRole("option", { name: "仅参考视频需公网 HTTPS", exact: true }).click();
   await save.click();
   await group.waitFor({ state: "hidden" });
   const savedModel = () => fixture.calls.filter(call => call.method === "PUT").at(-1).body.models[0];
@@ -582,28 +585,28 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   await page.getByRole("tab", { name: "成品展示板", selected: true }).waitFor();
   await page.goto(fixture.url + "settings");
   await page.getByRole("button", { name: "编辑 离线测试", exact: true }).click();
-  const channelDialog = page.locator("dialog[open]");
+  const channelDialog = page.getByRole("dialog", { name: "编辑渠道" });
   await channelDialog.waitFor({ state: "visible" });
   const sizeModeTipBtn = channelDialog.getByRole("button", { name: "尺寸换算说明" });
   await sizeModeTipBtn.click();
   const sizeModeTip = page.locator("#" + await sizeModeTipBtn.getAttribute("aria-controls"));
   await sizeModeTip.waitFor({ state: "visible" });
   const tipBox = await sizeModeTip.boundingBox();
-  assert.ok(tipBox && tipBox.width > 100 && tipBox.height > 20, "InfoTip inside native <dialog> must have non-zero visible geometry");
+  assert.ok(tipBox && tipBox.width > 100 && tipBox.height > 20, "InfoTip inside channel dialog must have non-zero visible geometry");
   const topHitInsideTip = await sizeModeTip.evaluate((el) => {
     const r = el.getBoundingClientRect();
     const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
     return Boolean(hit && el.contains(hit));
   });
-  assert.equal(topHitInsideTip, true, "InfoTip inside native <dialog> must not be occluded by #top-layer");
+  assert.equal(topHitInsideTip, true, "InfoTip inside channel dialog must not be occluded by #top-layer");
   await page.keyboard.press("Escape");
   await sizeModeTip.waitFor({ state: "hidden" });
-  assert.equal(await channelDialog.isVisible(), true, "First Escape inside native <dialog> must close only InfoTip, keeping <dialog> open");
+  assert.equal(await channelDialog.isVisible(), true, "First Escape inside channel dialog must close only InfoTip, keeping channel dialog open");
   assert.ok(await channelDialog.getByRole("checkbox", { name: "视频" }).isChecked());
   await page.getByLabel("生图", { exact: true }).uncheck();
   assert.equal(await channelDialog.getByRole("group", { name: "生图尺寸能力" }).count(), 0);
   await page.getByRole("button", { name: "保存渠道", exact: true }).click();
-  await page.waitForFunction(() => !document.querySelector("dialog[open]"));
+  await channelDialog.waitFor({ state: "hidden" });
   assert.equal(
     Object.hasOwn(
       fixture.calls.find((x) => x.method === "PUT" && x.path.includes("/channels/")).body.models[0],
@@ -611,9 +614,10 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
     ),
     false,
   );
-  await page.getByRole("link", { name: "偏好设置" }).click();
+  await page.getByRole("tab", { name: "偏好设置" }).click();
   const video = page.getByRole("combobox", { name: "默认视频模型" });
-  await video.selectOption({ label: "离线测试 · offline-image" });
+  await video.click();
+  await page.getByRole("option", { name: "离线测试 · offline-image", exact: true }).click();
   await page.getByRole("button", { name: "保存偏好" }).click();
   await page.getByText("偏好设置已保存", { exact: true }).first().waitFor();
   assert.deepEqual(fixture.calls.find((x) => x.method === "PATCH" && x.path.endsWith("/preferences")).body, {

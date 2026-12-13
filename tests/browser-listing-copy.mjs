@@ -327,7 +327,7 @@ test("模板库：上架文案阶段显示名称并筛除其他模板", async (t
   await page.getByText("商品套图分组结构计划", { exact: true }).first().waitFor();
   const listing = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "商品上架文案", exact: true }) });
   await listing.waitFor();
-  assert.equal(await listing.locator(".template-card-head").getByText("上架文案", { exact: true }).isVisible(), true);
+  assert.equal(await listing.getByTestId("template-stage").filter({ hasText: /^上架文案$/ }).isVisible(), true);
   const response = page.waitForResponse((r) => new URL(r.url()).searchParams.get("stage") === "listing_copy");
   await page.getByRole("radio", { name: "上架文案", exact: true }).check();
   assert.equal((await response).status(), 200);

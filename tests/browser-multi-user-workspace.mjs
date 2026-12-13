@@ -28,12 +28,13 @@ async function configureChannel(page, gateway) {
   for (const label of ["生图", "多模态"]) await page.getByLabel(label, { exact: true }).check();
   await button(page, "保存渠道").click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
-  await page.getByRole("link", { name: "偏好设置" }).click();
+  await page.getByRole("tab", { name: "偏好设置" }).click();
   for (const capability of ["生图", "多模态"]) {
-    await page.getByLabel("默认" + capability + "模型", { exact: true }).selectOption({ label: "A 专属 · local-model" });
+    await page.getByLabel("默认" + capability + "模型", { exact: true }).click();
+    await page.getByRole("option", { name: "A 专属 · local-model", exact: true }).click();
   }
   await button(page, "保存偏好").click();
-  await page.locator(".settings-notice").filter({ hasText: "偏好设置已保存" }).waitFor();
+  await page.getByRole("status").filter({ hasText: "偏好设置已保存" }).waitFor();
 }
 
 async function createAdminAssets(admin, url) {
@@ -105,7 +106,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   }
   async function logout(user) {
     await button(page, user).click();
-    await button(page, "退出登录").click();
+    await page.getByRole("menuitem", { name: "退出登录", exact: true }).click();
     await page.getByText("预览模式", { exact: true }).waitFor();
   }
   const suite = "/create/suite";
@@ -198,7 +199,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await button(page, "保存到商品库").click();
   await page.getByText("商品信息卡「" + productName + "」已保存到商品库").waitFor();
   await goto("/assets");
-  await page.locator(".style-card").first().waitFor();
+  await page.getByRole("article").first().waitFor();
   await goto("/create/replica");
   const draft = page.getByLabel("统一复刻要求");
   await draft.fill("A 的私有草稿");
@@ -237,7 +238,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await goto("/create/replica");
   assert.equal(await draft.inputValue(), "A 的私有草稿");
   await button(page, "user_a").click();
-  await button(page, "修改密码").click();
+  await page.getByRole("menuitem", { name: "修改密码", exact: true }).click();
   const change = page.getByRole("dialog");
   await field(change, "currentPassword").fill(password);
   await verifyOtp(change, "change_password", email("user_a"));
@@ -278,15 +279,16 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await goto("/assets", admin);
   await admin.getByLabel("全部状态").check();
   await admin.getByLabel("选择 管理员参考图").waitFor();
-  assert.equal(await admin.locator(".style-card").count(), 1);
+  assert.equal(await admin.getByRole("article").count(), 1);
   await goto("/admin/users", admin);
   const self = admin.getByRole("row").filter({ hasText: "@admin" });
   for (const action of ["禁用", "强制下线", "删除"]) assert.ok(await button(self, action).isDisabled());
   const row = admin.getByRole("row").filter({ hasText: "@user_a" });
   await row.getByText("商品卡 1 · 批次 1").waitFor();
   const dialog = admin.getByRole("dialog");
+  const confirmation = admin.getByRole("alertdialog");
   await button(row, "禁用").click();
-  await button(dialog, "确认禁用").click();
+  await button(confirmation, "确认禁用").click();
   await button(row, "启用").waitFor();
   const kicked = page.waitForResponse(r => r.url().includes("/api/suites/feed") && r.status() === 401);
   await button(page, "生成记录").click();
@@ -295,14 +297,14 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await login(page, email("user_a"), "recovered-secret");
   await page.getByRole("alert").filter({ hasText: /已被管理员禁用/ }).waitFor();
   await button(row, "启用").click();
-  await button(dialog, "确认启用").click();
+  await button(confirmation, "确认启用").click();
   await button(row, "重置密码").click();
   await button(dialog, "确认重置密码").click();
   assert.match(await dialog.locator("output").innerText(), /^[a-zA-Z0-9]{12}$/);
   await button(dialog, "完成").click();
   await button(row, "删除").click();
-  await dialog.getByLabel("输入用户名确认删除").fill("user_a");
-  await button(dialog, "确认删除").click();
+  await confirmation.getByLabel("输入用户名确认删除").fill("user_a");
+  await button(confirmation, "确认删除").click();
   await button(admin, "已删除归档").click();
   await row.getByText("已删除", { exact: true }).waitFor();
   for (const [username, address, expected] of [

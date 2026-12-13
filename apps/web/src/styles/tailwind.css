@@ -5,6 +5,44 @@
 
 @layer theme {
   :root {
+    /* Shared workbench tokens also used by the legacy studio pages. */
+    --pa-topbar-h: 52px;
+    --pa-rail-w: 56px;
+    --pa-bg: #FAFAFA;
+    --pa-surface: #FFFFFF;
+    --pa-surface-soft: #F4F4F5;
+    --pa-surface-hover: #F4F4F5;
+    --pa-ink: #18181B;
+    --pa-ink-secondary: #52525B;
+    --pa-muted: #71717A;
+    --pa-muted-light: #A1A1AA;
+    --pa-border: #E4E4E7;
+    --pa-border-strong: #D4D4D8;
+    --pa-border-hairline: #EFEFF1;
+    --pa-primary: #18181B;
+    --pa-primary-hover: #27272A;
+    --pa-accent: #18181B;
+    --pa-accent-hover: #27272A;
+    --pa-accent-soft: #F4F4F5;
+    --pa-success: #10B981;
+    --pa-success-soft: #ECFDF5;
+    --pa-warn: #D97706;
+    --pa-warn-ink: #92400E;
+    --pa-warn-soft: #FFFBEB;
+    --pa-warn-border: #FDE68A;
+    --pa-danger: #DC2626;
+    --pa-danger-soft: #FEF2F2;
+    --pa-danger-border: #FECACA;
+    --pa-radius-sm: 6px;
+    --pa-radius-md: 8px;
+    --pa-radius-lg: 10px;
+    --pa-radius-xl: 12px;
+    --pa-shadow-xs: 0 1px 2px rgba(24, 24, 27, 0.04);
+    --pa-shadow-sm: 0 2px 10px rgba(24, 24, 27, 0.05);
+    --pa-shadow-md: 0 8px 24px -4px rgba(24, 24, 27, 0.10), 0 2px 6px rgba(24, 24, 27, 0.04);
+    --pa-shadow-popover: 0 12px 32px -4px rgba(24, 24, 27, 0.14), 0 2px 6px rgba(24, 24, 27, 0.06);
+    --pa-font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Inter", "Segoe UI", sans-serif;
+    --pa-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
     --background: var(--pa-bg, #fafafa);
     --foreground: var(--pa-ink, #18181b);
     --card: var(--pa-surface, #fff);

@@ -603,7 +603,7 @@ test("爆品图复刻：路由重定向、配置栏交互、结果区单卡与�
   const savedReverseId = (await saveReverseRes.json()).data.id;
   await page.goto(url + "assets");
   await page.getByRole("radio", { name: "草稿", exact: true }).check();
-  await page.locator(".style-card", { hasText: "桌面快充升级版" }).first().click();
+  await page.getByRole("article").filter({ hasText: "桌面快充升级版" }).first().click();
   const publishReq = page.waitForResponse(
     (res) =>
       res.request().method() === "POST" &&
@@ -622,7 +622,7 @@ test("爆品图复刻：路由重定向、配置栏交互、结果区单卡与�
   // 15. Template library includes replica_prompt stage filter & label
   await page.goto(url + "templates");
   await page.getByRole("radio", { name: "爆品图复刻", exact: true }).check();
-  await page.locator(".template-card .badge", { hasText: "爆品图复刻" }).nth(1).waitFor();
+  await page.getByRole("article").getByTestId("template-stage").filter({ hasText: "爆品图复刻" }).nth(1).waitFor();
 });
 
 test("爆品图复刻：失败单卡展示错误原因并支持单卡重新生成恢复", async (t) => {
