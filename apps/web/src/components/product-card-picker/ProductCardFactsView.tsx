@@ -1,9 +1,8 @@
-import {
-  PRODUCT_CARD_FIELD_LABELS,
-  type ProductCardFields,
-} from "@picagent/shared/product-card";
-import { Icon } from "../../pages/shared";
-import { useEffect, useState } from "react";
+import { PRODUCT_CARD_FIELD_LABELS, PRODUCT_CARD_REQUIRED_FIELDS, PRODUCT_CARD_OPTIONAL_FIELDS, type ProductCardFields } from "@picagent/shared/product-card";
+import { Package } from "lucide-react";
+import { useState } from "react";
+import { cn } from "../../lib/utils";
+import { Badge } from "../shadcn/badge";
 
 export interface ProductCardFactsViewProps {
   name: string;
@@ -23,118 +22,37 @@ export function ProductCardThumb({
   alt: string;
   className?: string;
 }) {
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [src]);
-
-  return (
-    <div className={`pcp-thumb ${className}`.trim()}>
-      {src && !failed ? (
-        <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />
-      ) : (
-        <span className="pcp-thumb-placeholder" aria-hidden="true">
-          <Icon name="box" />
-        </span>
-      )}
-    </div>
-  );
+  const [failed, setFailed] = useState<string>();
+  return <span className={cn("grid size-16 shrink-0 place-items-center overflow-hidden rounded-lg bg-muted text-muted-foreground", className)}>
+    {src && failed !== src ? <img className="size-full object-cover" src={src} alt={alt} loading="lazy" onError={() => setFailed(src)} />
+      : <Package size={20} />}
+  </span>;
 }
 
-const REQUIRED_TEXT_ROWS = [
-  "specifications",
-  "materialsCraft",
-  "audienceScenarios",
-  "packageContents",
-] as const;
-
-const OPTIONAL_TEXT_ROWS = [
-  "painPointsComparison",
-  "usageDemoHighlights",
-  "certificationsProhibitions",
-] as const;
-
-export function ProductCardFactsView({
-  name,
-  revision,
-  coverThumbnailUrl,
-  snapshotMode = false,
-  snapshotAt,
-  fields,
-}: ProductCardFactsViewProps) {
-  const sellingPoints = Array.isArray(fields.sellingPoints)
-    ? fields.sellingPoints.map((item) => item.trim()).filter(Boolean)
-    : [];
-
-  return (
-    <div className="pcp-facts">
-      <div className="pcp-facts-hero">
-        <ProductCardThumb src={coverThumbnailUrl} alt={name} className="is-large" />
-        <div className="pcp-facts-hero-info">
-          <div className="pcp-badges">
-            {revision !== undefined && (
-              <span className={`pcp-badge ${snapshotMode ? "is-snapshot" : "is-rev"}`}>
-                {snapshotMode ? `快照 v${revision}` : `v${revision}`}
-              </span>
-            )}
-          </div>
-          <h4>{name}</h4>
-          {snapshotMode && snapshotAt && (
-            <small className="pcp-snapshot-time">
-              快照冻结于 {new Date(snapshotAt).toLocaleString()}
-            </small>
-          )}
-        </div>
+export function ProductCardFactsView({ name, revision, coverThumbnailUrl, snapshotAt, snapshotMode, fields }: ProductCardFactsViewProps) {
+  return <div className="grid min-w-0 gap-5 leading-relaxed wrap-anywhere">
+    <header className="flex items-center gap-3">
+      <ProductCardThumb src={coverThumbnailUrl} alt={name} />
+      <div className="grid min-w-0 justify-items-start gap-1">
+        {revision !== undefined && <Badge variant="secondary">{snapshotMode && "快照 "}v{revision}</Badge>}
+        <h4 className="text-base">{name}</h4>
+        {snapshotMode && snapshotAt && <small>快照冻结于 {new Date(snapshotAt).toLocaleString()}</small>}
       </div>
-
-      <div className="pcp-facts-group">
-        <div className="pcp-facts-group-title">核心商品事实（6 项必填）</div>
-        <dl className="pcp-facts-list">
-          <div className="pcp-fact-row">
-            <dt>{PRODUCT_CARD_FIELD_LABELS.name}</dt>
-            <dd>{name || "—"}</dd>
-          </div>
-          <div className="pcp-fact-row">
-            <dt>{PRODUCT_CARD_FIELD_LABELS.sellingPoints}</dt>
-            <dd>
-              {sellingPoints.length > 0 ? (
-                <ol className="pcp-selling-points">
-                  {sellingPoints.map((point, index) => (
-                    <li key={`${index}-${point.slice(0, 12)}`}>{point}</li>
-                  ))}
-                </ol>
-              ) : (
-                <span className="pcp-muted">未填写</span>
-              )}
-            </dd>
-          </div>
-          {REQUIRED_TEXT_ROWS.map((key) => {
-            const value = typeof fields[key] === "string" ? fields[key]!.trim() : "";
-            return (
-              <div className="pcp-fact-row" key={key}>
-                <dt>{PRODUCT_CARD_FIELD_LABELS[key]}</dt>
-                <dd>{value || <span className="pcp-muted">未填写</span>}</dd>
-              </div>
-            );
+    </header>
+    {[PRODUCT_CARD_REQUIRED_FIELDS, PRODUCT_CARD_OPTIONAL_FIELDS].map((keys, index) =>
+      <section key={index} className="grid gap-3">
+        <strong>{index ? "扩展商品事实（3 项选填）" : "核心商品事实（6 项必填）"}</strong>
+        <dl className="m-0 grid gap-3">
+          {keys.map(key => {
+            const value = key === "name" ? name : fields[key];
+            return <div key={key} className="grid gap-1">
+              <dt className="text-xs text-muted-foreground">{PRODUCT_CARD_FIELD_LABELS[key]}</dt>
+              <dd className="m-0 whitespace-pre-wrap">{Array.isArray(value) && value.length ?
+                <ol className="m-0 pl-5">{value.map((point, i) => <li key={i}>{point}</li>)}</ol>
+                : typeof value === "string" && value.trim() || "未填写"}</dd>
+            </div>;
           })}
         </dl>
-      </div>
-
-      <div className="pcp-facts-group">
-        <div className="pcp-facts-group-title">扩展商品事实（3 项选填）</div>
-        <dl className="pcp-facts-list">
-          {OPTIONAL_TEXT_ROWS.map((key) => {
-            const value = typeof fields[key] === "string" ? fields[key]!.trim() : "";
-            return (
-              <div className="pcp-fact-row" key={key}>
-                <dt>{PRODUCT_CARD_FIELD_LABELS[key]}</dt>
-                <dd>{value || <span className="pcp-muted">未填写</span>}</dd>
-              </div>
-            );
-          })}
-        </dl>
-      </div>
-    </div>
-  );
+      </section>)}
+  </div>;
 }

@@ -1,12 +1,11 @@
 import { useGuestPreview } from "../../components/GuestPreviewEmptyState";
 import { useId, useState, type DragEvent } from "react";
 import type { ImageOptions } from "@picagent/shared/model-settings";
-import { ProductCardPickerModal } from "../../components/product-card-picker/ProductCardPickerModal";
+import { ProductCardPickerModal, ProductCardTrigger } from "../../components/product-card-picker/ProductCardPickerModal";
 import { SelectedProductCardBar } from "../../components/product-card-picker/SelectedProductCardBar";
 import { toSelectedProductCardSummary } from "../../components/product-card-picker/types";
 import { ProductImageGuideTip } from "../../components/product-image-guide/ProductImageGuideTip";
 import { InfoTip } from "../../components/ui/InfoTip";
-import { Icon } from "../../pages/shared";
 import {
   allowedReplicaSizes,
   charCount,
@@ -400,21 +399,7 @@ export function ReplicaConfigPanel({
               }
             />
           ) : (
-            <div className="pcp-trigger-wrap">
-              <button
-                type="button"
-                className="pcp-trigger-btn"
-                aria-haspopup="dialog"
-                disabled={submitting}
-                onClick={() => setProductCardPickerOpen(true)}
-              >
-                <span className="pcp-trigger-left">
-                  <Icon name="box" />
-                  <span>选择商品信息卡（选填）</span>
-                </span>
-                <span className="pcp-trigger-arrow" aria-hidden="true">›</span>
-              </button>
-            </div>
+            <ProductCardTrigger disabled={submitting} onClick={() => setProductCardPickerOpen(true)} />
           )}
           <div className="rp-heading-with-tip">
             <h2>{hasProductCard ? "补充商品信息（选填）" : "商品信息（选填）"}</h2>

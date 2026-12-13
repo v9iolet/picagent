@@ -214,7 +214,7 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
     0,
     "Drafts tab must be hidden when draft count is 0",
   );
-  const quickEntryTitles = await page.locator(".home-quick-pill .home-quick-left span").allInnerTexts();
+  const quickEntryTitles = await page.getByRole("navigation", { name: "快捷入口" }).getByRole("link").allInnerTexts();
   assert.deepEqual(quickEntryTitles, ["商品套图", "爆品图复刻", "生成 A+", "生图画布", "爆款视频", "商品库"]);
 
   // Verify Home InfoTip opens on click and closes on Escape
@@ -248,9 +248,9 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
     plusMenu.getByRole("menuitem", { name: /上传文本资料/ }).click(),
   ]);
   await oversizeChooser.setFiles(oversizeTxt);
-  await page.locator(".home-composer-error").waitFor({ state: "visible" });
-  assert.match(await page.locator(".home-composer-error").innerText(), /200 KB/);
-  assert.equal(await page.locator(".home-pending-txt").count(), 0);
+  await page.getByRole("region", { name: "新品信息建档" }).getByRole("alert").waitFor({ state: "visible" });
+  assert.match(await page.getByRole("region", { name: "新品信息建档" }).getByRole("alert").innerText(), /200 KB/);
+  assert.equal(await page.getByRole("button", { name: /移除文本附件/ }).count(), 0);
 
   // 3. Upload 1 supplier image + 1 valid .txt through the "+" menu -> start onboarding
   const imgPath = path.resolve("apps/web/public/assets/gan65-product.jpg");
@@ -265,7 +265,7 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
     plusMenu.getByRole("menuitem", { name: /上传供应商参考图/ }).click(),
   ]);
   await imgChooser.setFiles(imgPath);
-  await page.locator('.home-pending-image[data-pending-image="gan65-product.jpg"]').waitFor({ state: "visible" });
+  await page.locator('[data-pending-image="gan65-product.jpg"]').waitFor({ state: "visible" });
 
   await plusBtn.click();
   assert.match(await plusMenu.innerText(), /已传 1\/6 张/);
@@ -274,7 +274,7 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
     plusMenu.getByRole("menuitem", { name: /上传文本资料/ }).click(),
   ]);
   await txtChooser.setFiles(validTxt);
-  await page.locator('.home-pending-txt[data-pending-txt="supplier-spec.txt"]').waitFor({ state: "visible" });
+  await page.locator('[data-pending-txt="supplier-spec.txt"]').waitFor({ state: "visible" });
 
   await page
     .getByLabel("新品商品信息输入")
@@ -289,28 +289,28 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
   assert.ok(sessionId, "URL should contain ?session=<id>");
 
   // Verify left chat renders user text, attachments, and clean assistant reply without repeated Agent header
-  await page.locator(".home-chat-messages").waitFor({ state: "visible" });
-  assert.equal(await page.locator('.home-msg[data-message-role="user"]').count(), 1);
-  assert.equal(await page.locator('.home-msg[data-message-role="assistant"]').count(), 1);
+  await page.getByRole("log", { name: "建档消息记录" }).waitFor({ state: "visible" });
+  assert.equal(await page.locator('[data-message-role="user"]').count(), 1);
+  assert.equal(await page.locator('[data-message-role="assistant"]').count(), 1);
   assert.equal(
-    await page.locator(".home-chat-messages").getByText("商品建档 Agent").count(),
+    await page.getByRole("log", { name: "建档消息记录" }).getByText("商品建档 Agent").count(),
     0,
     "Repeated '商品建档 Agent' message header must be removed",
   );
-  assert.match(await page.locator(".home-msg-txt-pill").innerText(), /supplier-spec\.txt/);
-  assert.equal(await page.locator(".home-msg-image-thumb img").count(), 1);
+  assert.match(await page.getByRole("log").getByRole("button", { name: /supplier-spec/ }).innerText(), /supplier-spec\.txt/);
+  assert.equal(await page.getByRole("log").getByRole("img", { name: "gan65-product.jpg" }).count(), 1);
   assert.match(
-    await page.locator('.home-msg[data-message-role="assistant"]').first().innerText(),
+    await page.locator('[data-message-role="assistant"]').first().innerText(),
     /材质与工艺细节[\s\S]*适用人群与使用场景[\s\S]*包装清单/,
   );
 
   // Verify right flat ProductCardEditorForm: auto-filled fields, no nested boxes, on-demand char counter & collapsed optional section
-  const cardPane = page.locator(".home-card-pane");
+  const cardPane = page.getByRole("region", { name: "商品信息卡面板" });
   const nameInput = cardPane.locator(`#onboarding-${sessionId}-name`);
   assert.equal(await nameInput.inputValue(), "真空保温随行杯 500ml");
   assert.equal(await cardPane.locator('[data-testid="required-progress-pill"]').innerText(), "已填 3/6 必填");
-  assert.equal(await cardPane.locator(".pc-field.is-missing").count(), 3);
-  assert.equal(await cardPane.locator(".pc-supplier-card").count(), 1);
+  assert.equal(await cardPane.locator('[aria-invalid="true"]').count(), 3);
+  assert.equal(await cardPane.getByRole("figure").count(), 1);
 
   // On-demand char counter: hidden when blurred, visible on focus, hidden again on blur
   // Also verify focused + hovered input keeps #18181B (rgb(24, 24, 27)) charcoal border
@@ -333,7 +333,7 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
   await nameCounter.waitFor({ state: "hidden" });
 
   // Optional extended section collapsed by default, expandable on click
-  const optionalTrigger = cardPane.locator(".pc-optional-fold-trigger");
+  const optionalTrigger = cardPane.getByRole("button", { name: /补充扩展信息/ });
   assert.equal(await optionalTrigger.getAttribute("aria-expanded"), "false");
   assert.equal(await cardPane.locator(`#onboarding-${sessionId}-painPointsComparison`).count(), 0);
   await optionalTrigger.click();
@@ -383,7 +383,7 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
   assert.match(await draftsTab.innerText(), /未完成建档草稿 \(1\)/);
   await draftsTab.click();
 
-  const draftCard = page.locator(`.home-draft-card[data-draft-session-id="${sessionId}"]`);
+  const draftCard = page.locator(`[data-draft-session-id="${sessionId}"]`);
   await draftCard.waitFor({ state: "visible" });
   const draftCardText = await draftCard.innerText();
   assert.match(draftCardText, /星河真空保温随行杯 500ml（旗舰版）/);
@@ -407,8 +407,8 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
     .getByLabel("补充商品信息输入框")
     .fill("材质是 316L 不锈钢内胆+304 外壳，适合通勤和露营，包装含保温杯本体、杯垫和说明书");
   await page.getByRole("button", { name: "发送", exact: true }).click();
-  await page.locator(".home-chat-error").waitFor({ state: "visible" });
-  assert.match(await page.locator(".home-chat-error").innerText(), /超时|重试/);
+  await page.getByRole("region", { name: "建档对话栏" }).getByRole("alert").waitFor({ state: "visible" });
+  assert.match(await page.getByRole("region", { name: "建档对话栏" }).getByRole("alert").innerText(), /超时|重试/);
   assert.match(await page.getByLabel("补充商品信息输入框").inputValue(), /316L/);
 
   // Regression assertion 3: during delayed POST /messages, right form inputs & publish button are disabled
@@ -416,20 +416,20 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
   pendingReplyGate = replyGate;
   try {
     await page.getByRole("button", { name: "重试发送" }).click();
-    await page.locator(".home-msg.is-loading").waitFor({ state: "visible" });
-    assert.match(await page.locator(".home-msg.is-loading").innerText(), /提取中/);
+    await page.getByRole("log").getByRole("status").waitFor({ state: "visible" });
+    assert.match(await page.getByRole("log").getByRole("status").innerText(), /提取中/);
     assert.equal(
       await cardPane.locator(`#onboarding-${sessionId}-name`).isDisabled(),
       true,
       "Right form inputs must be disabled while POST /messages is in flight",
     );
     assert.equal(
-      await cardPane.locator(".pc-optional-fold-trigger").isDisabled(),
+      await cardPane.getByRole("button", { name: /补充扩展信息/ }).isDisabled(),
       true,
       "Optional fold trigger must be disabled while POST /messages is in flight",
     );
     assert.equal(
-      await cardPane.locator(".pc-quick-fill-chip").isDisabled(),
+      await cardPane.getByRole("button", { name: "填入无额外配件" }).isDisabled(),
       true,
       "Quick-fill chip must be disabled while POST /messages is in flight",
     );
@@ -450,13 +450,13 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
 
   // Wait for retried reply -> all 6 required fields filled & publish button enabled
   await page.waitForFunction(
-    () => document.querySelectorAll('.home-msg[data-message-role="assistant"]').length === 2,
+    () => document.querySelectorAll('[data-message-role="assistant"]').length === 2,
   );
   assert.equal(await cardPane.locator(`#onboarding-${sessionId}-name`).isDisabled(), false);
-  assert.equal(await cardPane.locator(".pc-optional-fold-trigger").isDisabled(), false);
-  assert.equal(await cardPane.locator(".pc-quick-fill-chip").isDisabled(), false);
+  assert.equal(await cardPane.getByRole("button", { name: /补充扩展信息/ }).isDisabled(), false);
+  assert.equal(await cardPane.getByRole("button", { name: "填入无额外配件" }).isDisabled(), false);
   assert.equal(await cardPane.locator('[data-testid="required-progress-pill"]').innerText(), "6/6 必填已齐");
-  assert.equal(await cardPane.locator(".pc-field.is-missing").count(), 0);
+  assert.equal(await cardPane.locator('[aria-invalid="true"]').count(), 0);
   assert.equal(await cardPane.locator(`#onboarding-${sessionId}-name`).inputValue(), "星河真空保温随行杯 500ml（旗舰版）");
   assert.equal(await publishBtn.isDisabled(), false, "Publish button must be enabled when all 6 required fields are filled");
 
@@ -473,11 +473,11 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
   await completedBanner.getByRole("button", { name: "继续录入新品" }).waitFor({ state: "visible" });
 
   // Left chat composer hidden & read-only notice visible; right form read-only (optional fold remains viewable)
-  assert.equal(await page.locator(".home-chat-composer-wrap").count(), 0);
+  assert.equal(await page.getByLabel("补充商品信息输入框").count(), 0);
   await page.locator('[data-testid="chat-readonly-notice"]').waitFor({ state: "visible" });
   assert.equal(await cardPane.locator(`#onboarding-${sessionId}-name`).isDisabled(), true);
   assert.equal(
-    await cardPane.locator(".pc-optional-fold-trigger").isDisabled(),
+    await cardPane.getByRole("button", { name: /补充扩展信息/ }).isDisabled(),
     false,
     "Optional fold trigger must remain enabled in read-only completed state for inspection",
   );
@@ -513,7 +513,7 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
 
   // Published session is no longer in drafts (drafts tab hidden), and appears in "最近商品卡"
   assert.equal(await page.locator('[data-home-tab="drafts"]').count(), 0);
-  const recentCard = page.locator(`.home-recent-card[data-recent-card-id="${productCardId}"]`);
+  const recentCard = page.locator(`[data-recent-card-id="${productCardId}"]`);
   await recentCard.waitFor({ state: "visible" });
   assert.match(await recentCard.innerText(), /星河真空保温随行杯 500ml（旗舰版）/);
 
@@ -543,23 +543,63 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
   });
   assert.equal(extraDraftRes.status, 201);
   const extraDraftId = extraDraftRes.body.data.id;
+  await page.goto(`${baseUrl}/?session=${extraDraftId}`);
+  const replyInput = page.getByLabel("补充商品信息输入框");
+  await replyInput.fill("未发送的补充说明");
+  await page.getByRole("button", { name: "添加附件" }).click();
+  const [extraChooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("menuitem", { name: /上传文本资料/ }).click(),
+  ]);
+  await extraChooser.setFiles(validTxt);
+  await page.waitForFunction(id => localStorage.getItem("picagent:home-reply-" + id + ":files:offline"), extraDraftId);
+  await page.reload();
+  await page.getByLabel("移除文本附件 supplier-spec.txt").waitFor();
+  assert.equal(await replyInput.inputValue(), "未发送的补充说明");
+
+  // Failed autosave may retry on explicit leave, but must neither trap the user nor retry again on unmount.
+  const draftUrl = `${baseUrl}/api/product-onboarding/sessions/${extraDraftId}/draft`;
+  let failedPatches = 0;
+  await page.route(draftUrl, route => {
+    assert.equal(route.request().method(), "PATCH");
+    failedPatches++;
+    return route.fulfill({ status: 503, json: { error: { message: "草稿服务暂不可用" } } });
+  });
+  const extraName = page.getByLabel("商品名称", { exact: true });
+  await extraName.fill("保存失败的修改");
+  await page.getByRole("button", { name: "重试保存" }).waitFor();
+  assert.equal(failedPatches, 1);
+  await page.getByRole("button", { name: "返回首页" }).click();
+  await page.waitForURL(`${baseUrl}/`, { timeout: 5000 });
+  await page.getByRole("heading", { name: "新品信息建档" }).waitFor();
+  assert.equal(failedPatches, 2, "卸载时不能重复提交离开时已失败的草稿");
+  await page.unroute(draftUrl);
+
+  // A local validation failure must also allow navigation using the app shell.
+  await page.goto(`${baseUrl}/?session=${extraDraftId}`);
+  await extraName.fill("杯".repeat(121));
+  await page.getByRole("button", { name: "重试保存" }).waitFor();
+  await page.getByLabel("主导航").getByRole("link", { name: "首页" }).click();
+  await page.waitForURL(`${baseUrl}/`, { timeout: 5000 });
 
   await page.goto(`${baseUrl}/`, { waitUntil: "networkidle" });
   const extraDraftsTab = page.locator('[data-home-tab="drafts"]');
   await extraDraftsTab.waitFor({ state: "visible" });
   await extraDraftsTab.click();
 
-  const extraDraftCard = page.locator(`.home-draft-card[data-draft-session-id="${extraDraftId}"]`);
+  const extraDraftCard = page.locator(`[data-draft-session-id="${extraDraftId}"]`);
   await extraDraftCard.waitFor({ state: "visible" });
-  await extraDraftCard.locator(".home-icon-danger-btn").click();
-  const confirmModal = page.locator(".home-confirm-modal");
+  await extraDraftCard.getByRole("button", { name: /删除草稿/ }).click();
+  const confirmModal = page.getByRole("alertdialog", { name: "删除未完成建档草稿" });
   await confirmModal.waitFor({ state: "visible" });
   await confirmModal.getByRole("button", { name: "确认删除" }).click();
   await confirmModal.waitFor({ state: "hidden" });
-  assert.equal(await page.locator(`.home-draft-card[data-draft-session-id="${extraDraftId}"]`).count(), 0);
+  assert.equal(await page.locator(`[data-draft-session-id="${extraDraftId}"]`).count(), 0);
+  assert.deepEqual(await page.evaluate(id => Object.keys(localStorage).filter(key =>
+    key.startsWith("picagent:home-reply-" + id + ":")), extraDraftId), []);
   // Deleting last draft hides the drafts tab and switches back to recent cards
   assert.equal(await page.locator('[data-home-tab="drafts"]').count(), 0);
-  await page.locator(`.home-recent-card[data-recent-card-id="${productCardId}"]`).waitFor({ state: "visible" });
+  await page.locator(`[data-recent-card-id="${productCardId}"]`).waitFor({ state: "visible" });
 
   assert.equal(llmCalls.length, 4, "Expected 4 total LLM invocations (1st turn + failed 2nd + retried 2nd + extra draft)");
   assert.deepEqual(pageErrors, [], `Expected no uncaught page errors, got: ${pageErrors.join("; ")}`);

@@ -1,3 +1,4 @@
+import { watchDesktop } from "./product-viewport.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
@@ -121,6 +122,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
     assert.equal(await loginLink.getAttribute("href"), "/login?next=" + encodeURIComponent(path));
     assert.deepEqual(await page.locator(".pa-rail-item").allInnerTexts(), standardNav);
   }
+  const guestHome = watchDesktop(page);
   const drafts = [
     ["/", "新品商品信息输入", "选择供应商参考图"],
     ["/create/aplus", "商品卖点与生成要求", "上传商品原图"],
@@ -136,6 +138,10 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
     await page.reload();
     await image.waitFor();
     assert.equal(await page.getByLabel(label).inputValue(), "注册前草稿 " + path);
+    if (path === "/") {
+      await guestHome.check("guest", page.getByLabel(label), image, button(page, "开始建档"), button(page, "添加附件"));
+      guestHome.stop();
+    }
   }
   await goto(suite);
   await page.getByText("预览模式", { exact: true }).waitFor();
@@ -193,11 +199,16 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await resultImage.waitFor();
   await resultImage.evaluate(img => img.decode());
   assert.ok(gateway.calls.includes("/v1/images/edits"));
+  const home = watchDesktop(page);
   await goto("/");
+  await home.check("signed-in", page.getByLabel("新品商品信息输入"), image, button(page, "开始建档"));
   await page.getByLabel("新品商品信息输入").fill("随行杯 A，500ml 不锈钢保温杯，适合通勤，包装内一只杯子。");
   await button(page, "开始建档").click();
+  await home.check("conversation", page.getByLabel("补充商品信息输入框"), button(page, "保存到商品库"),
+    page.getByLabel("商品名称", { exact: true }), button(page, "添加附件"));
   await button(page, "保存到商品库").click();
   await page.getByText("商品信息卡「" + productName + "」已保存到商品库").waitFor();
+  home.stop();
   await goto("/assets");
   await page.getByRole("article").first().waitFor();
   await goto("/create/replica");

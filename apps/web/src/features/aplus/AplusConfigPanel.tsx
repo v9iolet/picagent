@@ -7,7 +7,7 @@ import {
 import { VISUAL_STYLES, resolveVisualStyle } from "@picagent/shared/selling-point-layouts";
 import { SUPPORTED_OUTPUT_LANGUAGES } from "@picagent/shared/workbench-delivery";
 import type { ApiPlatformProfile } from "../../api/client";
-import { ProductCardPickerModal } from "../../components/product-card-picker/ProductCardPickerModal";
+import { ProductCardPickerModal, ProductCardTrigger } from "../../components/product-card-picker/ProductCardPickerModal";
 import { SelectedProductCardBar } from "../../components/product-card-picker/SelectedProductCardBar";
 import { toSelectedProductCardSummary } from "../../components/product-card-picker/types";
 import { StudioProductImageUpload } from "../../components/suite-studio/StudioProductImageUpload";
@@ -144,21 +144,7 @@ export function AplusConfigPanel({
               onRemove={() => onChange({ ...config, productCard: null })}
             />
           ) : (
-            <div className="pcp-trigger-wrap">
-              <button
-                type="button"
-                className="pcp-trigger-btn"
-                aria-haspopup="dialog"
-                disabled={busy}
-                onClick={() => setPickerOpen(true)}
-              >
-                <span className="pcp-trigger-left">
-                  <Icon name="box" />
-                  <span>选择商品信息卡（选填）</span>
-                </span>
-                <span className="pcp-trigger-arrow" aria-hidden="true">›</span>
-              </button>
-            </div>
+            <ProductCardTrigger disabled={busy} onClick={() => setPickerOpen(true)} />
           )}
           <div className="ss-selling-points-heading">
             <h2><label htmlFor={infoId}>{config.productCard ? "补充卖点 & 本次生成要求（选填）" : "商品卖点 & 生成要求"}</label></h2>

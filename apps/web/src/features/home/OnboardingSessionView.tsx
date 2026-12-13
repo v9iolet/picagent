@@ -1,33 +1,24 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  emptyProductCardFields,
-  getMissingRequiredProductCardFields,
-  PRODUCT_CARD_REQUIRED_FIELDS,
-  type ProductCardFields,
-} from "@picagent/shared/product-card";
-import {
-  productOnboardingApi,
-  type ApiProductOnboardingAttachment,
-  type ApiProductOnboardingSession,
-} from "../../api/client";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, Plus } from "lucide-react";
+import { PRODUCT_CARD_REQUIRED_FIELDS } from "@picagent/shared/product-card";
+import { productOnboardingApi, type ApiProductOnboardingAttachment, type ApiProductOnboardingSession } from "../../api/client";
 import { AppShell } from "../../components/AppShell";
 import { BrandLogo } from "../../components/BrandLogo";
+import { Button } from "../../components/shadcn/button";
+import { Badge } from "../../components/shadcn/badge";
+import { Card } from "../../components/shadcn/card";
+import { useDraftScope } from "../../context/DraftBoundary";
+import { queryKeys } from "../../lib/query";
 import { Icon, ModelSettingsMessage } from "../../pages/shared";
-import {
-  ProductCardEditorForm,
-  toCreateSupplierImagePayloads,
-  toUpdateSupplierImagePayloads,
-  type ProductCardSupplierImageDraft,
-} from "../products/ProductCardEditorForm";
+import { ProductCardEditorForm } from "../products/ProductCardEditorForm";
+import { ProductLinks } from "../products/ProductLinks";
+import { refreshProducts } from "../products/product-queries";
 import { OnboardingComposer } from "./OnboardingComposer";
-import {
-  formatShortDateTime,
-  supplierImagesFromSession,
-  type PendingTxtAttachment,
-} from "./onboarding-attachments";
-
-type DraftSaveState = "idle" | "dirty" | "saving" | "saved" | "error";
+import { formatShortDateTime } from "./onboarding-attachments";
+import { useHomeDraft } from "./useHomeDraft";
+import { useSessionDraft } from "./useSessionDraft";
 
 interface ParsedAssistantBlocks {
   intro: string[];
@@ -71,384 +62,12 @@ function parseAssistantContent(content: string): ParsedAssistantBlocks | null {
   return { intro, numberedItems, outro };
 }
 
-export function OnboardingSessionView({
-  sessionId,
-  initialSession,
-  onConsumeInitialSession,
-}: {
-  sessionId: string;
-  initialSession?: ApiProductOnboardingSession | null;
-  onConsumeInitialSession?: () => void;
-}) {
-  const navigate = useNavigate();
-  const matchedInitial = initialSession && initialSession.id === sessionId ? initialSession : null;
-
-  const [session, setSession] = useState<ApiProductOnboardingSession | null>(matchedInitial);
-  const [loading, setLoading] = useState(!matchedInitial);
-  const [loadError, setLoadError] = useState("");
-  const [reloadTick, setReloadTick] = useState(0);
-
-  const [draftFields, setDraftFields] = useState<ProductCardFields>(() =>
-    matchedInitial ? matchedInitial.draftCard : emptyProductCardFields(),
-  );
-  const [draftImages, setDraftImages] = useState<ProductCardSupplierImageDraft[]>(() =>
-    matchedInitial ? supplierImagesFromSession(matchedInitial) : [],
-  );
-  const [draftSaveState, setDraftSaveState] = useState<DraftSaveState>("idle");
-  const [draftSaveError, setDraftSaveError] = useState("");
-
-  const [replyText, setReplyText] = useState("");
-  const [replyImages, setReplyImages] = useState<ProductCardSupplierImageDraft[]>([]);
-  const [replyTxtFiles, setReplyTxtFiles] = useState<PendingTxtAttachment[]>([]);
-  const [sendingMessage, setSendingMessage] = useState(false);
-  const [sendError, setSendError] = useState("");
-
-  const [publishing, setPublishing] = useState(false);
-  const [publishError, setPublishError] = useState("");
+function Messages({ session, sending }: { session: ApiProductOnboardingSession; sending: boolean }) {
   const [expandedTxtIds, setExpandedTxtIds] = useState<Record<string, boolean>>({});
-
-  const draftFieldsRef = useRef(draftFields);
-  const draftImagesRef = useRef(draftImages);
-  draftFieldsRef.current = draftFields;
-  draftImagesRef.current = draftImages;
-
-  const draftVersionRef = useRef(0);
-  const savedVersionRef = useRef(0);
-  const savingVersionRef = useRef(0);
-  const imagesDirtyRef = useRef(false);
-  const debounceTimerRef = useRef<number | null>(null);
-  const inFlightSaveRef = useRef<Promise<boolean> | null>(null);
-  const mountedRef = useRef(true);
-  const sessionIdRef = useRef(sessionId);
-  sessionIdRef.current = sessionId;
-  const sessionStatusRef = useRef(session?.status ?? "draft");
-  sessionStatusRef.current = session?.status ?? "draft";
-  const initialSessionRef = useRef(initialSession);
-  initialSessionRef.current = initialSession;
-  const seededSessionIdRef = useRef<string | null>(null);
-
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
-
+  const history = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (debounceTimerRef.current !== null) {
-        window.clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
-      }
-      if (
-        sessionStatusRef.current === "draft" &&
-        draftVersionRef.current > Math.max(savedVersionRef.current, savingVersionRef.current)
-      ) {
-        const activeSessionId = sessionIdRef.current;
-        const fields = draftFieldsRef.current;
-        const images = draftImagesRef.current;
-        const includeImages = imagesDirtyRef.current;
-        savingVersionRef.current = draftVersionRef.current;
-        void productOnboardingApi
-          .saveDraft(activeSessionId, {
-            draftCard: fields,
-            ...(includeImages
-              ? { supplierImages: toUpdateSupplierImagePayloads(images) }
-              : {}),
-          })
-          .catch(() => undefined);
-      }
-    };
-  }, []);
-
-  const hydrateFromSession = useCallback((loaded: ApiProductOnboardingSession) => {
-    setSession(loaded);
-    setDraftFields(loaded.draftCard);
-    setDraftImages(supplierImagesFromSession(loaded));
-    draftFieldsRef.current = loaded.draftCard;
-    draftImagesRef.current = supplierImagesFromSession(loaded);
-    draftVersionRef.current += 1;
-    savedVersionRef.current = draftVersionRef.current;
-    savingVersionRef.current = draftVersionRef.current;
-    imagesDirtyRef.current = false;
-    setDraftSaveState("idle");
-    setDraftSaveError("");
-  }, []);
-
-  useEffect(() => {
-    if (reloadTick === 0) {
-      if (seededSessionIdRef.current === sessionId) {
-        return;
-      }
-      const initial = initialSessionRef.current;
-      if (initial && initial.id === sessionId) {
-        seededSessionIdRef.current = sessionId;
-        hydrateFromSession(initial);
-        setLoading(false);
-        setLoadError("");
-        onConsumeInitialSession?.();
-        return;
-      }
-    }
-
-    seededSessionIdRef.current = null;
-    let active = true;
-    setLoading(true);
-    setLoadError("");
-    void productOnboardingApi
-      .getSession(sessionId)
-      .then((loaded) => {
-        if (!active) return;
-        hydrateFromSession(loaded);
-      })
-      .catch((cause) => {
-        if (!active) return;
-        setSession(null);
-        setLoadError(cause instanceof Error ? cause.message : "建档会话加载失败");
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [sessionId, reloadTick, hydrateFromSession, onConsumeInitialSession]);
-
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [session?.messages.length, sendingMessage]);
-
-  const flushDraftSave = useCallback(async (): Promise<boolean> => {
-    if (debounceTimerRef.current !== null) {
-      window.clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
-
-    if (sessionStatusRef.current === "completed") return true;
-
-    while (inFlightSaveRef.current) {
-      const prevOk = await inFlightSaveRef.current;
-      if (!prevOk && draftVersionRef.current === savedVersionRef.current) return false;
-    }
-
-    if (draftVersionRef.current <= savedVersionRef.current) {
-      return true;
-    }
-
-    const activeSessionId = sessionIdRef.current;
-    const versionAtSend = draftVersionRef.current;
-    const fieldsAtSend = draftFieldsRef.current;
-    const imagesAtSend = draftImagesRef.current;
-    const includeImages = imagesDirtyRef.current;
-    savingVersionRef.current = Math.max(savingVersionRef.current, versionAtSend);
-
-    if (mountedRef.current) {
-      setDraftSaveState("saving");
-      setDraftSaveError("");
-    }
-
-    const runSave = (async () => {
-      try {
-        const updated = await productOnboardingApi.saveDraft(activeSessionId, {
-          draftCard: fieldsAtSend,
-          ...(includeImages
-            ? { supplierImages: toUpdateSupplierImagePayloads(imagesAtSend) }
-            : {}),
-        });
-        savedVersionRef.current = Math.max(savedVersionRef.current, versionAtSend);
-        if (!mountedRef.current || sessionIdRef.current !== activeSessionId) {
-          return true;
-        }
-        setSession((prev) =>
-          prev
-            ? {
-                ...prev,
-                title: updated.title,
-                status: updated.status,
-                missingRequiredFields: updated.missingRequiredFields,
-                supplierImages: updated.supplierImages,
-                updatedAt: updated.updatedAt,
-              }
-            : updated,
-        );
-        if (includeImages && draftVersionRef.current === versionAtSend) {
-          imagesDirtyRef.current = false;
-          const syncedImages = supplierImagesFromSession(updated);
-          draftImagesRef.current = syncedImages;
-          setDraftImages(syncedImages);
-        }
-        if (draftVersionRef.current === versionAtSend) {
-          setDraftSaveState("saved");
-          setDraftSaveError("");
-        }
-        return true;
-      } catch (cause) {
-        if (savingVersionRef.current === versionAtSend) {
-          savingVersionRef.current = savedVersionRef.current;
-        }
-        if (mountedRef.current && sessionIdRef.current === activeSessionId) {
-          setDraftSaveState("error");
-          setDraftSaveError(cause instanceof Error ? cause.message : "草稿保存失败，请重试");
-        }
-        return false;
-      }
-    })();
-
-    inFlightSaveRef.current = runSave;
-    const ok = await runSave;
-    if (inFlightSaveRef.current === runSave) {
-      inFlightSaveRef.current = null;
-    }
-
-    if (ok && draftVersionRef.current > savedVersionRef.current && mountedRef.current) {
-      return flushDraftSave();
-    }
-    return ok;
-  }, []);
-
-  const scheduleDraftSave = useCallback(
-    (delayMs: number) => {
-      if (debounceTimerRef.current !== null) {
-        window.clearTimeout(debounceTimerRef.current);
-      }
-      setDraftSaveState("dirty");
-      setDraftSaveError("");
-      debounceTimerRef.current = window.setTimeout(() => {
-        debounceTimerRef.current = null;
-        void flushDraftSave();
-      }, delayMs);
-    },
-    [flushDraftSave],
-  );
-
-  const handleDraftFieldsChange = (next: ProductCardFields) => {
-    if (session?.status === "completed" || sendingMessage || publishing) return;
-    draftFieldsRef.current = next;
-    setDraftFields(next);
-    draftVersionRef.current += 1;
-    scheduleDraftSave(500);
-  };
-
-  const handleDraftImagesChange = (next: ProductCardSupplierImageDraft[]) => {
-    if (session?.status === "completed" || sendingMessage || publishing) return;
-    draftImagesRef.current = next;
-    setDraftImages(next);
-    imagesDirtyRef.current = true;
-    draftVersionRef.current += 1;
-    scheduleDraftSave(120);
-  };
-
-  const handleShellNavigate = useCallback(
-    (to: string, options?: { replace?: boolean }) => {
-      if (
-        sessionStatusRef.current === "draft" &&
-        draftVersionRef.current > savedVersionRef.current
-      ) {
-        void flushDraftSave().finally(() => {
-          void navigate({ href: to, ...options });
-        });
-        return;
-      }
-      void navigate({ href: to, ...options });
-    },
-    [flushDraftSave, navigate],
-  );
-
-  const handleNavigateBackHome = () => {
-    handleShellNavigate("/");
-  };
-
-  const handleSendReply = async () => {
-    if (!session || session.status === "completed" || sendingMessage) return;
-    const trimmed = replyText.trim();
-    if (!trimmed && replyImages.length === 0 && replyTxtFiles.length === 0) return;
-
-    setSendingMessage(true);
-    setSendError("");
-    try {
-      const draftSaved = await flushDraftSave();
-      if (!draftSaved) {
-        setSendError("请先解决右侧商品卡草稿保存错误后再发送追问消息");
-        return;
-      }
-
-      const updated = await productOnboardingApi.sendMessage(session.id, {
-        ...(trimmed ? { message: trimmed } : {}),
-        ...(replyTxtFiles.length > 0
-          ? {
-              txtFiles: replyTxtFiles.map((txt) => ({
-                filename: txt.filename,
-                bytesBase64: txt.bytesBase64,
-              })),
-            }
-          : {}),
-        ...(replyImages.length > 0
-          ? { supplierImages: toCreateSupplierImagePayloads(replyImages) }
-          : {}),
-      });
-
-      if (!mountedRef.current || sessionIdRef.current !== session.id) return;
-      hydrateFromSession(updated);
-      setReplyText("");
-      setReplyImages([]);
-      setReplyTxtFiles([]);
-      setSendError("");
-    } catch (cause) {
-      if (mountedRef.current) {
-        setSendError(cause instanceof Error ? cause.message : "发送追问失败，请重试");
-      }
-    } finally {
-      if (mountedRef.current) setSendingMessage(false);
-    }
-  };
-
-  const handlePublish = async () => {
-    if (!session || session.status === "completed" || publishing || sendingMessage) return;
-    setPublishing(true);
-    setPublishError("");
-    try {
-      const draftSaved = await flushDraftSave();
-      if (!draftSaved) {
-        setPublishError("草稿尚未成功保存，请修正右侧表单错误后重试");
-        return;
-      }
-      const published = await productOnboardingApi.publish(session.id);
-      if (!mountedRef.current || sessionIdRef.current !== session.id) return;
-      hydrateFromSession(published.session);
-      setPublishError("");
-    } catch (cause) {
-      if (mountedRef.current) {
-        setPublishError(cause instanceof Error ? cause.message : "保存到商品库失败，请重试");
-      }
-    } finally {
-      if (mountedRef.current) setPublishing(false);
-    }
-  };
-
-  const isCompleted = session?.status === "completed";
-  const localMissingFields = useMemo(
-    () => getMissingRequiredProductCardFields(draftFields),
-    [draftFields],
-  );
-  const completedRequiredCount = PRODUCT_CARD_REQUIRED_FIELDS.length - localMissingFields.length;
-
-  const statusText = sendingMessage
-    ? "提取中…"
-    : publishing
-      ? "保存中…"
-      : draftSaveState === "saving"
-        ? "保存中…"
-        : isCompleted
-          ? "已入库 · 只读"
-          : draftSaveState === "error"
-            ? "草稿保存失败"
-            : "建档中";
-
-  const statusTone =
-    sendingMessage || publishing || draftSaveState === "saving" || loading
-      ? "running"
-      : loadError || draftSaveState === "error" || sendError || publishError
-        ? "error"
-        : "pass";
-
+    if (history.current) history.current.scrollTop = history.current.scrollHeight;
+  }, [session.messages.length, sending]);
   const renderMessageAttachments = (
     messageId: string,
     attachments: ApiProductOnboardingAttachment[],
@@ -458,29 +77,25 @@ export function OnboardingSessionView({
     const imgList = attachments.filter((att) => att.kind === "image");
 
     return (
-      <div className="home-msg-attachments">
-        <div className="home-msg-att-row">
+      <div className="grid min-w-0 gap-2">
+        <div className="flex flex-wrap gap-2">
           {txtList.map((txt, index) => {
             const key = `${messageId}-txt-${index}`;
             const expanded = Boolean(expandedTxtIds[key]);
             return (
-              <button
-                key={key}
-                type="button"
-                className={`home-msg-txt-pill ${expanded ? "is-open" : ""}`}
-                aria-expanded={expanded}
+              <Button key={key} type="button" variant="outline" className="max-w-full" aria-expanded={expanded}
                 onClick={() =>
                   setExpandedTxtIds((prev) => ({ ...prev, [key]: !prev[key] }))
                 }
               >
                 <Icon name="files" />
-                <strong className="home-msg-txt-name">{txt.filename}</strong>
-                <span className="home-msg-txt-meta">{txt.charCount} 字</span>
-              </button>
+                <strong className="truncate">{txt.filename}</strong>
+                <span className="shrink-0 text-muted-foreground">{txt.charCount} 字</span>
+              </Button>
             );
           })}
           {imgList.map((img) => (
-            <div className="home-msg-image-thumb" key={`${messageId}-${img.imageId}`}>
+            <div className="grid w-24 gap-1 text-xs [&>img]:size-24 [&>img]:rounded-md [&>img]:object-cover [&>span]:truncate" key={`${messageId}-${img.imageId}`}>
               <img src={img.thumbnailPreviewUrl} alt={img.filename} loading="lazy" />
               <span title={img.filename}>{img.filename}</span>
             </div>
@@ -490,7 +105,7 @@ export function OnboardingSessionView({
           const key = `${messageId}-txt-${index}`;
           if (!expandedTxtIds[key]) return null;
           return (
-            <pre className="home-msg-txt-preview" key={`${key}-preview`}>
+            <pre className="m-0 max-h-52 overflow-auto rounded-md bg-card p-2 whitespace-pre-wrap" key={`${key}-preview`}>
               {txt.content}
             </pre>
           );
@@ -502,16 +117,16 @@ export function OnboardingSessionView({
   const renderAssistantBody = (content: string) => {
     const parsed = parseAssistantContent(content);
     if (!parsed) {
-      return <p className="home-msg-text">{content}</p>;
+      return <p className="whitespace-pre-wrap">{content}</p>;
     }
     return (
       <>
         {parsed.intro.map((line, i) => (
-          <p className="home-msg-text" key={`intro-${i}`}>
+          <p className="whitespace-pre-wrap" key={`intro-${i}`}>
             {line}
           </p>
         ))}
-        <ol className="home-msg-followup-list">
+        <ol className="my-2 grid gap-1 pl-5">
           {parsed.numberedItems.map((item, i) => (
             <li key={`item-${i}`}>
               {item.label && <strong>{item.label}</strong>}
@@ -520,7 +135,7 @@ export function OnboardingSessionView({
           ))}
         </ol>
         {parsed.outro.map((line, i) => (
-          <p className="home-msg-text" key={`outro-${i}`}>
+          <p className="whitespace-pre-wrap" key={`outro-${i}`}>
             {line}
           </p>
         ))}
@@ -528,338 +143,134 @@ export function OnboardingSessionView({
     );
   };
 
-  return (
-    <AppShell
-      activeNav="home"
-      navigate={handleShellNavigate}
-      fullHeight
-      crumbs={[
-        { label: "首页", to: "/" },
-        { label: session?.title ?? "新品建档" },
-      ]}
-      statusText={statusText}
-      statusTone={statusTone}
-    >
-      <div className="home-session-shell">
-        {loading ? (
-          <div className="home-session-state" role="status">
-            正在加载建档会话…
-          </div>
-        ) : loadError || !session ? (
-          <div className="home-session-state">
-            <Icon name="alert" />
-            <strong>{loadError || "建档会话不存在"}</strong>
-            <div className="home-session-state-actions">
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setReloadTick((n) => n + 1)}
-              >
-                重试加载
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => void navigate({ to: "/" })}
-              >
-                返回首页
-              </button>
-            </div>
-          </div>
-        ) : (
-          <>
-            {isCompleted && (
-              <div
-                className="home-completed-banner"
-                role="status"
-                data-testid="onboarding-completed-banner"
-              >
-                <div className="home-completed-banner-copy">
-                  <span className="home-completed-icon">
-                    <Icon name="check" />
-                  </span>
-                  <div>
-                    <strong>
-                      商品信息卡「{session.draftCard.name || session.title}」已保存到商品库
-                    </strong>
-                    <span>当前建档会话已转为只读，可直接带入下游创作工具使用。</span>
-                  </div>
-                </div>
-                <div className="home-completed-banner-actions">
-                  {session.productCardId && (
-                    <>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-primary"
-                        onClick={() =>
-                          void navigate({ to: "/create/suite", search: { productCardId: session.productCardId! } })
-                        }
-                      >
-                        去生成商品套图
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() =>
-                          void navigate({ to: "/create/replica", search: { productCardId: session.productCardId! } })
-                        }
-                      >
-                        去爆品图复刻
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() =>
-                          void navigate({ to: "/create/aplus", search: { productCardId: session.productCardId! } })
-                        }
-                      >
-                        生成 A+
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() =>
-                          void navigate({ to: "/create/viral-video", search: { productCardId: session.productCardId! } })
-                        }
-                      >
-                        生成爆款视频
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() =>
-                          void navigate({ to: "/products", search: { selected: session.productCardId! } })
-                        }
-                      >
-                        在商品库查看
-                      </button>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => void navigate({ to: "/" })}
-                  >
-                    继续录入新品
-                  </button>
-                </div>
-              </div>
-            )}
+  return <div ref={history} role="log" aria-label="建档消息记录"
+    className="flex min-h-0 flex-1 flex-col gap-6 overflow-auto p-2 leading-relaxed wrap-anywhere">
+    {session.messages.map(msg => msg.role === "user" ?
+      <article key={msg.id} data-message-role="user" className="grid max-w-[88%] gap-2 self-end rounded-xl bg-muted p-4">
+        {msg.content && <p className="whitespace-pre-wrap">{msg.content}</p>}
+        {renderMessageAttachments(msg.id, msg.attachments)}
+      </article> :
+      <article key={msg.id} data-message-role="assistant" className="flex items-start gap-3">
+        <BrandLogo size={24} />
+        <div className="grid min-w-0 gap-2">
+          {msg.content && renderAssistantBody(msg.content)}
+          {renderMessageAttachments(msg.id, msg.attachments)}
+          <time className="text-xs text-muted-foreground">{formatShortDateTime(msg.createdAt)}</time>
+        </div>
+      </article>)}
+    {sending && <p role="status" className="animate-pulse">提取中…</p>}
+  </div>;
+}
 
-            <div className="home-session-columns">
-              {/* Left Conversation Column */}
-              <section className="home-chat-pane" aria-label="建档对话栏">
-                <header className="home-pane-header">
-                  <div className="home-chat-header-left">
-                    <button
-                      type="button"
-                      className="icon-btn home-back-btn"
-                      title="返回首页"
-                      aria-label="返回首页"
-                      onClick={() => void handleNavigateBackHome()}
-                    >
-                      <Icon name="arrow-left" />
-                    </button>
-                    <h1 className="home-pane-title" title={session.title}>
-                      {session.title}
-                    </h1>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm home-new-session-btn"
-                    onClick={() => void handleNavigateBackHome()}
-                  >
-                    <Icon name="plus" />
-                    <span>新建</span>
-                  </button>
-                </header>
+export function OnboardingSessionView({ sessionId }: { sessionId: string }) {
+  const scope = useDraftScope();
+  const navigate = useNavigate();
+  const query = useQuery({
+    queryKey: queryKeys.onboarding(scope, sessionId),
+    queryFn: () => productOnboardingApi.getSession(sessionId),
+    enabled: scope !== "guest",
+    refetchOnWindowFocus: false,
+  });
+  if (!query.data) return <AppShell activeNav="home" crumbs={[{ label: "首页", to: "/" }, { label: "新品建档" }]}>
+    <main className="grid justify-items-center gap-3 p-12">
+      {query.error ? <>
+        <p role="alert">{query.error.message}</p>
+        <Button onClick={() => void query.refetch()}>重试加载</Button>
+        <Button variant="outline" onClick={() => void navigate({ to: "/" })}>返回首页</Button>
+      </> : <p role="status">正在加载建档会话…</p>}
+    </main>
+  </AppShell>;
+  const session = query.data;
+  return <Session key={session.status + session.messages.length} session={session} />;
+}
 
-                <div className="home-chat-messages" aria-label="建档消息记录">
-                  {session.messages.map((msg) =>
-                    msg.role === "user" ? (
-                      <article
-                        key={msg.id}
-                        className="home-msg is-user"
-                        data-message-role="user"
-                      >
-                        {msg.content && <div className="home-msg-text">{msg.content}</div>}
-                        {renderMessageAttachments(msg.id, msg.attachments)}
-                      </article>
-                    ) : (
-                      <article
-                        key={msg.id}
-                        className="home-msg is-assistant"
-                        data-message-role="assistant"
-                      >
-                        <span className="home-assistant-avatar" aria-hidden="true">
-                          <BrandLogo size={24} />
-                        </span>
-                        <div className="home-msg-assistant-body">
-                          {msg.content && renderAssistantBody(msg.content)}
-                          {renderMessageAttachments(msg.id, msg.attachments)}
-                          <span className="home-msg-time">
-                            {formatShortDateTime(msg.createdAt)}
-                          </span>
-                        </div>
-                      </article>
-                    ),
-                  )}
+function Session({ session }: { session: ApiProductOnboardingSession }) {
+  const { id, productCardId } = session;
+  const completed = session.status === "completed";
+  const scope = useDraftScope();
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const draft = useSessionDraft(session);
+  const reply = useHomeDraft(id);
 
-                  {sendingMessage && (
-                    <article className="home-msg is-assistant is-loading" role="status">
-                      <span className="home-assistant-avatar" aria-hidden="true">
-                        <BrandLogo size={24} />
-                      </span>
-                      <div className="home-msg-assistant-body">
-                        <span className="home-msg-loading-pill">
-                          <span className="home-loading-dot" aria-hidden="true" />
-                          <span>提取中…</span>
-                        </span>
-                      </div>
-                    </article>
-                  )}
-                  <div ref={messagesEndRef} />
-                </div>
+  async function update(updated: ApiProductOnboardingSession) {
+    await reply.clear();
+    client.setQueryData(queryKeys.onboarding(scope, id), updated);
+    void client.invalidateQueries({ queryKey: queryKeys.onboardingLists(scope) });
+  }
+  const send = useMutation({
+    mutationFn: async () => {
+      await Promise.all([draft.flush(), reply.flush()]);
+      return productOnboardingApi.sendMessage(id, reply.payload());
+    },
+    onSuccess: update,
+  });
+  const publish = useMutation({
+    mutationFn: async () => {
+      await draft.flush();
+      return productOnboardingApi.publish(id);
+    },
+    onSuccess: async result => {
+      if (result.productCard) await refreshProducts(client, scope, result.productCard);
+      await update(result.session);
+    },
+  });
+  const busy = send.isPending || publish.isPending;
+  const error = send.error?.message || reply.error;
+  const done = PRODUCT_CARD_REQUIRED_FIELDS.length - draft.missing.length;
+  async function leave(href: string) {
+    // Unlike sending or publishing, navigation must still work if saving fails.
+    await draft.flush().catch(() => {});
+    void navigate({ href });
+  }
 
-                {sendError && (
-                  <div className="home-chat-error" role="alert">
-                    <Icon name="alert" />
-                    <div className="home-inline-alert-text">
-                      <ModelSettingsMessage message={sendError} />
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-sm home-inline-retry"
-                      disabled={sendingMessage}
-                      onClick={() => void handleSendReply()}
-                    >
-                      重试发送
-                    </button>
-                  </div>
-                )}
-
-                {isCompleted ? (
-                  <div className="home-chat-readonly-bar" data-testid="chat-readonly-notice">
-                    <Icon name="lock" />
-                    <span>已建卡 · 如需修改商品信息请前往商品库</span>
-                    {session.productCardId && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() =>
-                          void navigate({ to: "/products", search: { selected: session.productCardId! } })
-                        }
-                      >
-                        前往商品库
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="home-chat-composer-wrap">
-                    <OnboardingComposer
-                      variant="reply"
-                      message={replyText}
-                      onMessageChange={setReplyText}
-                      pendingImages={replyImages}
-                      onPendingImagesChange={setReplyImages}
-                      pendingTxtFiles={replyTxtFiles}
-                      onPendingTxtFilesChange={setReplyTxtFiles}
-                      existingSessionImages={draftImages}
-                      sending={sendingMessage || publishing}
-                      onSubmit={handleSendReply}
-                      ariaLabel="补充商品信息输入框"
-                      placeholder="补充适用场景、包装清单或更正字段，也可以点击 ＋ 追加附件…"
-                      submitLabel="发送"
-                      sendingLabel="提取中…"
-                    />
-                  </div>
-                )}
-              </section>
-
-              {/* Right Flat Product Card Form Column */}
-              <section className="home-card-pane" aria-label="商品信息卡面板">
-                <header className="home-pane-header">
-                  <div className="home-card-header-left">
-                    <h2 className="home-pane-title">商品信息卡</h2>
-                    {!isCompleted && draftSaveState === "saving" && (
-                      <span className="home-draft-save-status">保存中…</span>
-                    )}
-                    {!isCompleted && draftSaveState === "saved" && (
-                      <span className="home-draft-save-status">已自动保存</span>
-                    )}
-                    {!isCompleted && draftSaveState === "dirty" && (
-                      <span className="home-draft-save-status">待保存…</span>
-                    )}
-                    {!isCompleted && draftSaveState === "error" && (
-                      <button
-                        type="button"
-                        className="home-draft-retry-btn"
-                        onClick={() => void flushDraftSave()}
-                      >
-                        保存失败 · 重试
-                      </button>
-                    )}
-                  </div>
-                  <span
-                    className={`home-progress-pill ${localMissingFields.length === 0 ? "is-done" : ""}`}
-                    data-testid="required-progress-pill"
-                  >
-                    <i aria-hidden="true" />
-                    <span>
-                      {localMissingFields.length === 0
-                        ? "6/6 必填已齐"
-                        : `已填 ${completedRequiredCount}/6 必填`}
-                    </span>
-                  </span>
-                </header>
-
-                <div className="home-card-pane-body">
-                  {draftSaveError && (
-                    <div className="home-card-pane-alerts">
-                      <div className="home-inline-alert" role="alert">
-                        <Icon name="alert" />
-                        <div className="home-inline-alert-text">{draftSaveError}</div>
-                        <button
-                          type="button"
-                          className="btn btn-sm home-inline-retry"
-                          onClick={() => void flushDraftSave()}
-                        >
-                          重试保存
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {publishError && (
-                    <div className="home-card-pane-alerts">
-                      <div className="home-inline-alert" role="alert">
-                        <Icon name="alert" />
-                        <div className="home-inline-alert-text">{publishError}</div>
-                      </div>
-                    </div>
-                  )}
-
-                  <ProductCardEditorForm
-                    fields={draftFields}
-                    supplierImages={draftImages}
-                    onFieldsChange={handleDraftFieldsChange}
-                    onSupplierImagesChange={handleDraftImagesChange}
-                    onSubmit={handlePublish}
-                    submitLabel="保存到商品库"
-                    submitting={publishing}
-                    disabled={sendingMessage}
-                    readOnly={isCompleted}
-                    highlightMissing={!isCompleted}
-                    externalMissingFields={isCompleted ? undefined : session.missingRequiredFields}
-                    idPrefix={`onboarding-${session.id}`}
-                    layout="panel"
-                  />
-                </div>
-              </section>
-            </div>
-          </>
-        )}
+  return <AppShell activeNav="home" fullHeight navigate={leave} crumbs={[{ label: "首页", to: "/" }, { label: session.title }]}
+    statusText={completed ? "已入库 · 只读" : send.isPending ? "提取中…" : publish.isPending ? "保存中…" : draft.status || "建档中"}
+    statusTone={busy || draft.isPending ? "running" : error || draft.error || publish.error ? "error" : "pass"}>
+    <main className="flex min-h-0 flex-1 flex-col gap-4 p-5">
+      {completed && <Card role="status" data-testid="onboarding-completed-banner" className="flex flex-wrap items-center gap-2 p-4">
+        <strong className="mr-auto wrap-anywhere">商品信息卡「{session.draftCard.name || session.title}」已保存到商品库</strong>
+        {productCardId && <>
+          <ProductLinks productCardId={productCardId} completed />
+          <Button variant="outline" size="sm" onClick={() => void navigate({ to: "/products", search: { selected: productCardId } })}>在商品库查看</Button>
+        </>}
+        <Button size="sm" onClick={() => void navigate({ to: "/" })}>继续录入新品</Button>
+      </Card>}
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1.2fr)_minmax(440px,1fr)] gap-4">
+        <Card role="region" aria-label="建档对话栏" className="flex min-h-0 min-w-0 flex-col p-5">
+          <header className="flex items-center gap-2">
+            <Button variant="ghost" size="icon" aria-label="返回首页" onClick={() => leave("/")}><ArrowLeft /></Button>
+            <h1 className="mr-auto! truncate text-lg" title={session.title}>{session.title}</h1>
+            <Button variant="outline" className="shrink-0" onClick={() => leave("/")}><Plus />新建</Button>
+          </header>
+          <Messages session={session} sending={send.isPending} />
+          {error && <div role="alert" className="flex items-center gap-2 text-destructive">
+            <ModelSettingsMessage message={error} />
+            <Button variant="outline" disabled={busy} onClick={() => send.mutate()}>重试发送</Button>
+          </div>}
+          {completed ? <div data-testid="chat-readonly-notice" className="flex items-center justify-between rounded-lg bg-muted p-3">
+            已建卡 · 如需修改商品信息请前往商品库
+            {productCardId && <Button size="sm" onClick={() => void navigate({ to: "/products", search: { selected: productCardId } })}>前往商品库</Button>}
+          </div> : <OnboardingComposer {...reply.composer} variant="reply" existingSessionImages={draft.images}
+            sending={busy || reply.restoring} onSubmit={() => send.mutate()} ariaLabel="补充商品信息输入框"
+            placeholder="补充适用场景、包装清单或更正字段，也可以追加附件…" submitLabel="发送" />}
+        </Card>
+        <Card role="region" aria-label="商品信息卡面板" className="flex min-h-0 min-w-0 flex-col p-5">
+          <header className="flex items-center gap-3">
+            <h2 className="text-lg">商品信息卡</h2>
+            <span className="text-xs text-muted-foreground">{draft.status}</span>
+            <Badge className="ml-auto" variant={draft.missing.length ? "warning" : "success"} data-testid="required-progress-pill">
+              {draft.missing.length ? `已填 ${done}/6 必填` : "6/6 必填已齐"}
+            </Badge>
+          </header>
+          {draft.error && <div role="alert" className="flex items-center gap-2 text-destructive">
+            {draft.error.message}<Button variant="outline" onClick={() => void draft.flush().catch(() => {})}>重试保存</Button>
+          </div>}
+          <ProductCardEditorForm fields={session.draftCard} supplierImages={draft.images} onFieldsChange={draft.changeFields}
+            onSupplierImagesChange={draft.changeImages} onSubmit={() => publish.mutate()} submitLabel="保存到商品库"
+            error={publish.error} submitting={publish.isPending} disabled={send.isPending} readOnly={completed} idPrefix={"onboarding-" + id} />
+        </Card>
       </div>
-    </AppShell>
-  );
+    </main>
+  </AppShell>;
 }

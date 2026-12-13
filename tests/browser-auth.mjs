@@ -713,6 +713,15 @@ test("访客预览仅访问公开接口，五个入口刷新、登录认领与�
     for (const [path, label] of inputs) {
       await goto(path);
       assert.equal(await page.getByLabel(label).inputValue(), hasDraft ? "测试草稿 " + path : "");
+      if (path === "/") {
+        const attachment = page.getByLabel("移除文本附件 资料.txt");
+        if (hasDraft) await attachment.waitFor();
+        else assert.equal(await attachment.count(), 0);
+        const files = await page.evaluate(() => Object.entries(localStorage)
+          .filter(([key]) => key.startsWith("picagent:home:files:")).map(([, value]) => value));
+        assert.equal(files.length, 1);
+        assert.doesNotMatch(files[0], /bytesBase64|previewUrl|base64,/);
+      }
       if (hasDraft && path === "/create/suite") {
         assert.equal(await page.getByLabel("分辨率", { exact: true }).inputValue(), "2K");
         assert.equal(await page.getByLabel("比例", { exact: true }).inputValue(), "3:4");

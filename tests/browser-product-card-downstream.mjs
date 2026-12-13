@@ -521,7 +521,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   await chargerOption.click();
 
   // Preview pane displays full 6+3 facts
-  const previewPane = pickerModal.locator(".pcp-preview-col");
+  const previewPane = pickerModal.getByRole("region", { name: "商品信息卡事实预览" });
   await previewPane.getByText("65W 双 Type-C + USB-A 三口同时快充").waitFor();
   await previewPane.getByText("单品本体 ×1，无额外配件").waitFor();
   await previewPane.getByText(/3C \/ FCC \/ UL/).waitFor();

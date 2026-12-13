@@ -13,8 +13,13 @@ import {
   PRODUCT_ONBOARDING_MAX_SUPPLIER_IMAGES,
   PRODUCT_ONBOARDING_MAX_TXT_FILES_PER_MESSAGE,
 } from "@picagent/shared/product-onboarding";
-import { Icon } from "../../pages/shared";
-import type { ProductCardSupplierImageDraft } from "../products/ProductCardEditorForm";
+import { ArrowUp, FileText, ImagePlus, LoaderCircle, Plus, X } from "lucide-react";
+import { Button } from "../../components/shadcn/button";
+import { Card } from "../../components/shadcn/card";
+import { Textarea } from "../../components/shadcn/textarea";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../components/shadcn/dropdown-menu";
+import { cn } from "../../lib/utils";
+import type { ProductCardSupplierImageDraft } from "../products/supplier-images";
 import {
   formatByteSize,
   readComposerSupplierImages,
@@ -75,8 +80,6 @@ export function OnboardingComposer({
 }: OnboardingComposerProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const txtInputRef = useRef<HTMLInputElement | null>(null);
-  const plusWrapRef = useRef<HTMLDivElement | null>(null);
-  const plusBtnRef = useRef<HTMLButtonElement | null>(null);
   const mountedRef = useRef(true);
   const sendingRef = useRef(sending);
   const pendingImagesRef = useRef(pendingImages);
@@ -108,28 +111,6 @@ export function OnboardingComposer({
       setMenuOpen(false);
     }
   }, [sending, menuOpen]);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (target && plusWrapRef.current?.contains(target)) return;
-      setMenuOpen(false);
-    };
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      setMenuOpen(false);
-      plusBtnRef.current?.focus({ preventScroll: true });
-    };
-    window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
-    };
-  }, [menuOpen]);
 
   const totalUniqueImages = useMemo(
     () => countUniqueSupplierImages(existingSessionImages, pendingImages),
@@ -335,204 +316,64 @@ export function OnboardingComposer({
     void onSubmit();
   };
 
-  const handlePickImages = () => {
-    setMenuOpen(false);
-    imageInputRef.current?.click();
-  };
-
-  const handlePickTxt = () => {
-    setMenuOpen(false);
-    txtInputRef.current?.click();
-  };
-
-  const hasAttachments = pendingImages.length > 0 || pendingTxtFiles.length > 0;
-  const imageSubtext =
-    totalUniqueImages > 0
-      ? `JPG/PNG/WebP，已传 ${totalUniqueImages}/${PRODUCT_ONBOARDING_MAX_SUPPLIER_IMAGES} 张`
-      : `JPG/PNG/WebP，最多 ${PRODUCT_ONBOARDING_MAX_SUPPLIER_IMAGES} 张`;
-  const txtSubtext =
-    pendingTxtFiles.length > 0
-      ? `.txt，≤200KB（已选 ${pendingTxtFiles.length}/${PRODUCT_ONBOARDING_MAX_TXT_FILES_PER_MESSAGE}）`
-      : ".txt，≤200KB";
-
-  return (
-    <div
-      className={`home-composer is-${variant} ${dragging ? "is-dragging" : ""}`}
-      onDragOver={(event) => {
-        event.preventDefault();
-        if (!dragging) setDragging(true);
-      }}
-      onDragLeave={() => setDragging(false)}
-      onDrop={(event) => void handleDrop(event)}
-      onPaste={handlePaste}
-    >
-      {hasAttachments && (
-        <div className="home-composer-attachments" aria-label="待发送附件">
-          {pendingImages.map((img) => (
-            <div className="home-pending-image" key={img.localId} data-pending-image={img.filename}>
-              <img src={img.previewUrl} alt={img.filename} />
-              <span className="home-pending-image-name" title={img.filename}>
-                {img.filename}
-              </span>
-              <button
-                type="button"
-                className="home-pending-remove"
-                aria-label={`移除供应商图 ${img.filename}`}
-                disabled={sending}
-                onClick={() =>
-                  onPendingImagesChange(pendingImages.filter((item) => item.localId !== img.localId))
-                }
-              >
-                <Icon name="x" />
-              </button>
+  return <Card className={cn("grid-cols-1 gap-3 p-4 focus-within:border-primary",
+    dragging && "border-primary bg-muted", variant === "hero" && "rounded-2xl p-5 shadow-md")}
+    onDragOver={event => { event.preventDefault(); setDragging(true); }}
+    onDragLeave={() => setDragging(false)} onDrop={handleDrop} onPaste={handlePaste}>
+    {(!!pendingImages.length || !!pendingTxtFiles.length) &&
+      <div className="flex max-h-36 flex-wrap gap-2 overflow-auto" aria-label="待发送附件">
+        {pendingImages.map(image => <div className="flex max-w-48 items-center gap-2 rounded-md bg-muted p-1"
+          key={image.localId} data-pending-image={image.filename}>
+          <img src={image.previewUrl} alt={image.filename} className="size-12 rounded-md object-cover" />
+          <span className="truncate text-xs" title={image.filename}>{image.filename}</span>
+          <Button type="button" variant="ghost" size="icon" className="shrink-0" aria-label={"移除供应商图 " + image.filename}
+            disabled={sending} onClick={() => onPendingImagesChange(pendingImages.filter(item => item !== image))}><X /></Button>
+        </div>)}
+        {pendingTxtFiles.map(txt => <div key={txt.localId} data-pending-txt={txt.filename}
+          className="flex max-w-52 items-center gap-2 rounded-md bg-muted p-2">
+          <FileText size={18} />
+          <div className="grid min-w-0 text-xs">
+            <strong className="truncate" title={txt.filename}>{txt.filename}</strong>
+            <span className="text-muted-foreground">{txt.charCount} 字 · {formatByteSize(txt.byteLength)}</span>
+          </div>
+          <Button type="button" variant="ghost" size="icon" className="shrink-0" aria-label={"移除文本附件 " + txt.filename}
+            disabled={sending} onClick={() => onPendingTxtFilesChange(pendingTxtFiles.filter(item => item !== txt))}><X /></Button>
+        </div>)}
+      </div>}
+    <Textarea className="min-h-14 resize-none border-0 bg-transparent p-0 text-base! leading-relaxed! outline-none! focus-visible:ring-0"
+      aria-label={ariaLabel} rows={variant === "hero" ? 4 : 2} value={message} disabled={sending} placeholder={placeholder}
+      onChange={event => onMessageChange(event.target.value)} onKeyDown={handleKeyDown} />
+    {(validationError || messageTooLong || tooManyImages) && <p role="alert" className="text-destructive wrap-anywhere">
+      {messageTooLong ? `单条消息不能超过 ${PRODUCT_ONBOARDING_MAX_MESSAGE_CHARS} 字（当前 ${charCount} 字）` :
+        tooManyImages ? `同一建档会话最多累计上传 ${PRODUCT_ONBOARDING_MAX_SUPPLIER_IMAGES} 张供应商参考图，请移除多余图片后再发送` : validationError}
+    </p>}
+    <div className="flex items-center gap-3">
+      <input hidden type="file" ref={imageInputRef} aria-label="选择供应商参考图"
+        accept="image/jpeg,image/png,image/webp" multiple disabled={sending || !remainingImageSlots}
+        onChange={event => void readFiles(handleImageFiles(event.target.files))} />
+      <input hidden type="file" ref={txtInputRef} aria-label="上传 .txt 文本附件" accept=".txt,text/plain"
+        multiple disabled={sending || !remainingTxtSlots} onChange={event => void readFiles(handleTxtFiles(event.target.files))} />
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen} modal={false}>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" className="rounded-full" size="icon" type="button" aria-label="添加附件" disabled={sending}><Plus /></Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" side={variant === "hero" ? "bottom" : "top"} aria-label="上传附件菜单" aria-labelledby={undefined}>
+          <DropdownMenuItem disabled={sending || !remainingImageSlots} onSelect={() => imageInputRef.current?.click()}>
+            <ImagePlus size={18} /><div className="grid">上传供应商参考图
+              <small className="text-muted-foreground">JPG/PNG/WebP，已传 {totalUniqueImages}/{PRODUCT_ONBOARDING_MAX_SUPPLIER_IMAGES} 张</small>
             </div>
-          ))}
-
-          {pendingTxtFiles.map((txt) => (
-            <div className="home-pending-txt" key={txt.localId} data-pending-txt={txt.filename}>
-              <Icon name="files" />
-              <span className="home-pending-txt-name" title={txt.filename}>
-                {txt.filename}
-              </span>
-              <span className="home-pending-txt-size">
-                {txt.charCount} 字 · {formatByteSize(txt.byteLength)}
-              </span>
-              <button
-                type="button"
-                className="home-pending-remove"
-                aria-label={`移除文本附件 ${txt.filename}`}
-                disabled={sending}
-                onClick={() =>
-                  onPendingTxtFilesChange(
-                    pendingTxtFiles.filter((item) => item.localId !== txt.localId),
-                  )
-                }
-              >
-                <Icon name="x" />
-              </button>
+          </DropdownMenuItem>
+          <DropdownMenuItem disabled={sending || !remainingTxtSlots} onSelect={() => txtInputRef.current?.click()}>
+            <FileText size={18} /><div className="grid">上传文本资料
+              <small className="text-muted-foreground">.txt，≤200KB（已选 {pendingTxtFiles.length}/{PRODUCT_ONBOARDING_MAX_TXT_FILES_PER_MESSAGE}）</small>
             </div>
-          ))}
-        </div>
-      )}
-
-      <textarea
-        className="home-composer-textarea"
-        aria-label={ariaLabel}
-        rows={variant === "hero" ? 5 : 2}
-        value={message}
-        disabled={sending}
-        placeholder={placeholder}
-        onChange={(event) => onMessageChange(event.target.value)}
-        onKeyDown={handleKeyDown}
-      />
-
-      {(validationError || messageTooLong || tooManyImages) && (
-        <div className="home-composer-error" role="alert">
-          <Icon name="alert" />
-          <span>
-            {messageTooLong
-              ? `单条消息不能超过 ${PRODUCT_ONBOARDING_MAX_MESSAGE_CHARS} 字（当前 ${charCount} 字）`
-              : tooManyImages
-                ? `同一建档会话最多累计上传 ${PRODUCT_ONBOARDING_MAX_SUPPLIER_IMAGES} 张供应商参考图（当前去重后 ${totalUniqueImages} 张），请移除多余图片后再发送`
-                : validationError}
-          </span>
-        </div>
-      )}
-
-      <div className="home-composer-toolbar">
-        <div className="home-plus-menu-wrap" ref={plusWrapRef}>
-          <input
-            ref={imageInputRef}
-            type="file"
-            className="home-hidden-file-input"
-            aria-label="选择供应商参考图"
-            accept="image/jpeg,image/png,image/webp"
-            multiple
-            disabled={sending || remainingImageSlots <= 0}
-            onChange={(event) => void readFiles(handleImageFiles(event.target.files))}
-          />
-          <input
-            ref={txtInputRef}
-            type="file"
-            className="home-hidden-file-input"
-            aria-label="上传 .txt 文本附件"
-            accept=".txt,text/plain"
-            multiple
-            disabled={sending || remainingTxtSlots <= 0}
-            onChange={(event) => void readFiles(handleTxtFiles(event.target.files))}
-          />
-
-          <button
-            ref={plusBtnRef}
-            type="button"
-            className={`home-plus-trigger ${menuOpen ? "is-open" : ""}`}
-            aria-label="添加附件"
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            disabled={sending}
-            onClick={() => setMenuOpen((prev) => !prev)}
-          >
-            <Icon name="plus" />
-          </button>
-
-          {menuOpen && (
-            <div className="home-plus-popover" role="menu" aria-label="上传附件菜单">
-              <button
-                type="button"
-                className="home-plus-menu-item"
-                role="menuitem"
-                disabled={sending || remainingImageSlots <= 0}
-                onClick={handlePickImages}
-              >
-                <span className="home-plus-menu-icon">
-                  <Icon name="image" />
-                </span>
-                <span className="home-plus-menu-copy">
-                  <strong>上传供应商参考图</strong>
-                  <span>{imageSubtext}</span>
-                </span>
-              </button>
-              <button
-                type="button"
-                className="home-plus-menu-item"
-                role="menuitem"
-                disabled={sending || remainingTxtSlots <= 0}
-                onClick={handlePickTxt}
-              >
-                <span className="home-plus-menu-icon">
-                  <Icon name="files" />
-                </span>
-                <span className="home-plus-menu-copy">
-                  <strong>上传文本资料</strong>
-                  <span>{txtSubtext}</span>
-                </span>
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div className="home-composer-submit-group">
-          {showCharCount && (
-            <span className={`home-composer-count ${messageTooLong ? "is-over" : ""}`}>
-              {charCount}/{PRODUCT_ONBOARDING_MAX_MESSAGE_CHARS}
-            </span>
-          )}
-          <button
-            type="button"
-            className={`home-send-icon-btn ${sending ? "is-loading" : ""}`}
-            disabled={!canSubmit}
-            aria-label={sending ? sendingLabel : submitLabel}
-            title={sending ? sendingLabel : submitLabel}
-            onClick={handleTriggerSubmit}
-          >
-            {sending ? (
-              <span className="home-send-spinner" aria-hidden="true" />
-            ) : (
-              <Icon name="arrow-up" />
-            )}
-          </button>
-        </div>
-      </div>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <span className="mr-auto text-xs text-muted-foreground">{showCharCount ? `${charCount}/${PRODUCT_ONBOARDING_MAX_MESSAGE_CHARS}` : "参考图或 .txt 资料"}</span>
+      <Button type="button" className="rounded-full" disabled={!canSubmit} onClick={handleTriggerSubmit}>
+        {sending ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}{sending ? sendingLabel : submitLabel}
+      </Button>
     </div>
-  );
+  </Card>;
 }

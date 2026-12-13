@@ -1,8 +1,15 @@
+import type { ApiProductCardListQuery, ApiProductOnboardingSessionListQuery } from "../api/client";
 import { QueryClient } from "@tanstack/react-query";
 import { ApiHttpError } from "../api/http";
 import type { DraftScope } from "./draft-scope";
 
 export const queryKeys = {
+  productLists: (scope: DraftScope) => ["products", scope, "list"] as const,
+  productList: (scope: DraftScope, filters: ApiProductCardListQuery) => [...queryKeys.productLists(scope), filters] as const,
+  product: (scope: DraftScope, id?: string) => ["products", scope, "detail", id] as const,
+  onboardingLists: (scope: DraftScope) => ["onboarding", scope, "list"] as const,
+  onboardingList: (scope: DraftScope, filters: ApiProductOnboardingSessionListQuery) => [...queryKeys.onboardingLists(scope), filters] as const,
+  onboarding: (scope: DraftScope, id: string) => ["onboarding", scope, "session", id] as const,
   captcha: (id: string) => ["captcha", id] as const,
   users: (scope: DraftScope) => ["admin-users", scope] as const,
   templates: (scope: DraftScope) => ["templates", scope] as const,

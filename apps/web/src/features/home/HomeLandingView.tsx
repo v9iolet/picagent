@@ -1,21 +1,25 @@
+import { useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useHomeDraft } from "./useHomeDraft";
-import { useGuestPreview, GuestPreviewEmptyState } from "../../components/GuestPreviewEmptyState";
-import { useEffect, useRef, useState } from "react";
-import {
-  productCardsApi,
-  productOnboardingApi,
-  type ApiProductCardSummary,
-  type ApiProductOnboardingSession,
-  type ApiProductOnboardingSessionSummary,
-} from "../../api/client";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight, Trash2 } from "lucide-react";
+import { productOnboardingApi, type ApiProductOnboardingSessionSummary } from "../../api/client";
 import { AppShell } from "../../components/AppShell";
+import { ConfirmAction } from "../../components/ConfirmAction";
+import { useGuestPreview, GuestPreviewEmptyState } from "../../components/GuestPreviewEmptyState";
+import { ProductCardThumb } from "../../components/product-card-picker/ProductCardFactsView";
+import { Badge } from "../../components/shadcn/badge";
+import { Button } from "../../components/shadcn/button";
+import { Card } from "../../components/shadcn/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/shadcn/tabs";
 import { InfoTip } from "../../components/ui/InfoTip";
+import { useDraftScope } from "../../context/DraftBoundary";
+import { queryKeys } from "../../lib/query";
 import { Icon, ModelSettingsMessage } from "../../pages/shared";
+import { ProductLinks } from "../products/ProductLinks";
+import { useProductList } from "../products/product-queries";
 import { OnboardingComposer } from "./OnboardingComposer";
-import {
-  formatShortDateTime,
-} from "./onboarding-attachments";
+import { formatShortDateTime } from "./onboarding-attachments";
+import { useHomeDraft } from "./useHomeDraft";
 
 const QUICK_ENTRIES = [
   { key: "suite", title: "商品套图", to: "/create/suite", icon: "grid" },
@@ -26,465 +30,143 @@ const QUICK_ENTRIES = [
   { key: "products", title: "商品库", to: "/products", icon: "box" },
 ] as const;
 
-export function HomeLandingView({
-  onSessionCreated,
-}: {
-  onSessionCreated: (session: ApiProductOnboardingSession) => void;
-}) {
+const filters = { status: "draft", limit: 20 } as const;
+
+export function HomeLandingView() {
   const navigate = useNavigate();
   const { guest, allowAction } = useGuestPreview();
+  const scope = useDraftScope();
+  const client = useQueryClient();
   const draft = useHomeDraft();
-  const { message, setMessage, pendingImages, setPendingImages, pendingTxtFiles, setPendingTxtFiles } = draft;
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState("");
-
-  const [draftSessions, setDraftSessions] = useState<ApiProductOnboardingSessionSummary[]>([]);
-  const [recentCards, setRecentCards] = useState<ApiProductCardSummary[]>([]);
-  const [activeTab, setActiveTab] = useState<"recent" | "drafts">("recent");
-  const [loadingLists, setLoadingLists] = useState(!guest);
-  const [listError, setListError] = useState("");
-  const [reloadTick, setReloadTick] = useState(0);
-
-  const [deleteTarget, setDeleteTarget] = useState<ApiProductOnboardingSessionSummary | null>(null);
-  const [deleting, setDeleting] = useState(false);
-
-  const loadSeqRef = useRef(0);
-
-  useEffect(() => {
-    let active = true;
-    if (guest) return;
-    const seq = ++loadSeqRef.current;
-    setLoadingLists(true);
-    setListError("");
-    void Promise.all([
-      productOnboardingApi.list({ status: "draft", limit: 20 }),
-      productCardsApi.list({ status: "published", limit: 8 }),
-    ])
-      .then(([draftRes, cardsRes]) => {
-        if (!active || seq !== loadSeqRef.current) return;
-        setDraftSessions(draftRes.items);
-        setRecentCards(cardsRes.items);
-      })
-      .catch((cause) => {
-        if (!active || seq !== loadSeqRef.current) return;
-        setListError(cause instanceof Error ? cause.message : "首页数据加载失败，请重试");
-      })
-      .finally(() => {
-        if (active && seq === loadSeqRef.current) setLoadingLists(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [reloadTick]);
-
-  useEffect(() => {
-    if (draftSessions.length === 0 && activeTab === "drafts") {
-      setActiveTab("recent");
-    }
-  }, [draftSessions.length, activeTab]);
-
-  useEffect(() => {
-    if (!deleteTarget) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !deleting) setDeleteTarget(null);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [deleteTarget, deleting]);
-
-  const handleStartOnboarding = async () => {
-    if (creating || draft.restoring) return;
-    try { await draft.flush(); } catch { return; }
-    if (!allowAction()) return;
-    const trimmed = message.trim();
-    if (!trimmed && pendingImages.length === 0 && pendingTxtFiles.length === 0) return;
-
-    setCreating(true);
-    setCreateError("");
-    try {
-      const supplierImages = pendingImages.length
-        ? (await import("../products/ProductCardEditorForm")).toCreateSupplierImagePayloads(pendingImages)
-        : undefined;
-      const created = await productOnboardingApi.createSession({
-        ...(trimmed ? { message: trimmed } : {}),
-        ...(pendingTxtFiles.length > 0
-          ? {
-              txtFiles: pendingTxtFiles.map((txt) => ({
-                filename: txt.filename,
-                bytesBase64: txt.bytesBase64,
-              })),
-            }
-          : {}),
-        ...(supplierImages ? { supplierImages } : {}),
-      });
+  const [active, setActive] = useState("recent");
+  const [target, setTarget] = useState<ApiProductOnboardingSessionSummary | null>(null);
+  const recent = useProductList({ status: "published", limit: 8 });
+  const sessions = useQuery({
+    queryKey: queryKeys.onboardingList(scope, filters),
+    queryFn: () => productOnboardingApi.list(filters),
+    enabled: !guest,
+  });
+  const lists = queryKeys.onboardingLists(scope);
+  const create = useMutation({
+    gcTime: 0,
+    mutationFn: async () => {
+      await draft.flush();
+      if (!allowAction()) return;
+      return productOnboardingApi.createSession(draft.payload());
+    },
+    onSuccess: async session => {
+      if (!session) return;
+      client.setQueryData(queryKeys.onboarding(scope, session.id), session);
       await draft.clear();
-      onSessionCreated(created);
-    } catch (cause) {
-      setCreateError(cause instanceof Error ? cause.message : "发起建档对话失败，请重试");
-    } finally {
-      setCreating(false);
-    }
-  };
+      void client.invalidateQueries({ queryKey: lists });
+    },
+  });
+  function start() {
+    if (!create.isPending && !draft.restoring) create.mutate(undefined, {
+      onSuccess: session => { if (session) void navigate({ to: "/", search: { session: session.id } }); },
+    });
+  }
+  const cards = recent.data?.items ?? [];
+  const drafts = sessions.data?.items ?? [];
+  const loading = recent.isLoading || sessions.isLoading;
+  const error = create.error?.message || draft.error;
+  const listError = recent.error || sessions.error;
 
-  const handleConfirmDeleteDraft = async () => {
-    if (!deleteTarget || deleting) return;
-    setDeleting(true);
-    setListError("");
-    try {
-      await productOnboardingApi.deleteSession(deleteTarget.id);
-      setDraftSessions((current) => current.filter((item) => item.id !== deleteTarget.id));
-      setDeleteTarget(null);
-    } catch (cause) {
-      setDeleteTarget(null);
-      setListError(cause instanceof Error ? cause.message : "删除建档草稿失败，请重试");
-    } finally {
-      setDeleting(false);
-    }
-  };
-
-  return (
-    <AppShell
-      activeNav="home"
-      crumbs={[{ label: "首页" }]}
-      statusText={creating ? "提取中…" : loadingLists ? "正在同步…" : "实时已同步"}
-      statusTone={creating || loadingLists ? "running" : createError || listError ? "error" : "pass"}
-    >
-      <main className="home-landing">
-        {/* Centered Hero: Title + InfoTip + Single-layer Composer + Compact Quick Tools */}
-        <section className="home-hero-block" aria-label="新品信息建档">
-          <div className="home-title-row">
-            <h1>新品信息建档</h1>
-            <InfoTip
-              title="建档说明"
-              label="建档说明"
-              align="center"
-              content="输入新品参数与卖点，或附带供应商参考图（最多 6 张）与 .txt 资料（单次最多 3 个、单个 ≤200KB），系统自动提取 6 项必填商品事实并合并追问缺项；仅用于商品建档入库，不直接生图。"
-            />
-          </div>
-
-          <OnboardingComposer
-            variant="hero"
-            guestPreview={guest}
-            message={message}
-            onMessageChange={setMessage}
-            pendingImages={pendingImages}
-            onPendingImagesChange={setPendingImages}
-            pendingTxtFiles={pendingTxtFiles}
-            onPendingTxtFilesChange={setPendingTxtFiles}
-            sending={creating || draft.restoring}
-            onSubmit={handleStartOnboarding}
-            ariaLabel="新品商品信息输入"
-            placeholder="输入商品名称、核心卖点或规格参数，点击左下角 ＋ 可附带参考图与 .txt 资料…"
-            submitLabel="开始建档"
-            sendingLabel="提取中…"
-          />
-
-          {(createError || draft.error) && (
-            <div className="home-inline-alert" role="alert">
-              <Icon name="alert" />
-              <div className="home-inline-alert-text">
-                <ModelSettingsMessage message={createError || draft.error} />
-              </div>
-              <button
-                type="button"
-                className="btn btn-sm home-inline-retry"
-                disabled={creating}
-                onClick={() => void handleStartOnboarding()}
-              >
-                重试
-              </button>
-            </div>
-          )}
-
-          <nav className="home-quick-row" aria-label="快捷入口">
-            {QUICK_ENTRIES.map((entry) => (
-              <Link
-                key={entry.key}
-                className="home-quick-pill"
-                to={entry.to}
-                data-quick-entry={entry.key}
-              >
-                <span className="home-quick-left">
-                  <Icon name={entry.icon} />
-                  <span>{entry.title}</span>
-                </span>
-                <span className="home-quick-arrow" aria-hidden="true">
-                  <Icon name="arrow-right" />
-                </span>
+  return <AppShell activeNav="home" crumbs={[{ label: "首页" }]}
+    statusText={create.isPending ? "提取中…" : loading ? "正在同步…" : "实时已同步"}
+    statusTone={create.isPending || loading ? "running" : error || listError ? "error" : "pass"}>
+    <main className="mx-auto grid w-full max-w-[1160px] grid-cols-1 gap-12 px-8 pt-[8vh] pb-12">
+      <section aria-label="新品信息建档" className="mx-auto grid w-full max-w-[920px] grid-cols-1 gap-5">
+        <header className="flex items-center justify-center gap-2">
+          <h1 className="text-3xl font-semibold">新品信息建档</h1>
+          <InfoTip title="建档说明" label="建档说明"
+            content="输入新品参数与卖点，可附带最多 6 张供应商参考图与 3 个 .txt 文件（每个最多 200 KB）。系统会提取 6 项必填商品事实并追问缺项，仅用于商品建档入库，不直接生图。" />
+        </header>
+        <OnboardingComposer {...draft.composer} variant="hero" guestPreview={guest} sending={create.isPending || draft.restoring}
+          onSubmit={start} ariaLabel="新品商品信息输入" submitLabel="开始建档"
+          placeholder="输入商品名称、核心卖点或规格参数，也可以粘贴图片或拖入资料…" />
+        {error && <div role="alert" className="flex items-center gap-2 text-destructive">
+          <ModelSettingsMessage message={error} />
+          <Button variant="outline" disabled={create.isPending} onClick={start}>重试</Button>
+        </div>}
+        <nav aria-label="快捷入口" className="grid grid-cols-3 gap-3 lg:grid-cols-6">
+          {QUICK_ENTRIES.map(entry => <Button asChild key={entry.key} variant="outline" className="h-14 rounded-xl hover:border-input">
+            <Link to={entry.to} data-quick-entry={entry.key}><Icon name={entry.icon} />{entry.title}</Link>
+          </Button>)}
+        </nav>
+      </section>
+      <section aria-label="商品卡与建档草稿">
+        {listError && <p role="alert" className="mb-3 text-destructive">{listError.message}
+          <Button variant="outline" onClick={() => { void recent.refetch(); void sessions.refetch(); }}>重试</Button></p>}
+        <Tabs value={drafts.length ? active : "recent"} onValueChange={setActive} className="gap-5">
+          <header className="flex items-center justify-between">
+            <TabsList aria-label="首页资产切换">
+              <TabsTrigger value="recent" data-home-tab="recent">{cards.length ? `最近商品卡 (${cards.length})` : "最近商品卡"}</TabsTrigger>
+              {!!drafts.length && <TabsTrigger value="drafts" data-home-tab="drafts">未完成建档草稿 ({drafts.length})</TabsTrigger>}
+            </TabsList>
+            <Button asChild variant="ghost"><Link to="/products">查看全部<ArrowRight /></Link></Button>
+          </header>
+          <TabsContent value="recent">
+            {guest ? <GuestPreviewEmptyState name="最近商品与草稿会话" description="继续之前的新品建档，或打开已保存的商品卡。" /> :
+              recent.isPending ? <p role="status">正在加载最近商品卡…</p> :
+              !cards.length ? <p className="py-10 text-center text-muted-foreground">暂无已入库商品卡，在上方输入新品资料或上传参考图即可开始建档。</p> :
+              <div className="grid grid-cols-2 gap-4 xl:grid-cols-3">
+                {cards.map(card => <Card key={card.id} role="article" data-recent-card-id={card.id} className="min-w-0 grid-cols-1 p-4">
+                  <Link to="/products" search={{ selected: card.id }} className="flex items-center gap-3">
+                    <ProductCardThumb src={card.coverThumbnailUrl} alt={card.name} />
+                    <div className="grid min-w-0 gap-1">
+                      <strong className="truncate text-base" title={card.name}>{card.name}</strong>
+                      {card.sellingPoints.slice(0, 2).map((point, index) =>
+                        <span className="truncate text-muted-foreground" key={index} title={point}>{point}</span>)}
+                      <small className="text-muted-foreground">{formatShortDateTime(card.updatedAt)}</small>
+                    </div>
+                  </Link>
+                  <ProductLinks productCardId={card.id} />
+                </Card>)}
+              </div>}
+          </TabsContent>
+          <TabsContent value="drafts" className="grid grid-cols-2 gap-4 xl:grid-cols-3">
+            {drafts.map(item => <Card role="article" key={item.id} data-draft-session-id={item.id} className="min-w-0 grid-cols-1 p-4">
+              <Link to="/" search={{ session: item.id }} className="flex items-center gap-3">
+                <ProductCardThumb src={item.coverThumbnailUrl} alt={item.title} />
+                <div className="grid min-w-0 justify-items-start gap-2">
+                  <strong className="truncate text-base" title={item.title}>{item.title}</strong>
+                  <Badge variant={item.missingRequiredFields.length ? "warning" : "success"}>
+                    {item.missingRequiredFields.length ? `待补 ${item.missingRequiredFields.length} 项必填` : "6 项必填已齐 · 待保存"}
+                    {!!item.supplierImageCount && ` · ${item.supplierImageCount} 张参考图`}
+                  </Badge>
+                </div>
               </Link>
-            ))}
-          </nav>
-        </section>
+              <footer className="flex items-center gap-2">
+                <small className="mr-auto text-muted-foreground">更新于 {formatShortDateTime(item.updatedAt)}</small>
+                <Button size="sm" onClick={() => void navigate({ to: "/", search: { session: item.id } })}>继续建档</Button>
+                <Button variant="ghost" size="icon" aria-label={"删除草稿 " + item.title} onClick={() => setTarget(item)}><Trash2 /></Button>
+              </footer>
+            </Card>)}
+          </TabsContent>
+        </Tabs>
+      </section>
+      {target && <DeleteDraft key={target.id} session={target} close={() => setTarget(null)} />}
+    </main>
+  </AppShell>;
+}
 
-        {listError && (
-          <div className="home-lower-section">
-            <div className="home-inline-alert" role="alert">
-              <Icon name="alert" />
-              <div className="home-inline-alert-text">{listError}</div>
-              <button
-                type="button"
-                className="btn btn-sm home-inline-retry"
-                onClick={() => setReloadTick((n) => n + 1)}
-              >
-                重试
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Unified Lower Section: Segmented Switch */}
-        <section className="home-lower-section" aria-label="商品卡与建档草稿">
-          <div className="home-lower-header">
-            <div className="home-segmented" role="tablist" aria-label="首页资产切换">
-              <button
-                type="button"
-                role="tab"
-                className={activeTab === "recent" ? "is-active" : ""}
-                aria-selected={activeTab === "recent"}
-                data-home-tab="recent"
-                onClick={() => setActiveTab("recent")}
-              >
-                {recentCards.length > 0 ? `最近商品卡 (${recentCards.length})` : "最近商品卡"}
-              </button>
-              {draftSessions.length > 0 && (
-                <button
-                  type="button"
-                  role="tab"
-                  className={activeTab === "drafts" ? "is-active" : ""}
-                  aria-selected={activeTab === "drafts"}
-                  data-home-tab="drafts"
-                  onClick={() => setActiveTab("drafts")}
-                >
-                  未完成建档草稿 ({draftSessions.length})
-                </button>
-              )}
-            </div>
-
-            <Link className="home-view-all-link" to="/products">
-              <span>查看全部</span>
-              <Icon name="arrow-right" />
-            </Link>
-          </div>
-
-          {guest ? <GuestPreviewEmptyState name="最近商品与草稿会话" description="继续之前的新品建档，或打开已保存的商品卡。" /> : activeTab === "recent" ? (
-            loadingLists && recentCards.length === 0 ? (
-              <p className="home-empty-line" role="status">
-                正在加载最近商品卡…
-              </p>
-            ) : recentCards.length === 0 ? (
-              <p className="home-empty-line">
-                暂无已入库商品卡，在上方输入新品资料或上传参考图即可开始建档。
-              </p>
-            ) : (
-              <div className="home-cards-grid" role="tabpanel" aria-label="最近商品卡">
-                {recentCards.map((card) => (
-                  <article
-                    key={card.id}
-                    className="home-recent-card"
-                    data-recent-card-id={card.id}
-                  >
-                    <div
-                      className="home-card-top"
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => void navigate({ to: "/products", search: { selected: card.id } })}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault();
-                          void navigate({ to: "/products", search: { selected: card.id } });
-                        }
-                      }}
-                    >
-                      <div className="home-card-thumb">
-                        {card.coverThumbnailUrl ? (
-                          <img src={card.coverThumbnailUrl} alt={card.name} loading="lazy" />
-                        ) : (
-                          <span className="home-card-thumb-empty">
-                            <Icon name="box" />
-                          </span>
-                        )}
-                      </div>
-                      <div className="home-card-meta">
-                        <h3 className="home-card-title" title={card.name}>
-                          {card.name}
-                        </h3>
-                        {card.sellingPoints.length > 0 && (
-                          <ul className="home-card-points">
-                            {card.sellingPoints.slice(0, 2).map((point, index) => (
-                              <li key={`${card.id}-sp-${index}`} title={point}>
-                                {point}
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="home-card-foot">
-                      <span className="home-card-time">{formatShortDateTime(card.updatedAt)}</span>
-                      <div className="home-card-actions">
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() =>
-                            void navigate({ to: "/create/suite", search: { productCardId: card.id } })
-                          }
-                        >
-                          去套图
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() =>
-                            void navigate({ to: "/create/replica", search: { productCardId: card.id } })
-                          }
-                        >
-                          去复刻
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() =>
-                            void navigate({ to: "/create/aplus", search: { productCardId: card.id } })
-                          }
-                        >
-                          生成 A+
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() =>
-                            void navigate({ to: "/create/viral-video", search: { productCardId: card.id } })
-                          }
-                        >
-                          生成爆款视频
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                ))}
-              </div>
-            )
-          ) : (
-            <div className="home-cards-grid" role="tabpanel" aria-label="未完成建档草稿">
-              {draftSessions.map((draft) => {
-                const missingCount = draft.missingRequiredFields.length;
-                return (
-                  <article
-                    key={draft.id}
-                    className="home-draft-card"
-                    data-draft-session-id={draft.id}
-                  >
-                    <div
-                      className="home-card-top"
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => void navigate({ to: "/", search: { session: draft.id } })}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault();
-                          void navigate({ to: "/", search: { session: draft.id } });
-                        }
-                      }}
-                    >
-                      <div className="home-card-thumb">
-                        {draft.coverThumbnailUrl ? (
-                          <img src={draft.coverThumbnailUrl} alt={draft.title} loading="lazy" />
-                        ) : (
-                          <span className="home-card-thumb-empty">
-                            <Icon name="message" />
-                          </span>
-                        )}
-                      </div>
-                      <div className="home-card-meta">
-                        <h3 className="home-card-title" title={draft.title}>
-                          {draft.title}
-                        </h3>
-                        <span className={`home-draft-badge ${missingCount === 0 ? "is-done" : ""}`}>
-                          <i aria-hidden="true" />
-                          <span>
-                            {missingCount > 0
-                              ? `待补 ${missingCount} 项必填`
-                              : "6 项必填已齐 · 待保存"}
-                            {draft.supplierImageCount > 0
-                              ? ` · ${draft.supplierImageCount} 张参考图`
-                              : ""}
-                          </span>
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="home-card-foot">
-                      <span className="home-card-time">
-                        更新于 {formatShortDateTime(draft.updatedAt)}
-                      </span>
-                      <div className="home-card-actions">
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primary"
-                          onClick={() => void navigate({ to: "/", search: { session: draft.id } })}
-                        >
-                          继续建档
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn home-icon-danger-btn"
-                          aria-label={`删除草稿 ${draft.title}`}
-                          title="删除草稿"
-                          onClick={() => setDeleteTarget(draft)}
-                        >
-                          <Icon name="trash" />
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {deleteTarget && (
-          <div
-            className="home-modal-backdrop"
-            role="presentation"
-            onClick={() => {
-              if (!deleting) setDeleteTarget(null);
-            }}
-          >
-            <div
-              className="home-confirm-modal"
-              role="dialog"
-              aria-modal="true"
-              aria-label="确认删除建档草稿"
-              onClick={(event) => event.stopPropagation()}
-            >
-              <h3>删除未完成建档草稿</h3>
-              <p>
-                确认删除「{deleteTarget.title}」及其对话记录与草稿供应商图？此操作不可撤销。
-              </p>
-              <div className="home-confirm-actions">
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={deleting}
-                  onClick={() => setDeleteTarget(null)}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  disabled={deleting}
-                  onClick={() => void handleConfirmDeleteDraft()}
-                >
-                  {deleting ? "删除中…" : "确认删除"}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </main>
-    </AppShell>
-  );
+function DeleteDraft({ session, close }: { session: ApiProductOnboardingSessionSummary; close(): void }) {
+  const scope = useDraftScope();
+  const client = useQueryClient();
+  const reply = useHomeDraft(session.id);
+  const remove = useMutation({
+    mutationFn: () => productOnboardingApi.deleteSession(session.id),
+    onSuccess: async ({ id }) => {
+      client.removeQueries({ queryKey: queryKeys.onboarding(scope, id) });
+      await reply.clear();
+      await client.invalidateQueries({ queryKey: queryKeys.onboardingLists(scope) });
+      close();
+    },
+  });
+  return <ConfirmAction title="删除未完成建档草稿" confirmLabel="确认删除" busy={remove.isPending}
+    description={`确认删除「${session.title}」及其对话记录、草稿供应商图与本机未发送的回复？此操作不可撤销。`}
+    onCancel={close} onConfirm={() => remove.mutate()}>
+    {remove.error && <p role="alert">{remove.error.message}</p>}
+  </ConfirmAction>;
 }
