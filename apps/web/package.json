@@ -13,6 +13,7 @@
     "@hookform/resolvers": "5.9.2",
     "@picagent/shared": "workspace:*",
     "@tanstack/react-query": "5.108.7",
+    "@tanstack/react-router": "1.171.0",
     "@tanstack/react-table": "8.21.3",
     "@xyflow/react": "12.11.3",
     "class-variance-authority": "0.7.1",

@@ -1,7 +1,8 @@
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { AuthForm } from "../components/AuthForm";
 import { useToast } from "../components/ui/ToastProvider";
-import { authLink, navigateOnClick, isPreviewPath, type AuthPath } from "../context/auth-navigation";
+import { navigateOnClick, isPreviewPath, type AuthPath } from "../context/auth-navigation";
 import { BrandLogo } from "../components/BrandLogo";
 import { useAuth } from "../context/AuthContext";
 import "./LoginPage.css";
@@ -23,11 +24,10 @@ function StudioPanel() {
   </aside>;
 }
 
-export function LoginPage({ path, reason, nextPath, navigate }: {
+export function LoginPage({ path, reason, nextPath }: {
   path: AuthPath;
   reason: string | null;
   nextPath: string;
-  navigate: (to: string, options?: { replace?: boolean }) => void;
 }) {
   const auth = useAuth();
   const { showToast } = useToast();
@@ -38,8 +38,9 @@ export function LoginPage({ path, reason, nextPath, navigate }: {
     document.title = title + " · PicAgent";
     return () => { document.title = previous; };
   }, [title]);
-  const linkTo = navigateOnClick(navigate);
-  const link = (target: AuthPath) => authLink(target, nextPath, reason);
+  const navigate = useNavigate();
+  const search = { next: nextPath, reason: reason ?? undefined };
+  const linkTo = navigateOnClick(href => void navigate({ href }));
   return <main className="login-page">
     <StudioPanel />
     <section className="login-form-area" aria-labelledby="login-heading">
@@ -51,13 +52,13 @@ export function LoginPage({ path, reason, nextPath, navigate }: {
         <AuthForm key={mode} mode={mode} onSuccess={() => {
           if (mode === "reset_password") {
             showToast("密码已重置，请使用新密码登录", { tone: "success" });
-            navigate(link("/login"), { replace: true });
+            void navigate({ to: "/login", search, replace: true });
           }
         }} />
         <nav className="auth-links" aria-label="账号服务">
-          {mode !== "login" && <a onClick={linkTo} href={link("/login")}>返回登录</a>}
-          {mode !== "reset_password" && <a onClick={linkTo} href={link("/forgot-password")}>忘记密码？</a>}
-          {mode !== "register" && <a onClick={linkTo} href={link("/register")}>还没有账号？立即注册</a>}
+          {mode !== "login" && <Link to="/login" search={search}>返回登录</Link>}
+          {mode !== "reset_password" && <Link to="/forgot-password" search={search}>忘记密码？</Link>}
+          {mode !== "register" && <Link to="/register" search={search}>还没有账号？立即注册</Link>}
         </nav>
       </div>
     </section>

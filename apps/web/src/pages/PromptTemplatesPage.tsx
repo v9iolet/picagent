@@ -16,7 +16,7 @@ import { Icon } from "./shared";
 type StageFilter = "all" | ApiPromptTemplate["stage"];
 type TemplateStatusFilter = "published" | "retired" | "draft" | "all";
 
-export function PromptTemplatesPage({ navigate }: { navigate: (to: string) => void }) {
+export function PromptTemplatesPage() {
   const [query, setQuery] = useState("");
   const [stageFilter, setStageFilter] = useState<StageFilter>("all");
   const [statusFilter, setStatusFilter] = useState<TemplateStatusFilter>("published");
@@ -157,7 +157,6 @@ export function PromptTemplatesPage({ navigate }: { navigate: (to: string) => vo
   return (
     <AppShell
       activeNav="templates"
-      navigate={navigate}
       fullHeight
       crumbs={[{ label: "模板库" }]}
       statusText={loading ? "正在同步提示词模板…" : `已加载 ${items.length} 项`}

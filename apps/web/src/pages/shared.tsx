@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { useOptionalAuth } from "../context/AuthContext";
 import { useModelSettings } from "../context/AppConfigContext";
 import type { ModelCapability } from "@picagent/shared/model-settings";
@@ -39,10 +40,10 @@ export function ModelSettingsMessage({ message, code = "" }: { message: string; 
   const auth = useOptionalAuth();
   if (/TEMPLATE_(NOT_FOUND|OUTDATED|NOT_PUBLISHED)$/.test(code) || message.includes("模板库发布")) {
     if (auth?.user?.role === "user") return <>系统提示词模板暂未就绪，请联系管理员</>;
-    return <><span>{message}</span> · <a href="/templates" target="_blank" rel="noopener">前往模板库</a></>;
+    return <><span>{message}</span> · <Link to="/templates" target="_blank" rel="noopener">前往模板库</Link></>;
   }
   return <>{message}{(code === "LLM_NOT_CONFIGURED" || code.endsWith("_MODEL_NOT_CONFIGURED") || /配置.*(偏好设置|默认.*模型)/.test(message)) &&
-    <> · <a href="/settings" target="_blank" rel="noopener">前往配置模型渠道</a></>}</>;
+    <> · <Link to="/settings" target="_blank" rel="noopener">前往配置模型渠道</Link></>}</>;
 }
 
 export function MissingModelNotice({ required }: { required: ModelCapability[] }) {

@@ -20,6 +20,69 @@ test("登录回跳只接受站内路径，保留业务页的查询参数和锚�
   assert.equal(sanitizeNextPath("/assets?q=studio#first"), "/assets?q=studio#first");
 });
 
+test("兼容路由替换当前历史项，保留查询与锚点，异常参数与未知地址安全回落", async t => {
+  const { reader, service } = await createRoleSessions();
+  const { page, url } = await fixture(t, { authService: service });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const goto = path => page.goto(new URL(path, url).href);
+  const nav = page.getByRole("complementary", { name: "主导航" });
+  const historyLength = () => page.evaluate(() => history.length);
+
+  for (const deep of ["/?session=123#photo", "/products?selected=42&from=old#detail", "/style-library?tab=templates&from=old#edit"]) {
+    await goto(deep);
+    await page.waitForURL(new URL("/login?next=" + encodeURIComponent(deep), url).href);
+    await page.getByRole("heading", { name: "登录工作台" }).waitFor();
+  }
+  const [name, value] = reader.cookie.split("=");
+  await page.context().addCookies([{ name, value, url }]);
+  await page.reload();
+  await page.getByRole("heading", { name: /403.*无权访问/ }).waitFor();
+  await nav.waitFor();
+  await page.getByRole("button", { name: "返回首页" }).click();
+  await page.waitForURL(url);
+
+  for (const [legacy, canonical] of [
+    ["/suites/new", "/create/suite"],
+    ["/suites/old", "/create/suite/old"],
+    ["/suites/old/board", "/create/canvas/old"],
+    ["/create/listing-copy", "/create/suite"],
+    ["/create/listing-copy/old", "/create/suite"],
+    ["/reverse", "/create/replica"],
+  ]) {
+    const length = await historyLength();
+    const suffix = "?view=gallery&from=old&from=bookmark#detail";
+    await goto(legacy + suffix);
+    await page.waitForURL(new URL(canonical + suffix, url).href);
+    await nav.waitFor();
+    assert.equal(await historyLength(), length + 1, legacy);
+  }
+
+  for (const [path, target] of [
+    ["/login?next=%2F%2Fevil.test", "/"],
+    ["/register?next=%2F%256cogin", "/"],
+    ["/forgot-password?next=%2Fsettings%2Fpreferences%23model", "/settings/preferences#model"],
+    ["/does-not-exist", "/"],
+    ["/login?next=%2Fcreate%2Fsuite%2F%25E0%25A4", "/"],
+    ["/products?selected=first&selected=second", "/products"],
+    ["/create/canvas?view=%7B%7D", "/create/canvas"],
+    ["/style-library?tab=unknown", "/style-library"],
+    ["/?session=%E0%A4", "/"],
+  ]) {
+    await goto(path);
+    await page.waitForURL(new URL(target, url).href);
+    await nav.waitFor();
+  }
+  // Vite rejects malformed path escapes before serving the SPA. Simulate a
+  // host that serves index.html for every path to exercise client fallback.
+  const malformedPath = "/create/suite/%E0%A4";
+  await page.route(new URL(malformedPath, url).href, route => route.continue({ url }));
+  await goto(malformedPath);
+  await page.getByLabel("新品商品信息输入").waitFor();
+  await nav.waitFor();
+  assert.deepEqual(errors, []);
+});
+
 test("管理员登录、一次性验证码、刷新保持会话、撤销和退出登录", async t => {
   const { page, url, calls, authService, captchaCode, advance } = await fixture(t);
   const errors = [];

@@ -172,6 +172,7 @@ test("创作栏显示五个入口，两个旧文案路由都重定向到商品�
     await page.goto(url + path);
     await page.waitForURL(url + "create/suite");
     const tools = page.getByRole("navigation", { name: "创作功能" });
+    await tools.waitFor();
     assert.deepEqual(await tools.getByRole("link").allTextContents(), ["商品套图", "生图画布", "爆品图复刻", "A+详情", "爆款视频"]);
   }
 });

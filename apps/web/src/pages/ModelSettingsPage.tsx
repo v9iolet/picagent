@@ -1,5 +1,6 @@
+import { Link } from "@tanstack/react-router";
 import { useGuestPreview, GuestPreviewEmptyState } from "../components/GuestPreviewEmptyState";
-import { useEffect, useId, useRef, useState, type FormEvent, type MouseEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { MODEL_CAPABILITIES, capabilityLabels, defaultImageOptions, defaultVideoOptions, type VideoOptions, type ImageOptions, type ModelCapability, type ModelChannel, type ModelChannelInput, type ModelPreferences, type ModelReference, type ModelSettingsView } from "@picagent/shared/model-settings";
 import { modelSettingsApi } from "../api/client";
 import { useModelSettings } from "../context/AppConfigContext";
@@ -315,7 +316,7 @@ function Preferences({ settings, onSave }: { settings: ModelSettingsView; onSave
   </form>;
 }
 
-export function ModelSettingsPage({ preferences, navigate }: { preferences: boolean; navigate: (path: string) => void }) {
+export function ModelSettingsPage({ preferences }: { preferences: boolean }) {
   const { modelSettings: settings, error: loadError, refreshModelSettings } = useModelSettings();
   const [drawer, setDrawer] = useState<ModelChannel | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -341,17 +342,8 @@ export function ModelSettingsPage({ preferences, navigate }: { preferences: bool
     catch (cause) { setError(cause instanceof Error ? cause.message : "保存偏好失败"); }
   };
 
-  const linkTo = (path: string) => (event: MouseEvent<HTMLAnchorElement>) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    setError("");
-    setNotice("");
-    navigate(path);
-  };
-
   return <AppShell
     activeNav="settings"
-    navigate={navigate}
     crumbs={[{ label: "配置", to: "/settings" }, { label: preferences ? "偏好设置" : "模型渠道" }]}
     statusText={error ? "配置加载异常" : notice || "配置已同步"}
     statusTone={error ? "error" : "pass"}
@@ -359,12 +351,12 @@ export function ModelSettingsPage({ preferences, navigate }: { preferences: bool
     <main className="settings-main">
       <h1>配置</h1>
       <nav className="settings-tabs" aria-label="配置页签">
-        <a href="/settings" onClick={linkTo("/settings")} aria-current={!preferences ? "page" : undefined}>渠道</a>
-        <a href="/settings/preferences" onClick={linkTo("/settings/preferences")} aria-current={preferences ? "page" : undefined}>偏好设置</a>
+        <Link to="/settings" aria-current={!preferences ? "page" : undefined}>渠道</Link>
+        <Link to="/settings/preferences" aria-current={preferences ? "page" : undefined}>偏好设置</Link>
       </nav>
       {error && <p className="settings-error" role="alert">{error}</p>}
       {notice && <p className="settings-notice" role="status">{notice}</p>}
-      {guest ? <>{!preferences && <button className="settings-button" onClick={() => allowAction(navigate)}>新增渠道</button>}<GuestPreviewEmptyState variant="page" name="专属模型配置" description="模型渠道和默认模型偏好由各账号独立管理。" /></> : !settings ? error ? <button className="settings-button" onClick={() => void refreshModelSettings()}>重试</button> : <p role="status">正在读取配置…</p>
+      {guest ? <>{!preferences && <button className="settings-button" onClick={() => allowAction()}>新增渠道</button>}<GuestPreviewEmptyState variant="page" name="专属模型配置" description="模型渠道和默认模型偏好由各账号独立管理。" /></> : !settings ? error ? <button className="settings-button" onClick={() => void refreshModelSettings()}>重试</button> : <p role="status">正在读取配置…</p>
         : preferences ? <Preferences key={JSON.stringify(settings.preferences)} settings={settings} onSave={savePreferences} />
         : <section aria-labelledby="channels-title">
           <header className="settings-section-head">

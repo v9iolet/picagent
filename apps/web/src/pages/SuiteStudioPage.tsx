@@ -1,3 +1,4 @@
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { usePendingOriginals } from "../hooks/usePendingOriginals";
 import { useGuestPreview } from "../components/GuestPreviewEmptyState";
 import { scopedStorage } from "../lib/draft-scope";
@@ -126,12 +127,12 @@ function readInitialWorkspace(suiteWorkspaceStore: SuiteWorkspaceStore, suiteId?
 export function SuiteStudioPage({
   suiteId,
   initialProductCardId,
-  navigate,
 }: {
   suiteId?: string;
   initialProductCardId?: string;
-  navigate: (path: string, options?: { replace?: boolean }) => void;
 }) {
+  const navigate = useNavigate();
+  const router = useRouter();
   const pending = usePendingOriginals("suite-studio");
   const scope = useDraftScope();
   const { guest, allowAction } = useGuestPreview();
@@ -403,7 +404,7 @@ export function SuiteStudioPage({
 
     if (targetId && targetId === hydrated.current) {
       suiteWorkspaceStore.setActiveSuite(targetId);
-      if (!suiteId) navigate(`/create/suite/${targetId}`, { replace: true });
+      if (!suiteId) void navigate({ to: "/create/suite/$suiteId", params: { suiteId: targetId }, replace: true });
       setLoadingBatch(false);
       return;
     }
@@ -548,7 +549,7 @@ export function SuiteStudioPage({
 
           hydrated.current = s.suite.id;
           setActive(s.suite.id);
-          if (!suiteId) navigate(`/create/suite/${s.suite.id}`, { replace: true });
+          if (!suiteId) void navigate({ to: "/create/suite/$suiteId", params: { suiteId: s.suite.id }, replace: true });
         })
         .catch(async (e) => {
           if (!live) return;
@@ -631,7 +632,7 @@ export function SuiteStudioPage({
     hydrated.current = id;
     setActive(id);
     suiteWorkspaceStore.setActiveSuite(id);
-    if (id !== suiteId) navigate(`/create/suite/${id}`);
+    if (id !== suiteId) void navigate({ to: "/create/suite/$suiteId", params: { suiteId: id } });
   };
 
   const startNewSuite = () => {
@@ -648,9 +649,9 @@ export function SuiteStudioPage({
     setConfig(initialConfig);
     setConfigDirty(false);
     setClone(false);
-    if (suiteId || initialProductCardId || window.location.pathname !== "/create/suite" || window.location.search) {
+    if (suiteId || initialProductCardId || router.state.location.pathname !== "/create/suite" || router.state.location.searchStr) {
       if (suiteId || initialProductCardId) skipDefaultFeed.current = true;
-      navigate("/create/suite");
+      void navigate({ to: "/create/suite" });
     }
   };
 
@@ -664,7 +665,7 @@ export function SuiteStudioPage({
       setReloadTick((n) => n + 1);
       return;
     }
-    navigate(`/create/suite/${id}`);
+    void navigate({ to: "/create/suite/$suiteId", params: { suiteId: id } });
   };
 
   const upload = async (files: File[]) => {
@@ -712,7 +713,7 @@ export function SuiteStudioPage({
   };
 
   const generate = async () => {
-    if (!allowAction(navigate) || busy) return;
+    if (!allowAction() || busy) return;
     if (scope !== "offline") {
       const reason = modelSettingsReadNotice(settings) ||
         ((!modelSettings?.preferences.image || !modelSettings.preferences.vision) ? "请先配置默认视觉与生图模型" : "");
@@ -757,7 +758,7 @@ export function SuiteStudioPage({
 
 
       const canUpdateUi = () =>
-        mountedRef.current && window.location.pathname.startsWith("/create/suite");
+        mountedRef.current && router.matchRoute({ to: "/create/suite" }, { fuzzy: true });
 
       if (canUpdateUi()) {
         route(result.suiteId);
@@ -802,14 +803,13 @@ export function SuiteStudioPage({
     <AppShell
       activeNav="create"
       crumbs={[{ label: "创建" }, { label: "商品套图" }]}
-      navigate={navigate}
       fullHeight
       className="ss-shell"
       statusText={busy ? "正在处理" : "工作台就绪"}
       statusTone={busy ? "running" : "pass"}
     >
       <div className="ss-layout">
-        <CreateToolsNav activeTool="suite" navigate={navigate} />
+        <CreateToolsNav activeTool="suite" />
         <ConfigPanel
           config={effective}
           update={patch}
@@ -893,7 +893,6 @@ export function SuiteStudioPage({
               profiles={profiles}
               sizes={options.sizes}
               refresh={refresh}
-              navigate={navigate}
               onActivate={setActive}
               onEdit={(s) => {
                 hydrate(s, "edit");

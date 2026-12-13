@@ -1,3 +1,4 @@
+import { useNavigate } from "@tanstack/react-router";
 import { useGuestPreview, GuestPreviewEmptyState } from "../components/GuestPreviewEmptyState";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { Modal } from "../components/ui/Modal";
@@ -37,7 +38,8 @@ function imagePreview(resource: ApiLibraryResource) {
   );
 }
 
-export function ImageAssetsPage({ navigate }: { navigate: (to: string) => void }) {
+export function ImageAssetsPage() {
+  const navigate = useNavigate();
   const [query, setQuery] = useState("");
   const [submittedQuery, setSubmittedQuery] = useState("");
   const { guest } = useGuestPreview();
@@ -233,7 +235,6 @@ export function ImageAssetsPage({ navigate }: { navigate: (to: string) => void }
   return (
     <AppShell
       activeNav="assets"
-      navigate={navigate}
       fullHeight
       crumbs={[{ label: "图片库" }]}
       statusText={loading ? "正在同步图片资产…" : `共 ${total} 项`}
@@ -450,7 +451,7 @@ export function ImageAssetsPage({ navigate }: { navigate: (to: string) => void }
                     onClick={() => {
                       navigator.clipboard?.writeText(promptTextFor(selected)).catch(() => undefined);
                       notify("已复制提示词，正在前往创建新方案");
-                      navigate(`/suites/new?prefillName=${encodeURIComponent(`${selected.title} · 复用方案`)}`);
+                      void navigate({ href: `/create/suite?prefillName=${encodeURIComponent(`${selected.title} · 复用方案`)}` });
                     }}
                   >
                     复制提示词并新建方案

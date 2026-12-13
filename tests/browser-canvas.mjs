@@ -40,6 +40,11 @@ test("成品展示板：直达链接、折叠并复制冻结快照、窄桌面�
   await page.getByRole("tab", { name: "成品展示板", selected: true }).waitFor();
   const gallery = page.getByRole("region", { name: "成品交付视图" });
   await gallery.waitFor();
+  await page.getByRole("tab", { name: "创作板", exact: true }).click();
+  await page.waitForURL(url + `create/canvas/${suiteId}?view=board`);
+  await page.getByRole("tab", { name: "成品展示板" }).click();
+  await page.waitForURL(url + `create/canvas/${suiteId}?view=gallery`);
+  await gallery.waitFor();
   assert.equal(await page.getByRole("dialog").count(), 0);
   const inspector = gallery.getByRole("complementary", { name: "交付坑位只读详情" });
   const snapshot = inspector.locator("pre");

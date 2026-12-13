@@ -1,3 +1,4 @@
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { canvasExcludedBatch } from "@picagent/shared/canvas-origin";
 import { useToast } from "../components/ui/ToastProvider";
 import { usePolling } from "../hooks/usePolling";
@@ -33,7 +34,6 @@ import "./WorkbenchBoardPage.css";
 export { LazyImageEditorModal as ImageEditorModal };
 export type { ImageEditorTaskInput, ImageEditorVersionInput } from "../features/image-editor/ImageEditorModal";
 
-type BoardMode = "compose" | "gallery";
 type CanvasFilter = "all" | "main" | "detail" | "edit" | "failed";
 type CardKind = "style" | "base" | "reverse-ref" | "task";
 type BoardData = {
@@ -694,16 +694,18 @@ function WhiteResourcePicker({ task, onBound, onNotify }: { task: ApiSuiteTask; 
   );
 }
 
-export type WorkbenchBoardPageProps = { suiteId: string; search?: string; navigate: (to: string) => void };
+export type WorkbenchBoardPageProps = { suiteId: string };
 
 export function WorkbenchBoardPage(props: WorkbenchBoardPageProps) {
   return <ReactFlowProvider><WorkbenchBoardInner {...props} /></ReactFlowProvider>;
 }
 
-function WorkbenchBoardInner({ suiteId, search, navigate }: WorkbenchBoardPageProps) {
+function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
+  const { view, editTask: editTaskId, editVersion: editVersionId } = useSearch({ from: "/workspace/create/canvas/$suiteId" });
+  const navigate = useNavigate({ from: "/create/canvas/$suiteId" });
   const [submitGeneration] = useState(createGenerationActions);
   const [workbench, setWorkbench] = useState<ApiWorkbench | null>(null);
-  const [mode, setMode] = useState<BoardMode>(() => new URLSearchParams(search).get("view") === "gallery" ? "gallery" : "compose");
+  const mode = view === "gallery" ? "gallery" : "compose";
   const [canvasFilter, setCanvasFilter] = useState<CanvasFilter>("all");
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -847,17 +849,14 @@ function WorkbenchBoardInner({ suiteId, search, navigate }: WorkbenchBoardPagePr
     return () => controller.abort();
   }, [suiteId]);
 
-  useEffect(() => {
-    setMode(new URLSearchParams(search).get("view") === "gallery" ? "gallery" : "compose");
-  }, [search]);
+  function switchView(view: "board" | "gallery") {
+    void navigate({ search: previous => ({ ...previous, view }), hash: true, replace: true, resetScroll: false });
+  }
 
   const consumedEditQueryRef = useRef("");
   useEffect(() => {
     if (!workbench || workbench.suite.id !== suiteId) return;
-    const params = new URLSearchParams(search ?? "");
-    const editTaskId = params.get("editTask")?.trim() || "";
     if (!editTaskId) return;
-    const editVersionId = params.get("editVersion")?.trim() || "";
     const signature = `${suiteId}:${editTaskId}:${editVersionId}`;
     if (consumedEditQueryRef.current === signature) return;
     consumedEditQueryRef.current = signature;
@@ -890,12 +889,11 @@ function WorkbenchBoardInner({ suiteId, search, navigate }: WorkbenchBoardPagePr
       }
     }
 
-    params.delete("editTask");
-    params.delete("editVersion");
-    const remaining = params.toString();
-    const nextUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ""}${window.location.hash}`;
-    window.history.replaceState({}, "", nextUrl);
-  }, [workbench, suiteId, search]);
+    void navigate({
+      search: ({ editTask, editVersion, ...remaining }) => remaining,
+      hash: true, replace: true, resetScroll: false,
+    });
+  }, [workbench, suiteId, editTaskId, editVersionId, navigate]);
 
   // Re-highlight lineage immediately when selectedNodeId or filter changes without refetching
   useEffect(() => {
@@ -1115,10 +1113,10 @@ function WorkbenchBoardInner({ suiteId, search, navigate }: WorkbenchBoardPagePr
 
   if (!workbench) {
     return (
-      <AppShell activeNav="create" navigate={navigate} fullHeight crumbs={[{ label: "生图画布", to: "/create/canvas" }]} statusText={loadError || "正在加载画布…"} statusTone={loadError ? "error" : "running"}>
+      <AppShell activeNav="create" fullHeight crumbs={[{ label: "生图画布", to: "/create/canvas" }]} statusText={loadError || "正在加载画布…"} statusTone={loadError ? "error" : "running"}>
         <div className="flow-loading">
           {loadError || "正在加载画布…"}
-          {loadError && <button type="button" className="pa-topbar-btn" onClick={() => navigate("/create/canvas")}>返回画布列表</button>}
+          {loadError && <button type="button" className="pa-topbar-btn" onClick={() => void navigate({ to: "/create/canvas" })}>返回画布列表</button>}
         </div>
       </AppShell>
     );
@@ -1127,8 +1125,8 @@ function WorkbenchBoardInner({ suiteId, search, navigate }: WorkbenchBoardPagePr
   const batchLabel = canvasExcludedBatch(workbench.suite.origin);
   if (batchLabel) {
     return (
-      <AppShell activeNav="create" navigate={navigate} fullHeight crumbs={[{ label: "生图画布", to: "/create/canvas" }]} statusText={`${batchLabel}暂不支持画布模式`} statusTone="error">
-        <div className="flow-loading">{batchLabel}暂不支持在生图画布中打开。<button type="button" className="pa-topbar-btn" onClick={() => navigate("/create/canvas")}>返回画布列表</button></div>
+      <AppShell activeNav="create" fullHeight crumbs={[{ label: "生图画布", to: "/create/canvas" }]} statusText={`${batchLabel}暂不支持画布模式`} statusTone="error">
+        <div className="flow-loading">{batchLabel}暂不支持在生图画布中打开。<button type="button" className="pa-topbar-btn" onClick={() => void navigate({ to: "/create/canvas" })}>返回画布列表</button></div>
       </AppShell>
     );
   }
@@ -1148,19 +1146,18 @@ function WorkbenchBoardInner({ suiteId, search, navigate }: WorkbenchBoardPagePr
   return (
     <AppShell
       activeNav="create"
-      navigate={navigate}
       fullHeight
       crumbs={[{ label: isFreeCanvas ? "生图画布" : "商品套图", to: returnPath }, { label: workbench.suite.name }, { label: mode === "compose" ? "创作板" : "成品展示板" }]}
       statusText={isGenerating ? "模型生成中…" : "已保存"}
       statusTone={isGenerating ? "running" : "pass"}
       centerSlot={
         <div className="pa-view-switch" role="tablist" aria-label="工作台视图">
-          <button className={mode === "compose" ? "is-active" : ""} type="button" role="tab" aria-selected={mode === "compose"} onClick={() => setMode("compose")}>创作板</button>
-          <button className={mode === "gallery" ? "is-active" : ""} type="button" role="tab" aria-selected={mode === "gallery"} onClick={() => setMode("gallery")}>成品展示板</button>
+          <button className={mode === "compose" ? "is-active" : ""} type="button" role="tab" aria-selected={mode === "compose"} onClick={() => switchView("board")}>创作板</button>
+          <button className={mode === "gallery" ? "is-active" : ""} type="button" role="tab" aria-selected={mode === "gallery"} onClick={() => switchView("gallery")}>成品展示板</button>
         </div>
       }
       rightSlot={
-        <button type="button" className="pa-topbar-btn" onClick={() => navigate(returnPath)}>
+        <button type="button" className="pa-topbar-btn" onClick={() => void navigate({ href: returnPath })}>
           {isFreeCanvas ? "返回画布列表" : "返回套图"}
         </button>
       }
@@ -1273,9 +1270,9 @@ function WorkbenchBoardInner({ suiteId, search, navigate }: WorkbenchBoardPagePr
                   <strong>{selectedTask ? selectedTask.title : "选择一张任务卡"}</strong>
                 </div>
                 <div className="wb-parameter-pills">
-                  <a href="/settings/preferences" onClick={(event) => { event.preventDefault(); navigate("/settings/preferences"); }}>
+                  <Link to="/settings/preferences">
                     {defaultImageModel ?? (defaultImageModel === null ? "设置默认生图模型" : "偏好设置")}
-                  </a>
+                  </Link>
                   <span>{selectedTask ? ratioFor(selectedTask) : "1:1"}</span>
                   <span>{selectedTask ? sizeFor(selectedTask) : "1K"}</span>
                 </div>

@@ -1,16 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
+import { lazy, useCallback, useEffect, useState } from "react";
 import type { ApiProductOnboardingSession } from "../api/client";
 import { HomeLandingView } from "../features/home/HomeLandingView";
-import { OnboardingSessionView } from "../features/home/OnboardingSessionView";
 import "./HomePage.css";
+
+const OnboardingSessionView = lazy(() => import("../features/home/OnboardingSessionView")
+  .then(module => ({ default: module.OnboardingSessionView })));
 
 export function HomePage({
   sessionId,
-  navigate,
 }: {
   sessionId?: string;
-  navigate: (to: string, options?: { replace?: boolean }) => void;
 }) {
+  const navigate = useNavigate();
   const [freshSession, setFreshSession] = useState<ApiProductOnboardingSession | null>(null);
 
   useEffect(() => {
@@ -24,7 +26,7 @@ export function HomePage({
   const handleSessionCreated = useCallback(
     (created: ApiProductOnboardingSession) => {
       setFreshSession(created);
-      navigate(`/?session=${encodeURIComponent(created.id)}`);
+      void navigate({ to: "/", search: { session: created.id } });
     },
     [navigate],
   );
@@ -40,10 +42,9 @@ export function HomePage({
         sessionId={sessionId}
         initialSession={freshSession}
         onConsumeInitialSession={handleConsumeInitialSession}
-        navigate={navigate}
       />
     );
   }
 
-  return <HomeLandingView navigate={navigate} onSessionCreated={handleSessionCreated} />;
+  return <HomeLandingView onSessionCreated={handleSessionCreated} />;
 }

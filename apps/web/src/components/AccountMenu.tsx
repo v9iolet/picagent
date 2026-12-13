@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { Icon } from "../pages/shared";
-import { AuthForm } from "./AuthForm";
-import { Modal } from "./ui/Modal";
 import { useToast } from "./ui/ToastProvider";
+
+const AuthForm = lazy(() => import("./AuthForm").then(module => ({ default: module.AuthForm })));
+const Modal = lazy(() => import("./ui/Modal").then(module => ({ default: module.Modal })));
 
 export function AccountMenu() {
   const { user, logout } = useAuth();
@@ -56,13 +57,13 @@ export function AccountMenu() {
       <button type="button" onClick={() => showDialog("change_password")}>修改密码</button>
       <button type="button" disabled={busy} onClick={signOut}>退出登录</button>
     </div>}
-    {dialog && <Modal size="sm" className="login-card" aria-label={title} onClose={() => setDialog(null)}>
+    {dialog && <Suspense fallback={null}><Modal size="sm" className="login-card" aria-label={title} onClose={() => setDialog(null)}>
       <header className="pa-account-heading"><h2>{title}</h2><button type="button" className="pa-topbar-btn" onClick={() => setDialog(null)}>关闭</button></header>
       <AuthForm key={dialog} mode={dialog} onSuccess={() => {
         setDialog(null);
         showToast(dialog === "bind_email" ? "邮箱已绑定" : "密码已修改", { tone: "success" });
       }} />
       {dialog === "change_password" && !user.email && <button type="button" className="auth-send pa-bind-email" onClick={() => setDialog("bind_email")}>先绑定安全邮箱</button>}
-    </Modal>}
+    </Modal></Suspense>}
   </div>;
 }

@@ -5,13 +5,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { draftScope } from "../lib/draft-scope";
 import { switchQueryScope } from "../lib/query";
 
-import { authLink, currentPath, isPreviewPath } from "./auth-navigation";
 export { sanitizeNextPath } from "./auth-navigation";
 
-function replaceLocation(path: string) {
-  window.history.replaceState({}, "", path);
-  window.dispatchEvent(new PopStateEvent("popstate"));
-}
 const signedOut = { authenticated: false, user: null, expiresAt: undefined } as const;
 interface AuthState extends ApiAuthSession {
   status: "loading" | "ready" | "error";
@@ -69,7 +64,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUnauthorizedHandler(() => {
       if (loggingOut.current) return;
       setUnauthorizedHandler(null);
-      replaceLocation(authLink("/login", currentPath()));
       setSession({ ...signedOut, authEnabled: true }, "登录状态已失效，请重新登录");
     });
     return () => setUnauthorizedHandler(null);
@@ -103,7 +97,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       loggingOut.current = false;
       throw error;
     }
-    if (!isPreviewPath(currentPath())) replaceLocation("/");
     setSession({ ...signedOut, authEnabled: state.authEnabled });
   }
 

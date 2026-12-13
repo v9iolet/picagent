@@ -1,3 +1,4 @@
+import { useNavigate } from "@tanstack/react-router";
 import { ModelSettingsMessage } from "../../pages/shared";
 import { useEffect, useState } from "react";
 import { readProductCardSnapshot } from "@picagent/shared/product-card";
@@ -86,21 +87,20 @@ export interface ReplicaBatchPreviewProps {
   state: ReplicaStudioState;
   refresh: (id: string, signal?: AbortSignal) => Promise<void>;
   onDelete: (id: string) => void;
-  navigate: (path: string) => void;
 }
 
 interface BatchNotice {
   text: string;
   linkLabel?: string;
-  linkTo?: string;
+  linkTo?: "/assets";
 }
 
 export function ReplicaBatchPreview({
   state,
   refresh,
   onDelete,
-  navigate,
 }: ReplicaBatchPreviewProps) {
+  const navigate = useNavigate();
   const id = state.suite.id;
   const run = state.pipeline;
   const running = run?.status === "running";
@@ -437,7 +437,7 @@ export function ReplicaBatchPreview({
           <span>{notice.text}</span>
           <div className="rp-batch-notice-actions">
             {notice.linkLabel && notice.linkTo && (
-              <button type="button" onClick={() => navigate(notice.linkTo!)}>
+              <button type="button" onClick={() => void navigate({ to: notice.linkTo! })}>
                 {notice.linkLabel}
               </button>
             )}

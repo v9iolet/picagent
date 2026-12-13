@@ -1,3 +1,4 @@
+import { useNavigate } from "@tanstack/react-router";
 import { useGuestPreview, GuestPreviewEmptyState } from "../components/GuestPreviewEmptyState";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { Modal } from "../components/ui/Modal";
@@ -37,11 +38,10 @@ function statusLabel(status: ProductCardStatus): string {
 
 export function ProductLibraryPage({
   initialSelectedId,
-  navigate,
 }: {
   initialSelectedId?: string;
-  navigate: (to: string, options?: { replace?: boolean }) => void;
 }) {
+  const navigate = useNavigate();
   const { guest, allowAction } = useGuestPreview();
   const [statusFilter, setStatusFilter] = useState<ProductStatusFilter>("published");
   const [keywordInput, setKeywordInput] = useState("");
@@ -243,7 +243,7 @@ export function ProductLibraryPage({
     setCreateFields(emptyProductCardFields());
     setCreateImages([]);
     setCreateError("");
-    if (allowAction(navigate)) setCreateOpen(true);
+    if (allowAction()) setCreateOpen(true);
   };
 
   const handleCreateSubmit = async () => {
@@ -355,7 +355,6 @@ export function ProductLibraryPage({
   return (
     <AppShell
       activeNav="products"
-      navigate={navigate}
       fullHeight
       crumbs={[{ label: "商品库" }]}
       statusText={loading ? "正在同步商品库…" : `共 ${statusCounts.all} 款`}
@@ -407,7 +406,7 @@ export function ProductLibraryPage({
               <span className="product-col-count">{total} 款</span>
             </div>
             <div className="product-library-header-actions">
-              <button className="btn" type="button" onClick={() => navigate("/")}>
+              <button className="btn" type="button" onClick={() => void navigate({ to: "/" })}>
                 AI 建档
               </button>
               <button className="btn btn-primary" type="button" onClick={openCreateModal}>
@@ -507,7 +506,7 @@ export function ProductLibraryPage({
                               className="btn btn-sm"
                               onClick={(event) => {
                                 event.stopPropagation();
-                                navigate(`/create/suite?productCardId=${encodeURIComponent(item.id)}`);
+                                void navigate({ to: "/create/suite", search: { productCardId: item.id } });
                               }}
                             >
                               去套图
@@ -517,9 +516,7 @@ export function ProductLibraryPage({
                               className="btn btn-sm"
                               onClick={(event) => {
                                 event.stopPropagation();
-                                navigate(
-                                  `/create/replica?productCardId=${encodeURIComponent(item.id)}`,
-                                );
+                                void navigate({ to: "/create/replica", search: { productCardId: item.id } });
                               }}
                             >
                               去复刻
@@ -529,9 +526,7 @@ export function ProductLibraryPage({
                               className="btn btn-sm"
                               onClick={(event) => {
                                 event.stopPropagation();
-                                navigate(
-                                  `/create/aplus?productCardId=${encodeURIComponent(item.id)}`,
-                                );
+                                void navigate({ to: "/create/aplus", search: { productCardId: item.id } });
                               }}
                             >
                               生成 A+
@@ -541,9 +536,7 @@ export function ProductLibraryPage({
                               className="btn btn-sm"
                               onClick={(event) => {
                                 event.stopPropagation();
-                                navigate(
-                                  `/create/viral-video?productCardId=${encodeURIComponent(item.id)}`,
-                                );
+                                void navigate({ to: "/create/viral-video", search: { productCardId: item.id } });
                               }}
                             >
                               生成爆款视频
@@ -689,9 +682,7 @@ export function ProductLibraryPage({
                               className="btn btn-sm"
                               type="button"
                               onClick={() =>
-                                navigate(
-                                  `/create/suite?productCardId=${encodeURIComponent(selectedDetail.id)}`,
-                                )
+                                void navigate({ to: "/create/suite", search: { productCardId: selectedDetail.id } })
                               }
                             >
                               去套图
@@ -700,9 +691,7 @@ export function ProductLibraryPage({
                               className="btn btn-sm"
                               type="button"
                               onClick={() =>
-                                navigate(
-                                  `/create/replica?productCardId=${encodeURIComponent(selectedDetail.id)}`,
-                                )
+                                void navigate({ to: "/create/replica", search: { productCardId: selectedDetail.id } })
                               }
                             >
                               去复刻
@@ -711,9 +700,7 @@ export function ProductLibraryPage({
                               className="btn btn-sm"
                               type="button"
                               onClick={() =>
-                                navigate(
-                                  `/create/aplus?productCardId=${encodeURIComponent(selectedDetail.id)}`,
-                                )
+                                void navigate({ to: "/create/aplus", search: { productCardId: selectedDetail.id } })
                               }
                             >
                               生成 A+
@@ -722,9 +709,7 @@ export function ProductLibraryPage({
                               className="btn btn-sm"
                               type="button"
                               onClick={() =>
-                                navigate(
-                                  `/create/viral-video?productCardId=${encodeURIComponent(selectedDetail.id)}`,
-                                )
+                                void navigate({ to: "/create/viral-video", search: { productCardId: selectedDetail.id } })
                               }
                             >
                               生成爆款视频

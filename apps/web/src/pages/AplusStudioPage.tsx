@@ -1,3 +1,4 @@
+import { useNavigate } from "@tanstack/react-router";
 import { useGuestPreview } from "../components/GuestPreviewEmptyState";
 import { usePendingOriginals, type OriginalPreview } from "../hooks/usePendingOriginals";
 import { scopedStorage } from "../lib/draft-scope";
@@ -22,7 +23,7 @@ import { AplusPlanReview } from "../features/aplus/AplusPlanReview";
 import { AplusResultCards } from "../features/aplus/AplusResultCards";
 import { createAplusWorkspace } from "../features/aplus/aplus-draft-store";
 import {
-  aplusApi, aplusPath, configForPlatform, currentPlanInput, makeAplusAiWritePayload, makeAplusPayload, newAplusDraft,
+  aplusApi, configForPlatform, currentPlanInput, makeAplusAiWritePayload, makeAplusPayload, newAplusDraft,
   type AplusConfig, type AplusDraft, type AplusStudioState,
 } from "../features/aplus/aplus-studio";
 import { CreateToolsNav } from "../features/create/CreateToolsNav";
@@ -32,7 +33,6 @@ import "../features/aplus/aplus-studio.css";
 interface Props {
   suiteId?: string;
   initialProductCardId?: string;
-  navigate: (path: string) => void;
 }
 
 const batchStatusLabels: Record<string, string> = {
@@ -42,7 +42,8 @@ const batchStatusLabels: Record<string, string> = {
   failed: "生成失败",
 };
 
-export function AplusStudioPage({ suiteId, initialProductCardId, navigate }: Props) {
+export function AplusStudioPage({ suiteId, initialProductCardId }: Props) {
+  const navigate = useNavigate();
   const [newCount, setNewCount] = useState(0);
   const scope = useDraftScope();
   const store = useStudioStore("aplus", () => createAplusWorkspace(scopedStorage(scope)));
@@ -56,11 +57,10 @@ export function AplusStudioPage({ suiteId, initialProductCardId, navigate }: Pro
       suiteId={activeId}
       initialProductCardId={activeId ? undefined : initialProductCardId}
       routeKey={routeKey}
-      navigate={navigate}
       onNew={() => {
         store.clearAplusWorkspace();
         setNewCount((count) => count + 1);
-        navigate("/create/aplus");
+        void navigate({ to: "/create/aplus" });
       }}
     />
   );
@@ -87,8 +87,9 @@ function draftFromBatch(state: AplusStudioState): AplusDraft {
 }
 
 function AplusWorkspace({
-  suiteId, initialProductCardId, routeKey, navigate, onNew, store,
+  suiteId, initialProductCardId, routeKey, onNew, store,
 }: Props & { store: ReturnType<typeof createAplusWorkspace>; routeKey: string; onNew: () => void }) {
+  const navigate = useNavigate();
   const { readAplusWorkspace, saveAplusWorkspace, readAplusBatch, saveAplusBatch, clearAplusWorkspace } = store;
   const pending = usePendingOriginals("aplus");
   const scope = useDraftScope();
@@ -290,7 +291,7 @@ function AplusWorkspace({
       suiteId: id,
       draft: { ...draftRef.current, config, planEdits: null, job: null },
     });
-    if (mounted.current) navigate(aplusPath(id));
+    if (mounted.current) void navigate({ to: "/create/aplus", search: { suite: id } });
   }
 
   async function preparedImages() {
@@ -312,7 +313,7 @@ function AplusWorkspace({
   }
 
   function startPlan() {
-    if (!allowAction(navigate)) return;
+    if (!allowAction()) return;
     if (!hasVisionModel()) return;
     if (!canPlan) return;
     void act("plan", async () => {
@@ -325,7 +326,7 @@ function AplusWorkspace({
   }
 
   function aiWrite() {
-    if (!allowAction(navigate)) return;
+    if (!allowAction()) return;
     if (busy || !(images.length + pending.entries.length) || !profile || !config.productCard) return;
     if (!hasVisionModel()) return;
     void act("ai-write", async () => {
@@ -476,14 +477,13 @@ function AplusWorkspace({
     <AppShell
       activeNav="create"
       crumbs={[{ label: "创建", to: "/create/suite" }, { label: "A+详情" }]}
-      navigate={navigate}
       fullHeight
       className="ss-shell"
       statusText={status}
       statusTone={processing ? "running" : "pass"}
     >
       <div className="ss-layout aplus-layout">
-        <CreateToolsNav activeTool="aplus" navigate={navigate} />
+        <CreateToolsNav activeTool="aplus" />
         <AplusConfigPanel
           config={config}
           profiles={profiles}
@@ -611,7 +611,7 @@ function AplusWorkspace({
           onSelect={(id) => {
             setHistoryOpen(false);
             if (id === suiteId) void load();
-            else navigate(aplusPath(id));
+            else void navigate({ to: "/create/aplus", search: { suite: id } });
           }}
         />
       </div>

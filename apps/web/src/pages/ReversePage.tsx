@@ -1,3 +1,4 @@
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createIdempotencyKey, request } from "../api/client";
 import { AppShell } from "../components/AppShell";
@@ -21,7 +22,8 @@ type Ref = {
 };
 type Plan = { id: string; mode: Mode; baselineReferenceId?: string | null; references: Ref[] };
 
-export function ReversePage({ planId, navigate }: { planId?: string; navigate: (to: string) => void }) {
+export function ReversePage({ planId }: { planId: string }) {
+  const navigate = useNavigate();
   const [plan, setPlan] = useState<Plan | null>(null);
   const [loading, setLoading] = useState(Boolean(planId));
   const [loadError, setLoadError] = useState("");
@@ -107,13 +109,6 @@ export function ReversePage({ planId, navigate }: { planId?: string; navigate: (
     [plan],
   );
 
-  const openReplica = (event: React.MouseEvent<HTMLAnchorElement>) => {
-    if (!event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.button === 0) {
-      event.preventDefault();
-      navigate("/create/replica");
-    }
-  };
-
   const enterCanvas = async () => {
     if (!plan || importing) return;
     setImporting(true);
@@ -123,7 +118,7 @@ export function ReversePage({ planId, navigate }: { planId?: string; navigate: (
         headers: { "content-type": "application/json", "idempotency-key": createIdempotencyKey() },
         body: JSON.stringify({}),
       });
-      navigate(`/create/canvas/${result.suiteId}`);
+      void navigate({ to: "/create/canvas/$suiteId", params: { suiteId: result.suiteId } });
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "导入共享画布失败");
     } finally {
@@ -163,7 +158,6 @@ export function ReversePage({ planId, navigate }: { planId?: string; navigate: (
   return (
     <AppShell
       activeNav="create"
-      navigate={navigate}
       fullHeight
       crumbs={[{ label: "爆品图复刻", to: "/create/replica" }, { label: "旧反推方案（只读）" }]}
       statusText={loadError || message || "旧反推方案只读查看"}
@@ -176,10 +170,10 @@ export function ReversePage({ planId, navigate }: { planId?: string; navigate: (
             <strong>爆品图反推已升级为爆品图复刻</strong>
             <span>当前旧方案仅支持查看参考图与提示词、复制提示词、带入画布和存为反推资产。</span>
           </div>
-          <a className="reverse-upgrade-link" href="/create/replica" onClick={openReplica}>
+          <Link className="reverse-upgrade-link" to="/create/replica">
             前往爆品图复刻
             <Icon name="arrow-right" />
-          </a>
+          </Link>
         </div>
 
         <div className="reverse-layout">
@@ -225,10 +219,10 @@ export function ReversePage({ planId, navigate }: { planId?: string; navigate: (
                     <Icon name="arrow-right" />
                     {importing ? "正在带入画布…" : "带入共享画布"}
                   </button>
-                  <a className="reverse-btn secondary" href="/create/replica" onClick={openReplica}>
+                  <Link className="reverse-btn secondary" to="/create/replica">
                     <Icon name="sparkles" />
                     前往爆品图复刻
-                  </a>
+                  </Link>
                 </div>
                 <small className="reverse-limit">如需上传参考图和产品图一键生成复刻成品图，请使用新的爆品图复刻功能。</small>
               </section>
@@ -250,10 +244,10 @@ export function ReversePage({ planId, navigate }: { planId?: string; navigate: (
                 <div className="reverse-readonly-empty">
                   <strong>爆品图反推已升级为爆品图复刻</strong>
                   <p>已停止新建旧反推方案，请前往爆品图复刻直接生成同款成品图。</p>
-                  <a className="reverse-btn primary" href="/create/replica" onClick={openReplica}>
+                  <Link className="reverse-btn primary" to="/create/replica">
                     前往爆品图复刻
                     <Icon name="arrow-right" />
-                  </a>
+                  </Link>
                 </div>
               ) : loading ? (
                 <div className="reverse-readonly-empty">
@@ -263,10 +257,10 @@ export function ReversePage({ planId, navigate }: { planId?: string; navigate: (
                 <div className="reverse-readonly-empty">
                   <strong>{loadError || "未找到该反推方案"}</strong>
                   <p>旧反推方案仅支持只读查看历史记录，创建新任务请前往爆品图复刻。</p>
-                  <a className="reverse-btn primary" href="/create/replica" onClick={openReplica}>
+                  <Link className="reverse-btn primary" to="/create/replica">
                     前往爆品图复刻
                     <Icon name="arrow-right" />
-                  </a>
+                  </Link>
                 </div>
               ) : plan.references.length === 0 ? (
                 <div className="reverse-readonly-empty">
