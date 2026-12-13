@@ -187,7 +187,7 @@ export async function runMigrations(pool: Pool, options: {
       WHERE a.status='running'`);
     for (const { id, owner } of interrupted.rows) await interruptTask(tasks, id, owner);
   }
-  // Video still uses its own resumable provider polling until ticket 07.
+  if (persistent) return;
   await pool.query(`
       WITH resumable AS (
         SELECT id, suite_id FROM suite_workbench.viral_video_versions
@@ -202,8 +202,8 @@ export async function runMigrations(pool: Pool, options: {
       UPDATE suite_workbench.suite_pipeline_runs
       SET status = 'failed', error_code = 'PIPELINE_INTERRUPTED',
           error_message = '生成服务中断，请继续流水线', updated_at = now()
-      WHERE status = 'running' AND (NOT $1::boolean OR current_phase IN ('viral_scripting','video_generating')) AND NOT (
+      WHERE status = 'running' AND NOT (
         current_phase = 'video_generating' AND suite_id IN (SELECT suite_id FROM resumable)
       )
-    `, [persistent]);
+    `);
 }

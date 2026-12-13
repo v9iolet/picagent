@@ -6,13 +6,13 @@ import { previewStorageObject } from "@picagent/core/http/binary-response";
 import { fail } from "@picagent/core/api-errors";
 import { resolvePromptTemplateUsedBy } from "@picagent/core/prompt-library";
 import {
-  libraryAssetSchema, libraryDeleteSchema, libraryListSchema, libraryParamsSchema as params, libraryStatusSchema,
+  libraryReferenceQuerySchema, libraryReferenceSchema, libraryAssetSchema, libraryDeleteSchema, libraryListSchema, libraryParamsSchema as params, libraryStatusSchema,
 } from "@picagent/shared/resource-schemas";
 import { isPromptResource } from "../http/request-access.js";
 import { sendResource } from "../http/resource-response.js";
-import { decodeParam, type Router } from "../http/router.js";
-import { ok, asRecord } from "@picagent/core/api-response";
-import type { StudioServices } from "@picagent/core/services/studio-services";
+import * as z from "zod";
+import { idempotencyHeadersSchema, suiteParamsSchema } from "@picagent/shared/creation-schemas";
+import { ok } from "@picagent/core/api-response";
 
 const enrichLibraryResource = (resource: LibraryResource): LibraryResource => {
   if (resource.resourceType !== "prompt_template") {
@@ -95,45 +95,52 @@ async (app, { libraryRepository: repo, storage }) => {
   });
 };
 
-// Suite references stay with the suite dispatcher until that domain is migrated.
-export function registerSuiteLibraryReferences(router: Router, { deps }: StudioServices) {
-  router.get(/^\/api\/suites\/(?<suiteId>[^/]+)\/library\/references(?:\/[^/]+)?$/, async ({ params, query }) => {
-    if (!deps.libraryRepository) return fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503);
-    const suiteId = decodeParam(params.suiteId);
-    if (!suiteId || !await deps.libraryRepository.ownsSuite(suiteId)) return fail("INVALID_SUITE_ID", 404);
-
-    const references = await deps.libraryRepository.listReferences(suiteId, (query.get("targetType") as "plan" | "task" | null) ?? undefined, query.get("targetId") ?? undefined);
-    return ok(isRegularUser() ? references.filter(ref => ref.resourceType !== "prompt_template") : references);
-  });
-
-  router.post("/api/suites/:suiteId/library/references", async ({ params, idempotencyKey, body: requestBody }) => {
-    if (!deps.libraryRepository) return fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503);
-    if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
-    const suiteId = decodeParam(params.suiteId);
-    if (!suiteId || !await deps.libraryRepository.ownsSuite(suiteId)) return fail("INVALID_SUITE_ID", 404);
-    const body = asRecord(requestBody, { allowArrays: true });
-    if (typeof body.resourceId !== "string" || (body.targetType !== "plan" && body.targetType !== "task") || typeof body.targetId !== "string") return fail("LIBRARY_RESOURCE_NOT_FOUND");
-    if (isPromptResource(body.resourceId)) requireAdminActor();
-    const resource = await deps.libraryRepository.getResource(body.resourceId);
-    if (!resource) return fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
-    if (resource.resourceType === "prompt_template") requireAdminActor();
-    try {
-      const result = await deps.libraryRepository.createReference({ suiteId, resourceId: body.resourceId, targetType: body.targetType, targetId: body.targetId, idempotencyKey, createdBy: typeof body.createdBy === "string" ? body.createdBy : null });
-      return ok(result.reference, result.duplicate ? 200 : 201);
-    } catch (error) {
-      const code = error instanceof Error ? error.message : "LIBRARY_RESOURCE_NOT_FOUND";
-      return fail(code, code === "LIBRARY_RESOURCE_FORBIDDEN" || code === "LIBRARY_TARGET_NOT_FOUND" ? 403 : code === "LIBRARY_RESOURCE_NOT_FOUND" ? 404 : 409);
+export const registerSuiteLibraryReferences: FastifyPluginAsyncZod<Pick<StudioDependencies, "libraryRepository">> =
+async (app, { libraryRepository: repo }) => {
+  const base = "/api/suites/:suiteId/library/references";
+  const item = base + "/:referenceId";
+  const itemParams = suiteParamsSchema.extend({ referenceId: z.string() });
+  app.addHook("preHandler", async (request, reply) => {
+    const { suiteId } = request.params as { suiteId: string };
+    if (!repo) return sendResource(reply, fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503));
+    if (!suiteParamsSchema.safeParse(request.params).success || !await repo.ownsSuite(suiteId)) {
+      return sendResource(reply, fail("INVALID_SUITE_ID", 404));
     }
   });
 
-  router.delete("/api/suites/:suiteId/library/references/:referenceId", async ({ params }) => {
-    if (!deps.libraryRepository) return fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503);
-    const suiteId = decodeParam(params.suiteId);
-    const referenceId = decodeParam(params.referenceId);
-    if (!suiteId || !referenceId) return fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
-    if (!await deps.libraryRepository.ownsSuite(suiteId)) return fail("INVALID_SUITE_ID", 404);
-    const archived = await deps.libraryRepository.archiveReference(suiteId, referenceId);
-    if (archived?.resourceType === "prompt_template" && isRegularUser()) return ok({ id: archived.id, archivedAt: archived.archivedAt });
-    return archived ? ok(archived) : fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
+  for (const url of [base, item]) {
+    app.get(url, { attachValidation: true, schema: { params: url === base ? suiteParamsSchema : itemParams, querystring: libraryReferenceQuerySchema } },
+      async (request, reply) => {
+        if (request.validationError) throw request.validationError;
+        const refs = await repo!.listReferences(request.params.suiteId, request.query.targetType, request.query.targetId);
+        return sendResource(reply, ok(isRegularUser() ? refs.filter(ref => ref.resourceType !== "prompt_template") : refs));
+      });
+  }
+  app.post(base, {
+    attachValidation: true,
+    schema: { params: suiteParamsSchema, headers: idempotencyHeadersSchema, body: libraryReferenceSchema },
+  }, async (request, reply) => {
+    const idempotencyKey = request.headers["idempotency-key"]?.trim();
+    if (!idempotencyKey) return sendResource(reply, fail("MISSING_IDEMPOTENCY_KEY"));
+    if (request.validationError) return sendResource(reply, fail("LIBRARY_RESOURCE_NOT_FOUND"));
+    const { params: { suiteId }, body } = request;
+    if (isPromptResource(body.resourceId)) requireAdminActor();
+    const resource = await repo!.getResource(body.resourceId);
+    if (!resource) return sendResource(reply, fail("LIBRARY_RESOURCE_NOT_FOUND", 404));
+    if (resource.resourceType === "prompt_template") requireAdminActor();
+    try {
+      const result = await repo!.createReference({ ...body, suiteId, idempotencyKey, createdBy: body.createdBy ?? null });
+      return sendResource(reply, ok(result.reference, result.duplicate ? 200 : 201));
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "LIBRARY_RESOURCE_NOT_FOUND";
+      return sendResource(reply, fail(code, code === "LIBRARY_RESOURCE_FORBIDDEN" || code === "LIBRARY_TARGET_NOT_FOUND" ? 403 : code === "LIBRARY_RESOURCE_NOT_FOUND" ? 404 : 409));
+    }
   });
-}
+
+  app.delete(item, { attachValidation: true, schema: { params: itemParams } }, async (request, reply) => {
+    const { suiteId, referenceId } = request.params;
+    const archived = await repo!.archiveReference(suiteId, referenceId);
+    if (archived?.resourceType === "prompt_template" && isRegularUser()) return sendResource(reply, ok({ id: archived.id, archivedAt: archived.archivedAt }));
+    return sendResource(reply, archived ? ok(archived) : fail("LIBRARY_RESOURCE_NOT_FOUND", 404));
+  });
+};

@@ -68,7 +68,7 @@ async function fixture(count = 1, publicMedia = false, timeout = 3000) {
     async downloadVideo({providerTaskId}) { return {bytes: Buffer.from("video-" + providerTaskId), mimeType:"video/mp4"}; },
   };
   const deps = { productCardRepository: new MemoryProductCardRepository(), repository: new MemorySuiteRepository(), storage: new MemoryStorage(publicMedia), pipelineRepository: new MemoryPipelineRepository(),
-    viralVideoRepository: repo, modelSettings, promptRepository, videoProvider: provider, videoPollIntervalMs: 5, videoTaskTimeoutMs: timeout,
+    viralVideoRepository: repo, modelSettings, promptRepository, videoProvider: provider, imageRetryDelayMs: 5, videoPollIntervalMs: 5, videoTaskTimeoutMs: timeout,
     llmClient: {provider:"offline",model:"offline",isFake:true, async generatePlan(input: PlanLlmInput) {
       scripts.push(input);
       return controls.invalidPlan ? "invalid" : {schemaVersion:"viral-video-plan-v1",batchTitle:"编剧批次",items:Array.from({length:count}, (_,slotIndex) =>
@@ -515,4 +515,38 @@ test("轮询配置允许正整数和留空，并标明无效的环境变量", t 
     }
     delete process.env[key];
   }
+});
+
+test("受理后数据库连续写入失败，重试从回执恢复，不重新提交", async t => {
+  const f = await fixture();
+  t.after(() => f.app.dispose());
+  let attempts = 0;
+  const mark = f.repo.markSubmitted.bind(f.repo);
+  t.mock.method(f.repo, "markSubmitted", async v => {
+    if (++attempts <= 4) throw new Error("offline database");
+    await mark(v);
+  });
+  const { suiteId } = data<{ suiteId: string }>(await f.post(), 201);
+  await f.until(suiteId, "completed");
+  assert.deepEqual([attempts, f.submits.length, f.queries.length], [5, 1, 1]);
+  assert.ok(!f.deps.storage.keys().some(key => key.endsWith(".submission.json")));
+});
+
+test("版本刷新与定时查询共用互斥保护，同步返回最新状态且只下载一次", async t => {
+  const f = await fixture();
+  const app = createSuiteStudioApp({ ...f.deps, videoPollIntervalMs: 180 });
+  t.after(() => app.dispose());
+  const { suiteId } = data<{ suiteId: string }>(await app.request("POST", path, { body: form }), 201);
+  const [v] = await waitUntil(() => f.repo.listInFlightVersions(f.deps.repository), rows => rows.length === 1, 2000);
+  const download = t.mock.method(f.deps.videoProvider, "downloadVideo", async () => {
+    await app.resumeInFlightViralVideoTasks();
+    await delay(240);
+    return { bytes: Buffer.from("video"), mimeType: "video/mp4" };
+  });
+  const url = path + "/" + suiteId + "/versions/" + v.id + "/sync";
+  const results = await Promise.all([app.request("POST", url), app.request("POST", url)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  assert.equal(data<{ status: string }>(results.find(r => r.status === 200)!, 200).status, "completed");
+  assert.equal((await app.request("POST", url)).status, 200);
+  assert.deepEqual([f.queries.length, download.mock.callCount(), f.submits.length], [1, 1, 1]);
 });

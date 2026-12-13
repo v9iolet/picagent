@@ -3,7 +3,8 @@ import { IMAGE_QUALITIES, MODEL_CAPABILITIES } from "./model-settings.js";
 
 const invalidUrl = "INVALID_MODEL_CHANNEL_URL";
 const baseUrl = z.string(invalidUrl).trim().transform((value, ctx) => {
-  const url = URL.parse(value);
+  let url: URL | undefined;
+  try { url = new URL(value); } catch { /* Report the same field error as an unsupported protocol. */ }
   if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href)) {
     ctx.addIssue({ code: "custom", message: invalidUrl });
     return z.NEVER;

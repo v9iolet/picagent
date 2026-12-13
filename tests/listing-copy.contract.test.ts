@@ -8,7 +8,6 @@ import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-
 import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
 import type { PlanLlmInput } from "@picagent/core/types";
 import sharp from "sharp";
-import { dispatchInputImageUpload } from "@picagent/api/multipart";
 import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
 import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
 import { evaluateListingWarnings } from "@picagent/shared/listing-config";
@@ -381,10 +380,10 @@ test("套图上传不截获文案 multipart；首图建立隐藏草稿，可预�
   ]);
   const send = async (path: string) =>
     data(
-      (await dispatchInputImageUpload(f.app, path, payload, {
+      await f.app.request("POST", path, { body: payload, headers: {
         "content-type": "multipart/form-data; boundary=cup",
         "idempotency-key": "suite-input",
-      }))!,
+      } }),
       201,
     );
   const job = await send(root + "/draft/input-images"),

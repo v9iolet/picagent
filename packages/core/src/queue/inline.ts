@@ -18,10 +18,13 @@ export class InlineTestQueueAdapter implements QueueRuntime {
   private readonly executor: QueueExecutor;
   private closed = false;
 
-  private activeImages = 0;
-  private imageWaiters: Array<() => void> = [];
+  private readonly slots = {
+    "image-gen": { active: 0, waiters: [] as Array<() => void> },
+    "video-submit": { active: 0, waiters: [] as Array<() => void> },
+  };
+  private readonly stopPolling = new AbortController();
 
-  constructor(private options: RuntimeOptions & { imageConcurrency?: number } = {}) {
+  constructor(private options: RuntimeOptions & { imageConcurrency?: number; videoConcurrency?: number; cancelPollsOnClose?: boolean } = {}) {
     this.executor = new QueueExecutor(options);
   }
 
@@ -51,22 +54,28 @@ export class InlineTestQueueAdapter implements QueueRuntime {
     const entry: InlineJob = { queue: job.queue, state: delayMs ? "delayed" : "waiting", done: Promise.resolve() };
     this.jobs.set(key, entry);
     entry.done = Promise.all(dependencies).then(async () => {
-      if (delayMs) await delay(delayMs);
+      if (job.queue === "video-poll" && this.options.cancelPollsOnClose) {
+        const { signal } = this.stopPolling;
+        if (delayMs) await delay(delayMs, undefined, { signal }).catch(() => {});
+        if (signal.aborted) return this.finish(key, entry, "completed");
+      } else if (delayMs) await delay(delayMs);
+      const lane = job.queue === "image-gen" || job.queue === "video-submit" ? this.slots[job.queue] : undefined;
+      const limit = job.queue === "image-gen" ? this.options.imageConcurrency || 3 : this.options.videoConcurrency || 2;
       for (let number = 1; number <= attempts; number++) {
-        if (job.queue === "image-gen") {
-          if (this.activeImages >= Math.max(1, this.options.imageConcurrency || 3))
-            await new Promise<void>(resolve => this.imageWaiters.push(resolve));
-          else this.activeImages++;
+        if (lane) {
+          if (lane.active >= Math.max(1, Math.floor(limit)))
+            await new Promise<void>(resolve => lane.waiters.push(resolve));
+          else lane.active++;
         }
         entry.state = "active";
         try {
           try {
             await this.executor.execute(job, number);
           } finally {
-            if (job.queue === "image-gen") {
-              const next = this.imageWaiters.shift();
+            if (lane) {
+              const next = lane.waiters.shift();
               if (next) next();
-              else this.activeImages--;
+              else lane.active--;
             }
           }
           this.finish(key, entry, "completed");
@@ -106,7 +115,13 @@ export class InlineTestQueueAdapter implements QueueRuntime {
     return metrics;
   }
 
+  async hasPendingJob(name: QueueName, key: string) {
+    const job = this.jobs.get(name + "/" + queueJobId(key));
+    return !!job && job.state !== "completed" && job.state !== "failed";
+  }
+
   async close() {
+    this.stopPolling.abort();
     // A running stage can still enqueue children while draining.
     while (true) {
       const pending = [...this.jobs.values()].filter(job => job.state !== "completed" && job.state !== "failed");

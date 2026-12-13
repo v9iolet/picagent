@@ -59,7 +59,9 @@ export class BullMQQueueAdapter implements QueueRuntime {
     // Blocking consumers must reconnect indefinitely. API producers fail fast instead.
     this.workerConnection = this.connection.duplicate({ maxRetriesPerRequest: null });
     this.workerConnection.on("error", logError);
-    await this.queues["image-gen"].setGlobalConcurrency(this.config.concurrency["image-gen"]);
+    for (const lane of ["image-gen", "video-submit"] as const) {
+      await this.queues[lane].setGlobalConcurrency(this.config.concurrency[lane]);
+    }
     for (const queue of queueNames) {
       const worker = new Worker<QueueJobPayload>(queue, job => this.executor.execute(
         { queue, name: job.name, data: job.data }, job.attemptsMade + 1, job.opts.attempts || 1,

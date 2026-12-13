@@ -13,7 +13,6 @@ import type { ViralVersion } from "@picagent/core/repositories/viral-video-repos
 import type { StudioServices } from "@picagent/core/services/studio-services";
 import type { SuitePipelineRun } from "@picagent/core/types";
 import { BatchError, prepareBatch, resolveVideoReferences, requiredObject, videoChannel } from "@picagent/core/viral-video/batch-input";
-import { createViralPipeline } from "@picagent/core/viral-video/pipeline";
 import { zipResponse, type ZipEntryInput } from "@picagent/core/zip";
 
 const base = "/api/viral-video";
@@ -36,8 +35,8 @@ function manifestValue(key: string, value: unknown) {
   return value;
 }
 
-export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices, pipeline: ReturnType<typeof createViralPipeline>) {
-  const { deps, viralVideoRepository: repo, pipelineRepository: runs } = s;
+export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices) {
+  const { deps, viral: pipeline, viralVideoRepository: repo, pipelineRepository: runs } = s;
   async function load(id: string) {
     const suite = isUuid(id) && await deps.repository.getSuite(id);
     if (!suite || suite.origin !== "viral_video") throw new BatchError("NOT_FOUND", "批次不存在", 404);
@@ -68,7 +67,7 @@ export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices
     try {
       const { batch, images, name, channel } = await prepareBatch(s, ctx.body, discard, references);
       const run: SuitePipelineRun = { id: randomUUID(), suiteId: batch.suiteId, idempotencyKey: key, status: "running",
-        currentPhase: "viral_scripting", config: { initialName: name }, createdAt: now(), updatedAt: now(), completedAt: null,
+        currentPhase: "viral_scripting", config: { initialName: name, videoModel: channel.model, videoChannel: channel.source }, createdAt: now(), updatedAt: now(), completedAt: null,
         errorCode: null, errorMessage: null };
       const id = await repo.startBatch(batch, images, { key, name, run, suites: deps.repository, pipelines: runs });
       if (id !== batch.suiteId) return ok(await state(id));
@@ -76,7 +75,7 @@ export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices
       try {
         return ok(await state(id), 201);
       } finally {
-        pipeline.startScript(batch, run, channel);
+        await pipeline.startScript(run);
       }
     } finally {
       await Promise.allSettled(discard.map(key => deps.storage.delete(key)));
@@ -113,10 +112,37 @@ export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices
     if (run.status !== "failed" || run.currentPhase !== "viral_scripting" || (await repo.listTasks(batch.suiteId)).length) return fail("INVALID_SCRIPT_RETRY", 409);
     if (!await deps.modelSettings?.resolve("vision")) return fail("VISION_MODEL_NOT_CONFIGURED", 503);
     const channel = await videoChannel(s, batch);
-    const next = await runs.resumeRun(run, randomUUID(), "viral_scripting", run.config);
+    const next = await runs.resumeRun(run, randomUUID(), "viral_scripting", { ...run.config, videoModel: channel.model, videoChannel: channel.source });
     if (!next) return fail("INVALID_SCRIPT_RETRY", 409);
-    pipeline.startScript(batch, next, channel);
+    await pipeline.startScript(next);
     return ok(next, 202);
+  })));
+  async function requireOriginalChannel(v: ViralVersion) {
+    const channel = v.channelSnapshot && v.modelId && await deps.modelSettings?.resolve("video", {
+      channelId: String(v.channelSnapshot.channelId), modelId: v.modelId,
+    });
+    if (!channel || channel.source.baseUrl !== v.channelSnapshot?.baseUrl) {
+      throw new BatchError("VIDEO_MODEL_NOT_CONFIGURED", "任务原视频渠道不可用，请前往配置检查默认视频模型和原渠道", 503);
+    }
+  }
+  app.post(item + "/versions/:versionId/sync", respond(guarded(async ({ params: p }) => {
+    await load(p.suiteId);
+    for (const task of await repo.listTasks(p.suiteId)) {
+      const rows = await repo.listVersions(task.id);
+      const v = rows.find(row => row.id === p.versionId);
+      if (!v) continue;
+      if (!v.providerTaskId || v !== rows.at(-1)) return fail("INVALID_VIDEO_SYNC", 409);
+      if (v.status === "completed") return ok(v);
+      if (v.status === "failed") {
+        await requireOriginalChannel(v);
+        const reopened = { ...v, status: "running" as const, submittedAt: now(), completedAt: null, errorCode: null, errorMessage: null };
+        if (!await repo.reopenVersionForSync(reopened, runs)) return fail("INVALID_VIDEO_SYNC", 409);
+        return ok(await pipeline.refresh(reopened));
+      }
+      if (v.status !== "running") return fail("INVALID_VIDEO_SYNC", 409);
+      return ok(await pipeline.refresh(v));
+    }
+    return fail("NOT_FOUND", 404);
   })));
   app.post(card + "/sync", respond(guarded(async ({ params: p }) => {
     await load(p.suiteId);
@@ -126,13 +152,10 @@ export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices
         !prev.providerTaskId?.trim() || !prev.channelSnapshot || !prev.modelId) {
       return fail("INVALID_VIDEO_SYNC", 409, "当前版本没有可同步的上游任务");
     }
-    const channel = await deps.modelSettings?.resolve("video", { channelId: String(prev.channelSnapshot.channelId), modelId: prev.modelId });
-    if (!channel || channel.source.baseUrl !== prev.channelSnapshot.baseUrl) {
-      return fail("VIDEO_MODEL_NOT_CONFIGURED", 503, "任务原视频渠道不可用，请前往配置检查默认视频模型和原渠道");
-    }
+    await requireOriginalChannel(prev);
     const reopened: ViralVersion = { ...prev, status: "running", submittedAt: now(), completedAt: null, errorCode: null, errorMessage: null };
     if (!await repo.reopenVersionForSync(reopened, runs)) return fail("INVALID_VIDEO_SYNC", 409, "请检查最新版本状态后再试");
-    pipeline.sync(reopened, channel);
+    await pipeline.sync(reopened);
     return ok(reopened, 202);
   })));
   for (const action of ["retry", "regenerate"]) {
@@ -147,10 +170,11 @@ export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices
       if (typeof text !== "string" || !text.trim() || [...text].length > 4000) return fail("INVALID_VIDEO_PROMPT", 400);
       const channel = await videoChannel(s, batch);
       const next: ViralVersion = { id: randomUUID(), suiteId: p.suiteId, taskId: p.taskId, versionNo: prev.versionNo + 1, status: "pending",
+        modelId: channel.model, channelSnapshot: { ...channel.source },
         videoPrompt: text.trim(), inputSnapshot: prev.inputSnapshot, promptTemplateSnapshot: prev.promptTemplateSnapshot,
         durationSeconds: prev.durationSeconds, aspectRatio: prev.aspectRatio, resolution: prev.resolution };
       if (!await repo.beginNextVersion(next, runs)) return fail("INVALID_VIDEO_RETRY", 409);
-      pipeline.enqueue(batch, next, channel);
+      await pipeline.enqueue(next);
       return ok(next, 202);
     })));
   }

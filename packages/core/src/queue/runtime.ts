@@ -38,6 +38,7 @@ export interface QueueRuntime {
   enqueueDelayed(queue: QueueName, name: string, data: QueueJobPayload, delayMs: number): Promise<void>;
   // Parent reads terminal results from the repository, including failed children.
   enqueueFlow(parent: QueueJob, children: QueueJob[]): Promise<void>;
+  hasPendingJob(name: QueueName, key: string): Promise<boolean>;
   getQueueMetrics(): Promise<QueueMetrics>;
   close(): Promise<void>;
 }

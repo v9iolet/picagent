@@ -7,7 +7,8 @@ import { asRecord } from "../api-response.js";
 import { isUuid } from "../http/validators.js";
 import { resolvePublishedProductCardSnapshot } from "../product-cards-api.js";
 import { VIRAL_ORIGINAL_MAX_BYTES } from "./limits.js";
-import type { ViralBatch, ViralProductImage } from "../repositories/viral-video-repository.js";
+import type { ViralBatch, ViralProductImage, ViralVersion } from "../repositories/viral-video-repository.js";
+import type { StudioDependencies } from "../app-dependencies.js";
 import type { StudioServices } from "../services/studio-services.js";
 import type { StorageAdapter } from "../types.js";
 import { hasAnimationChunk, readBuiltinPortrait } from "./creator-images.js";
@@ -16,8 +17,13 @@ export class BatchError extends Error {
   constructor(readonly code: string, message: string, readonly status = 400) { super(message); }
 }
 
-export async function videoChannel(s: StudioServices, batch: ViralBatch) {
-  const channel = await s.deps.modelSettings?.resolve("video");
+export async function videoChannel(s: { deps: StudioDependencies }, batch: ViralBatch, version?: ViralVersion) {
+  const selection = version?.channelSnapshot && version.modelId
+    ? { channelId: String(version.channelSnapshot.channelId), modelId: version.modelId } : undefined;
+  const channel = await s.deps.modelSettings?.resolve("video", selection);
+  if (selection && channel?.source.baseUrl !== version?.channelSnapshot?.baseUrl) {
+    throw new BatchError("VIDEO_MODEL_NOT_CONFIGURED", "任务原视频渠道不可用", 503);
+  }
   if (!channel || !s.deps.videoProvider) throw new BatchError("VIDEO_MODEL_NOT_CONFIGURED", "请先配置默认视频模型", 503);
   const options = channel.videoOptions ?? defaultVideoOptions(channel.model);
   const input = batch.inputSnapshot;

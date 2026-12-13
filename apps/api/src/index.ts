@@ -44,7 +44,6 @@ console.log("PicAgent suite API connected to PostgreSQL and MinIO");
 
 async function shutdown() {
   await app.close();
-  await app.dispose();
   await bull?.close();
   await shutdownObservability();
   await pool.end();

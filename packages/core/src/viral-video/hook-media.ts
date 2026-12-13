@@ -117,17 +117,6 @@ export function publicHookUrl(raw: unknown) {
   throw new HookInputError("HOOK_URL_INVALID", "请填写不含凭据的公网 HTTPS 链接");
 }
 
-export async function uploadHookMedia(storage: StorageAdapter, form: FormData) {
-  const video = form.get("video");
-  const cover = form.get("cover");
-  if (!(video instanceof File) || !/\.(?:mov|mp4)$/i.test(video.name)) invalidVideo();
-  validateVideoSize(video.size);
-  if (cover !== null && (!(cover instanceof File) || cover.size > 10 * 1024 ** 2))
-    throw new HookInputError("HOOK_COVER_INVALID", "封面须为 10 MiB 以内的图片");
-  return uploadHookFiles(storage, { filename: video.name, bytes: Buffer.from(await video.arrayBuffer()) },
-    cover ? Buffer.from(await cover.arrayBuffer()) : undefined);
-}
-
 export async function uploadHookFiles(storage: StorageAdapter, video: { filename: string; bytes: Buffer }, cover?: Buffer) {
   if (!/\.(?:mov|mp4)$/i.test(video.filename)) invalidVideo();
   const { bytes } = video;

@@ -20,6 +20,7 @@ async function readParts(request: FastifyRequest, hook: boolean): Promise<Form |
   const limits = { fileSize: hook ? 50 * MiB : IMAGE_MAX_BYTES, files: hook ? 2 : 1, fields: 32, fieldSize: MiB };
   for await (const part of request.parts({ limits })) {
     if (part.type === "field") {
+      if (hook && part.fieldname === "cover") return fail("HOOK_COVER_INVALID", 400, "封面须为 10 MiB 以内的图片");
       if (part.valueTruncated) return oversized();
       if (part.fieldname === "ordinal" && ordinal === undefined) ordinal = Number(part.value);
       continue;

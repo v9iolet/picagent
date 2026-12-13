@@ -3888,6 +3888,8 @@ test("055 preserves video batches and template stages on replay and recovers onl
     await pool.query(migration);
     await runMigrations(pool);
     assert.deepEqual(await migrationData(pool, schemas), before);
+    await runMigrations(pool, { queueMode: "bullmq", recoverStaleAttempts: true, pending: async () => true });
+    assert.deepEqual(await migrationData(pool, schemas), before, "queue-managed videos survive API startup");
     const tables = before.filter(t => t.table.includes(".\"viral_video_"));
     assert.equal(tables.length, 6);
     await runMigrations(pool, { recoverStaleAttempts: true });
@@ -4015,7 +4017,12 @@ test("爆款视频批次提交、版本写入和重出在 PG 中保持原子性"
       videoPrompt: "展示", inputSnapshot: {}, promptTemplateSnapshot: {} };
     assert.equal(await repo.savePlan(suiteId, {}, [{ task, version }], { run, title: null, suites, pipelines }), true);
     assert.equal(await repo.savePlan(suiteId, {}, [{ task, version }], { run, title: null, suites, pipelines }), false);
+    const claims = await Promise.all([repo.claimSubmission(version.id, true), repo.claimSubmission(version.id, true)]);
+    assert.deepEqual(claims.sort(), [false, true]);
     await repo.markSubmitted({ ...version, providerTaskId: "remote-id", submittedAt: timestamp });
+    const cursors = await Promise.all(["first", "second"].map(key => repo.changePollKey(version.id, null, key)));
+    assert.deepEqual(cursors.sort(), [false, true]);
+    assert.ok(["first", "second"].includes((await repo.pollKey(version.id))!));
     assert.equal((await repo.listInFlightVersions())[0]?.providerTaskId, "remote-id");
     const second = { ...version, id: randomUUID(), versionNo: 2 };
     assert.equal(await repo.beginNextVersion(second), false);

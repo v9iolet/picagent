@@ -75,7 +75,8 @@ async function generate(services: StudioServices, form: CreatorForm) {
 
 export function registerCreatorRoutes(app: FastifyInstance, services: StudioServices) {
   const repo = services.viralVideoRepository;
-  app.get(base, { schema: { querystring: schemas.creatorQuerySchema } }, respond(async ({ query }) => {
+  app.get(base, { attachValidation: true, schema: { querystring: schemas.creatorQuerySchema } }, respond(async ({ query, request }) => {
+    if (request.validationError) return invalid();
     const scope = query.get("scope") ?? "system";
     const market = query.get("market") || null;
     const rawLimit = query.get("limit") ?? "24";

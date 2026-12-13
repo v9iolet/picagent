@@ -2,16 +2,14 @@ import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
 import { registerCreationRoutes, type CreationOptions } from "../routes/creation-routes.js";
-import { PipelineRequest } from "./compatibility.js";
 import rateLimit from "@fastify/rate-limit";
 import swagger from "@fastify/swagger";
 import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import { workspacePath } from "@picagent/core/workspace-path";
-import { getCurrentActor, resolveRequestActor, runWithRequestActor, type RequestActor } from "@picagent/core/auth/request-actor";
-import { isLoopbackProxy, trustProxyFromEnv, type RequestHeaders } from "@picagent/core/auth/request-meta";
+import { resolveRequestActor, runWithRequestActor, type RequestActor } from "@picagent/core/auth/request-actor";
+import { isLoopbackProxy, trustProxyFromEnv } from "@picagent/core/auth/request-meta";
 import type { ReadMemoryUsage } from "@picagent/core/auth/types";
 import { errorMessages } from "@picagent/core/api-errors";
-import type { AppResponse } from "@picagent/core/api-response";
 import type { StudioDependencies } from "@picagent/core/app-dependencies";
 import { AuthError } from "@picagent/core/errors/auth";
 import { DEFAULT_REQUEST_BODY_MAX_BYTES } from "../request-body-limit.js";
@@ -28,14 +26,13 @@ import { registerAdminQueueRoutes } from "../routes/admin-queue-routes.js";
 import { registerAdminUserRoutes } from "../routes/admin-user-routes.js";
 import { createStaticAssetHandler } from "./static-assets.js";
 import { requireRouteAccess } from "./request-access.js";
-import { decodeParam, isApiPathname } from "./router.js";
+import { decodeParam, isApiPathname } from "./path.js";
 import { errorHandler, notFound } from "./http-errors.js";
 
 interface BusinessApp extends CreationOptions {
   queue: QueueRuntime;
   helpers: { dispose(): Promise<void>; resumeInFlightViralVideoTasks(): Promise<void> };
   usage: ReadMemoryUsage;
-  dispatchHttp(method: string, url: URL, headers: RequestHeaders, body: Buffer): Promise<AppResponse>;
 }
 
 function parseRequestTarget(raw: string, route?: string) {
@@ -101,37 +98,11 @@ function installAccess(app: FastifyInstance, { authService }: StudioDependencies
         done();
       });
     }
-    if (request.raw instanceof PipelineRequest) return authorize(getCurrentActor());
     if (!authService) return authorize({ kind: "offline_test" });
     // The session handler returns the full snapshot itself, without a second DB read.
     if (request.method === "GET" && pathname === "/api/auth/session") return authorize({ kind: "guest" });
     resolveRequestActor(authService, sessionHeaders(request, authService)).then(authorize, done);
   });
-}
-
-function installBridge(app: FastifyInstance, business: BusinessApp) {
-  // Only this child scope needs the original bytes for the legacy JSON parser.
-  // Fastify's buffer reader enforces the same total limit for fixed and chunked bodies.
-  app.removeAllContentTypeParsers();
-  app.addContentTypeParser("*", { parseAs: "buffer" }, (_req, body, done) => done(null, body));
-  async function handle(request: FastifyRequest, reply: FastifyReply) {
-    const target = request.requestTarget;
-    if (!target) return invalidTarget(request, reply);
-    const url = new URL("http://localhost" + target.pathname + target.search);
-    const bytes = Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0);
-    const result = await business.dispatchHttp(request.method, url, request.headers as RequestHeaders, bytes);
-    reply.code(result.status).headers(result.headers ?? {});
-    if (result.headers?.location) return reply.send();
-    if (result.stream) return reply.send(result.stream);
-    if (result.raw) {
-      if (!reply.hasHeader("cache-control")) reply.header("cache-control", "private, max-age=60");
-      return reply.send(result.raw);
-    }
-    if ("error" in result.body && !result.body.requestId) result.body.requestId = request.id;
-    return reply.send(result.body);
-  }
-  const schema = { hide: true };
-  app.all("/api/*", { schema }, handle);
 }
 
 export function buildHost(deps: StudioDependencies, business: BusinessApp) {
@@ -158,6 +129,25 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   app.setErrorHandler(errorHandler);
+  // Drain a rejected upload briefly so an abrupt socket reset cannot swallow
+  // the 413 response. Never wait indefinitely on an unfinished chunked body.
+  app.addHook("onSend", async (request, reply, payload) => {
+    if (reply.statusCode !== 413) return payload;
+    reply.header("connection", "close");
+    const stream = request.raw;
+    if (!stream.complete && !stream.destroyed && !stream.readableEnded) {
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(finish, 200);
+        function finish() {
+          clearTimeout(timer);
+          stream.off("end", finish).off("close", finish);
+          resolve();
+        }
+        stream.once("end", finish).once("close", finish).resume();
+      });
+    }
+    return payload;
+  });
   const parseOptions = { sameSite: "lax" as const, decode: (value: string) => value };
   app.register(cookie, { parseOptions });
   app.register(rateLimit, { global: false });
@@ -168,7 +158,6 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
   const serveStatic = createStaticAssetHandler(workspacePath("apps/web/dist"));
   app.after(() => installAccess(app, deps));
   app.register(async api => {
-    // Keep request context when a route moves from the bridge to a native plugin.
     api.addHook("preHandler", (request, reply, done) => {
       if (!request.requestTarget?.isApi) return done();
       runWithRequestTrace(request.id, request.headers, end => {
@@ -203,7 +192,6 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
       return api.swagger();
     });
     api.register(registerCreationRoutes, business);
-    api.register(async bridge => installBridge(bridge, business));
     api.setNotFoundHandler(async (request, reply) => {
       const target = request.requestTarget;
       if (!target) return invalidTarget(request, reply);

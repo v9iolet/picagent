@@ -184,7 +184,7 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
       if (!check.rowCount) { await client.query("ROLLBACK"); return false; }
       if (action === "sync") {
         const reopened = await client.query(`UPDATE suite_workbench.viral_video_versions SET status='running',
-          submitted_at=$3,completed_at=NULL,error_code=NULL,error_message=NULL
+          submitted_at=$3,poll_job_key=NULL,completed_at=NULL,error_code=NULL,error_message=NULL
           WHERE id=$1 AND task_id=$2 AND status='failed' AND btrim(provider_task_id)<>'' AND provider_task_id ~ '[^[:space:]]'
             AND suite_id=$4 AND version_no=$5`, [v.id, v.taskId, v.submittedAt, v.suiteId, v.versionNo]);
         if (reopened.rowCount !== 1) { await client.query("ROLLBACK"); return false; }
@@ -201,6 +201,20 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
       await client.query("ROLLBACK");
       throw error;
     } finally { client.release(); }
+  }
+  async claimSubmission(id: string, claimed: boolean) {
+    const result = await this.pool.query(`UPDATE suite_workbench.viral_video_versions
+      SET submission_claimed=$2 WHERE id=$1 AND status='pending' AND submission_claimed<>$2`, [id, claimed]);
+    return result.rowCount === 1;
+  }
+  async pollKey(id: string): Promise<string | null> {
+    const result = await this.pool.query("SELECT poll_job_key FROM suite_workbench.viral_video_versions WHERE id=$1", [id]);
+    return result.rows[0]?.poll_job_key ?? null;
+  }
+  async changePollKey(id: string, previous: string | null, next: string) {
+    const result = await this.pool.query(`UPDATE suite_workbench.viral_video_versions SET poll_job_key=$3
+      WHERE id=$1 AND status='running' AND poll_job_key IS NOT DISTINCT FROM $2`, [id, previous, next]);
+    return result.rowCount === 1;
   }
   async markSubmitted(v: ViralVersion) {
     await this.pool.query(`UPDATE suite_workbench.viral_video_versions SET status='running',provider_task_id=$2,

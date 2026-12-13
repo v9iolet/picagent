@@ -86,6 +86,11 @@ test("共享商品规则按 Unicode 字符计数，区分缺失、超长与非�
   assert.equal(mixed.details.fieldErrors.usageDemoHighlights, "使用方法 / 动态演示亮点不能超过 1000 字");
   error(await app.inject(cards + "?limit=101"), 400, "INVALID_PAGINATION");
   error(await app.inject(cards + "?status=draft"), 400, "PRODUCT_CARD_INVALID_STATUS");
+  error(await app.inject(cards + "?status=published&status=all"), 400, "PRODUCT_CARD_INVALID_STATUS");
+  error(await app.inject(sessions + "?status=draft&status=all"), 400, "PRODUCT_ONBOARDING_INVALID_STATUS");
+  for (const base of [cards, sessions]) {
+    error(await app.inject(base + "/bad/images/bad/preview/other"), 404, "NOT_FOUND");
+  }
   error(await app.inject({ method: "POST", url: sessions, payload: {
     txtFiles: [{ filename: "说明.txt", content: "参数\u0000" }],
   } }), 400, "PRODUCT_ONBOARDING_TXT_INVALID_UTF8");

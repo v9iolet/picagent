@@ -17,11 +17,11 @@ function offset(value: number, min: number, max = Number.MAX_SAFE_INTEGER) {
 
 export const productCardListSchema = z.object({
   keyword: z.string().trim().default(""),
-  status: z.string().trim().pipe(z.enum([...PRODUCT_CARD_STATUSES, "all"], "PRODUCT_CARD_INVALID_STATUS")).default("published"),
+  status: z.string("PRODUCT_CARD_INVALID_STATUS").trim().pipe(z.enum([...PRODUCT_CARD_STATUSES, "all"], "PRODUCT_CARD_INVALID_STATUS")).default("published"),
   limit: offset(24, 1, 100), offset: offset(0, 0),
 });
 export const onboardingListSchema = z.object({
-  status: z.string().trim().pipe(z.enum([...PRODUCT_ONBOARDING_STATUSES, "all"], "PRODUCT_ONBOARDING_INVALID_STATUS")).default("all"),
+  status: z.string("PRODUCT_ONBOARDING_INVALID_STATUS").trim().pipe(z.enum([...PRODUCT_ONBOARDING_STATUSES, "all"], "PRODUCT_ONBOARDING_INVALID_STATUS")).default("all"),
   limit: offset(20, 1, 100), offset: offset(0, 0),
 });
 

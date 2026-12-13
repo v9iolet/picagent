@@ -146,6 +146,7 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
       if (other.taskId === row.taskId && (other.versionNo > row.versionNo ||
           other.status === "pending" || other.status === "running")) return false;
     }
+    this.pollKeys.delete(v.id);
     this.versions.set(v.id, { ...row, status: "running", submittedAt: v.submittedAt,
       completedAt: null, errorCode: null, errorMessage: null });
     try {
@@ -174,6 +175,21 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
       }, run);
       if (resumed) return;
     }
+  }
+  private readonly claims = new Set<string>();
+  private readonly pollKeys = new Map<string, string>();
+
+  async claimSubmission(id: string, claimed: boolean) {
+    if (this.versions.get(id)?.status !== "pending" || this.claims.has(id) === claimed) return false;
+    if (claimed) this.claims.add(id);
+    else this.claims.delete(id);
+    return true;
+  }
+  async pollKey(id: string) { return this.pollKeys.get(id) ?? null; }
+  async changePollKey(id: string, previous: string | null, next: string) {
+    if (this.versions.get(id)?.status !== "running" || (this.pollKeys.get(id) ?? null) !== previous) return false;
+    this.pollKeys.set(id, next);
+    return true;
   }
   async markSubmitted(v: ViralVersion) {
     if (this.versions.get(v.id)?.status === "pending") Object.assign(this.versions.get(v.id)!, {

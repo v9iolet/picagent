@@ -4,7 +4,8 @@ import { loadServerConfig } from "@picagent/core/config";
 import { initializeObservability, shutdownObservability } from "@picagent/core/observability";
 import { BullMQQueueAdapter } from "@picagent/core/queue/bullmq";
 import { queueNames } from "@picagent/core/queue/runtime";
-import { MinioEndpointClient, MinioStorage } from "@picagent/core/storage/minio-storage";
+import { VibeApiVideoProvider } from "@picagent/core/providers/vibeapi-video-provider";
+import { createPublicMediaClient, MinioEndpointClient, MinioStorage } from "@picagent/core/storage/minio-storage";
 
 import { createPostgresStudio } from "@picagent/core/services/postgres-studio";
 import { createStudioServices } from "@picagent/core/services/studio-services";
@@ -17,9 +18,13 @@ const pool = new Pool({ ...config.postgres, max: Number(process.env.PG_POOL_MAX)
 let queue: BullMQQueueAdapter | undefined;
 try {
   await pool.query("SELECT 1");
-  const storage = new MinioStorage(new MinioEndpointClient(config.minio), config.minio.bucket, 300, config.minio.legacyBucket);
+  const storage = new MinioStorage(new MinioEndpointClient(config.minio), config.minio.bucket, 300, config.minio.legacyBucket, createPublicMediaClient(config.minio));
   queue = await BullMQQueueAdapter.connect(config.queue);
-  createStudioServices({ ...createPostgresStudio(pool, storage), queue }, "worker");
+  const { viral } = createStudioServices({
+    ...createPostgresStudio(pool, storage), queue, videoProvider: new VibeApiVideoProvider(),
+    videoPollIntervalMs: config.videoPollIntervalMs, videoTaskTimeoutMs: config.videoTaskTimeoutMs,
+  }, "worker");
+  await viral.resumeInFlightViralVideoTasks();
   await queue.startWorkers();
   const stop = new Promise<void>(resolve => {
     process.once("SIGINT", () => resolve());

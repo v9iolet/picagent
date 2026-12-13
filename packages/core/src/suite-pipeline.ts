@@ -287,7 +287,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
             templateVersionId: structureTemplate.templateVersionId,
             dynamicInput: Object.fromEntries(Object.entries(dynamicInput).filter(([key]) => allowed.has(key))),
             humanInput: {},
-            useOriginalImages: resumePhase !== "base_refining",
+            useOriginalImages: resumePhase !== "base_refining" && !refined,
         }, last);
         checkResponse(planResponse, "STRUCTURE_PLAN_FAILED");
         const planAttemptId = String(asRecord(dataOf(planResponse)).attemptId ?? "");

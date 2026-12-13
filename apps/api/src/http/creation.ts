@@ -56,8 +56,8 @@ export function input(body?: z.ZodType, errors: InputError = "INVALID_REQUEST_BO
       if (!request.validationError) return;
       const issue = request.validationError.validation?.[0];
       const field = issue?.instancePath.split("/")[1] ?? "";
-      if (issue?.message && Object.hasOwn(errorMessages, issue.message)) return sendResult(reply, fail(issue.message));
-      const code = typeof errors === "string" ? errors : errors[field] ?? errors._ ?? "INVALID_REQUEST_BODY";
+      const code = issue?.message && Object.hasOwn(errorMessages, issue.message) ? issue.message
+        : typeof errors === "string" ? errors : errors[field] ?? errors._ ?? "INVALID_REQUEST_BODY";
       return sendResult(reply, fail(code, code === "STRUCTURE_PLAN_INVALID" ? 409 : 400));
     },
   };

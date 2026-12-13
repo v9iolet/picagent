@@ -1,7 +1,4 @@
 import { VIRAL_ORIGINAL_MAX_BYTES } from "@picagent/core/viral-video/limits";
-import { randomUUID } from "node:crypto";
-import type http from "node:http";
-import { errorMessages } from "@picagent/core/api-errors";
 
 // 普通 JSON 接口默认上限 1 MiB（覆盖提示词模板编辑、画布布局保存等常规文本请求）。
 export const DEFAULT_REQUEST_BODY_MAX_BYTES = 1 * 1024 * 1024;
@@ -48,74 +45,4 @@ const patterns = largeBodyRoutes.map(([method, url, limit]) => ({
 export function resolveRequestBodyLimit(method: string | undefined, pathname: string): number {
   const verb = method?.toUpperCase();
   return patterns.find(entry => entry.method === verb && entry.pattern.test(pathname))?.limit ?? DEFAULT_REQUEST_BODY_MAX_BYTES;
-}
-
-export async function readRequestBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer | null> {
-  const declaredLength = Number(req.headers["content-length"]);
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    req.resume();
-    return null;
-  }
-  const chunks: Buffer[] = [];
-  let totalBytes = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    totalBytes += buf.length;
-    if (totalBytes > maxBytes) {
-      chunks.length = 0;
-      req.resume();
-      return null;
-    }
-    chunks.push(buf);
-  }
-  return Buffer.concat(chunks);
-}
-
-export function writePayloadTooLarge(res: http.ServerResponse, req?: http.IncomingMessage): void {
-  const payload = Buffer.from(
-    JSON.stringify({
-      error: { code: "PAYLOAD_TOO_LARGE", message: errorMessages.PAYLOAD_TOO_LARGE },
-      requestId: randomUUID(),
-    }),
-    "utf8",
-  );
-  res.writeHead(413, {
-    "content-type": "application/json; charset=utf-8",
-    "content-length": String(payload.length),
-    connection: "close",
-  });
-  res.write(payload, () => {
-    if (!req || req.complete || req.destroyed) {
-      if (!res.writableEnded) res.end();
-      return;
-    }
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (!res.writableEnded) res.end();
-      if (!req.destroyed) req.destroy();
-    };
-    const timer = setTimeout(finish, 200);
-    timer.unref();
-    req.once("end", finish);
-    req.once("close", finish);
-    req.once("error", finish);
-    req.resume();
-  });
-}
-
-export async function readBoundedRequestBody(
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
-  pathname: string,
-): Promise<Buffer | null> {
-  const maxBytes = resolveRequestBodyLimit(req.method, pathname);
-  const body = await readRequestBody(req, maxBytes);
-  if (body === null) {
-    writePayloadTooLarge(res, req);
-    return null;
-  }
-  return body;
 }
