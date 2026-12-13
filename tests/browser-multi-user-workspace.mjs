@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import { MemoryModelSettingsRepository, ModelSettings } from "../server/model-settings.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryPlatformRepository } from "../server/repositories/memory-platform-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
+import { MemoryModelSettingsRepository, ModelSettings } from "@picagent/core/model-settings";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryPlatformRepository } from "@picagent/core/repositories/memory-platform-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
 import { fixture } from "./offline-auth-browser-fixture.mjs";
 import { productName, startGateway } from "./offline-workspace-gateway.mjs";
 
@@ -46,7 +46,7 @@ async function createAdminAssets(admin, url) {
     materialsCraft: "木质", audienceScenarios: "家用", packageContents: "本体" } });
   const suite = await post("/api/suites", { data: { name: "管理员素材" } });
   const image = await post("/api/suites/" + suite.id + "/input-images", { multipart: {
-    file: { name: "sample.jpg", mimeType: "image/jpeg", buffer: await readFile("public/assets/gan65-product.jpg") },
+    file: { name: "sample.jpg", mimeType: "image/jpeg", buffer: await readFile("apps/web/public/assets/gan65-product.jpg") },
   } });
   await post("/api/library/reverse-reference-assets", { data: {
     suiteId: suite.id, title: "管理员参考图", objectKey: image.originalObjectKey, mimeType: image.mimeType, promptSnapshot: { prompt: "棚拍" },
@@ -130,7 +130,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
     await goto(path);
     if (path === "/create/viral-video") await button(page, "陈默").waitFor();
     await page.getByLabel(label).fill("注册前草稿 " + path);
-    await page.getByLabel(upload, { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+    await page.getByLabel(upload, { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
     await image.waitFor();
     await page.reload();
     await image.waitFor();
@@ -141,7 +141,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await page.getByLabel("平台", { exact: true }).selectOption({ label: "Amazon" });
   const input = "1. 产品名称：随行杯\n2. 核心卖点：轻便保温，适合办公室使用";
   await brief.fill(input);
-  await page.getByLabel("上传商品原图").setInputFiles("public/assets/gan65-product.jpg");
+  await page.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await image.waitFor();
   await page.reload();
   await image.waitFor();

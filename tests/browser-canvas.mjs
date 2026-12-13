@@ -1,4 +1,4 @@
-// Run with npx tsx --test tests/browser-canvas.mjs. All application data and generation are local.
+// Run with pnpm exec tsx --conditions=development --test tests/browser-canvas.mjs. All application data and generation are local.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { offlineCanvas, seedGeneratedCanvas, cardDescription, longStyle } from "./offline-canvas-fixture.mjs";
@@ -162,7 +162,7 @@ test("生图画布：新建、上传、绑定、选择 2K 后用选定尺寸出�
 
   const fileChooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "上传商品图", exact: true }).click();
-  await (await fileChooser).setFiles("public/assets/gan65-product.jpg");
+  await (await fileChooser).setFiles("apps/web/public/assets/gan65-product.jpg");
   await page.getByRole("heading", { name: "原图 1", exact: true }).waitFor();
   await page.getByRole("button", { name: "新建任务卡" }).click();
   const modal = page.getByRole("dialog", { name: "自由新增画布任务卡" });
@@ -486,7 +486,7 @@ test("创作画布：没有商品原图时上传依据图并完成商品还原",
   await dialog.getByText("当前图片没有商品原图，请上传一张依据图。").waitFor();
   const restore = dialog.getByRole("button", { name: "还原商品", exact: true });
   assert.equal(await restore.isDisabled(), true);
-  await dialog.getByLabel("上传", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+  await dialog.getByLabel("上传", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
   const preview = dialog.getByRole("img", { name: "已上传的商品外观依据图" });
   await preview.waitFor();
   await preview.evaluate((image) => image.decode());

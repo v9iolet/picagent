@@ -1,8 +1,8 @@
 .git
 .env
 .env.*
-node_modules
-dist
+**/node_modules
+**/dist
 dist-server/
 build
 coverage
@@ -13,7 +13,7 @@ artifacts
 .playwright-cli
 playwright-report
 test-results
-*.tsbuildinfo
+**/*.tsbuildinfo
 tests/
 docs/
 prompt/

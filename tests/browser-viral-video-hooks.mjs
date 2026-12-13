@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { buffer } from "node:stream/consumers";
 import test from "node:test";
-import { createServer } from "vite";
+import { createServer } from "./offline-vite.mjs";
 import { chromium } from "playwright";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { randomUUID } from "node:crypto";
-import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) => {
   const viralVideoRepository = new MemoryViralVideoRepository();

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { parsePromptMarkdown } from "../server/prompt-library.js";
-import type { LlmClient } from "../server/types.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { parsePromptMarkdown } from "@picagent/core/prompt-library";
+import type { LlmClient } from "@picagent/core/types";
 
 const planMarkdown = `## 验证计划\n\n\`\`\`text\n- 商品名称（必填）：\n请输出套图计划。\n\`\`\``;
 

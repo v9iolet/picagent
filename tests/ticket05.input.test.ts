@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"; import test from "node:test";
-import { compactInput, fillEmptyFromSelected, inputForTemplate, planTemplateScope, preferredPlanTemplate, updatePromptInputValue } from "../src/features/plan/plan-input.js";
+import { compactInput, fillEmptyFromSelected, inputForTemplate, planTemplateScope, preferredPlanTemplate, updatePromptInputValue } from "@picagent/web/features/plan/plan-input.ts";
 const template:any={inputSchema:[{key:"product_name",order:1,defaultValue:"默认"},{key:"selling_points",order:2},{key:"count",order:0,defaultValue:3}]};
 test("template switch keeps common keys, drops stale keys and uses schema order/defaults",()=>{assert.deepEqual(inputForTemplate(template,{product_name:"人工",stale:"删除"}),{count:3,product_name:"人工",selling_points:""});});
 test("autofill uses selected structured fields only and never overwrites human input",()=>{assert.deepEqual(fillEmptyFromSelected({product_name:"人工",selling_points:""},template,[{fieldValues:{product_name:"资料",selling_points:"可见外观",unknown:"x"}} as any]),{product_name:"人工",selling_points:"可见外观"});});

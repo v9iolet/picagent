@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryCategoryPromptRepository } from "../server/repositories/memory-category-prompt-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { materializeCategoryPlanItems } from "../server/suite-task-prompt.js";
-import type { CategoryPromptRequest, PlanSnapshot } from "../server/types.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryCategoryPromptRepository } from "@picagent/core/repositories/memory-category-prompt-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { materializeCategoryPlanItems } from "@picagent/core/suite-task-prompt";
+import type { CategoryPromptRequest, PlanSnapshot } from "@picagent/core/types";
 
 class ConflictingPlanRepository extends MemoryPlanRepository {
   private injected = false;

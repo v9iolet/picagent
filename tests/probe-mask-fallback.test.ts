@@ -17,7 +17,7 @@ const mockSettings = `
 
 function runProbe(mockFetch: string, args: string[]) {
   return spawnSync(process.execPath, [
-    "--import", "tsx", "--import", `data:text/javascript,${encodeURIComponent(mockSettings + mockFetch)}`,
+    "--conditions=development", "--import", "tsx", "--import", `data:text/javascript,${encodeURIComponent(mockSettings + mockFetch)}`,
     "scripts/probe-mask-fallback.ts", ...args,
   ], {
     encoding: "utf8", timeout: 10_000,

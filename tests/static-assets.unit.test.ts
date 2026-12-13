@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createStaticAssetHandler, resolveStaticAsset } from "../server/http/static-assets.js";
+import { createStaticAssetHandler, resolveStaticAsset } from "@picagent/api/http/static-assets";
 
 async function fixture(t: test.TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "picagent-static-"));

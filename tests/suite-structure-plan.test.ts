@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { structurePlanDynamicInput } from "../src/features/plan/plan-input.js";
-import type { PlanSnapshot } from "../server/types.js";
-import { DEFAULT_SUITE_CATEGORY_GROUPS, SMART_SUITE_STRUCTURE_PRESET } from "../shared/suite-categories.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { structurePlanDynamicInput } from "@picagent/web/features/plan/plan-input.ts";
+import type { PlanSnapshot } from "@picagent/core/types";
+import { DEFAULT_SUITE_CATEGORY_GROUPS, SMART_SUITE_STRUCTURE_PRESET } from "@picagent/shared/suite-categories";
 
 const image = Buffer.from("image");
 const dynamicInput = {

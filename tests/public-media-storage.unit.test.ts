@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSuiteStudioApp } from "../server/app.js";
-import { loadServerConfig } from "../server/config.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { createPublicMediaClient, MinioEndpointClient, MinioStorage } from "../server/storage/minio-storage.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { loadServerConfig } from "@picagent/core/config";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { createPublicMediaClient, MinioEndpointClient, MinioStorage } from "@picagent/core/storage/minio-storage";
 
 test("validates public HTTPS endpoints and signs MinIO media URLs offline", async (t) => {
   const original = { ...process.env };

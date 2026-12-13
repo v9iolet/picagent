@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { parsePromptMarkdown } from "../server/prompt-library.js";
-import type { LibraryResource } from "../server/types.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { parsePromptMarkdown } from "@picagent/core/prompt-library";
+import type { LibraryResource } from "@picagent/core/types";
 
 const now = "2026-08-24T00:00:00.000Z";
 function resource(overrides: Partial<LibraryResource> = {}): LibraryResource {
@@ -91,9 +91,9 @@ test("template copy endpoint returns only a published template from the requeste
 });
 
 test("workbench exposes separate image assets and prompt templates navigation pages", async () => {
-  const shell = await readFile(new URL("../src/components/AppShell.tsx", import.meta.url), "utf8");
-  const imagesPage = await readFile(new URL("../src/pages/ImageAssetsPage.tsx", import.meta.url), "utf8");
-  const templatesPage = await readFile(new URL("../src/pages/PromptTemplatesPage.tsx", import.meta.url), "utf8");
+  const shell = await readFile(new URL("../apps/web/src/components/AppShell.tsx", import.meta.url), "utf8");
+  const imagesPage = await readFile(new URL("../apps/web/src/pages/ImageAssetsPage.tsx", import.meta.url), "utf8");
+  const templatesPage = await readFile(new URL("../apps/web/src/pages/PromptTemplatesPage.tsx", import.meta.url), "utf8");
   assert.match(shell, /图片库/);
   assert.match(shell, /\/assets/);
   assert.match(shell, /模板库/);

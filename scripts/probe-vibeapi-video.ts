@@ -1,12 +1,12 @@
 /** Read-only by default. Pass --execute to submit one text-to-video task. */
-import { runWithRequestActor } from "../server/auth/request-actor.js";
+import { runWithRequestActor } from "@picagent/core/auth/request-actor";
 import { setTimeout as wait } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { Pool } from "pg";
-import { defaultVideoOptions } from "../shared/model-settings.js";
-import { loadServerConfig } from "../server/config.js";
-import { ModelSettings, PostgresModelSettingsRepository } from "../server/model-settings.js";
-import { VibeApiVideoProvider } from "../server/providers/vibeapi-video-provider.js";
+import { defaultVideoOptions } from "@picagent/shared/model-settings";
+import { loadServerConfig } from "@picagent/core/config";
+import { ModelSettings, PostgresModelSettingsRepository } from "@picagent/core/model-settings";
+import { VibeApiVideoProvider } from "@picagent/core/providers/vibeapi-video-provider";
 
 async function probe() {
   const { values } = parseArgs({ options: { "dry-run": { type: "boolean" }, execute: { type: "boolean" } } });

@@ -1,22 +1,22 @@
-// Run with: npx tsx --test tests/browser-suite-progress.mjs (offline, in-memory only)
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-suite-progress.mjs (offline, in-memory only)
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { dispatchInputImageUpload } from "../server/multipart.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryCategoryPromptRepository } from "../server/repositories/memory-category-prompt-repository.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { DETAIL_CATEGORIES } from "../shared/suite-categories.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { dispatchInputImageUpload } from "@picagent/api/multipart";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryCategoryPromptRepository } from "@picagent/core/repositories/memory-category-prompt-repository";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { DETAIL_CATEGORIES } from "@picagent/shared/suite-categories";
 
-const PHOTO_PATH = "public/assets/gan65-product.jpg";
+const PHOTO_PATH = "apps/web/public/assets/gan65-product.jpg";
 const LAST_SUITE_STORAGE_KEY = "picagent:suite-studio:last-suite-id:offline";
 
 async function offlineProgressFixture(t, { imageGate, copyGate, providerEdit, imageRetryDelayMs = 0, interceptApi } = {}) {

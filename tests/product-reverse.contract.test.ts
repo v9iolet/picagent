@@ -1,14 +1,14 @@
-import { canvasExcludedBatch } from "../shared/canvas-origin.js";
+import { canvasExcludedBatch } from "@picagent/shared/canvas-origin";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryReverseRepository } from "../server/repositories/memory-reverse-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import type { ReversePlan } from "../server/types.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryReverseRepository } from "@picagent/core/repositories/memory-reverse-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import type { ReversePlan } from "@picagent/core/types";
 
 const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const pngBytes = Buffer.from(pngBase64, "base64");
@@ -234,7 +234,7 @@ test("legacy reverse plan canvas-imports stays idempotent and rejects replica, A
 });
 
 test("ReversePage is read-only with upgrade banner and WorkbenchBoardPage skips polling for studio-managed suites", async () => {
-  const reversePage = await readFile("src/pages/ReversePage.tsx", "utf8");
+  const reversePage = await readFile("apps/web/src/pages/ReversePage.tsx", "utf8");
   assert.match(reversePage, /爆品图反推已升级为爆品图复刻/);
   assert.match(reversePage, /\/create\/replica/);
   assert.match(reversePage, /canvas-imports/);
@@ -248,7 +248,7 @@ test("ReversePage is read-only with upgrade banner and WorkbenchBoardPage skips 
   assert.doesNotMatch(reversePage, /"PATCH"/);
   assert.doesNotMatch(reversePage, /api<Plan>\("\/api\/reverse-plans"/);
 
-  const workbenchPage = await readFile("src/pages/WorkbenchBoardPage.tsx", "utf8");
+  const workbenchPage = await readFile("apps/web/src/pages/WorkbenchBoardPage.tsx", "utf8");
   for (const origin of ["replica", "aplus", "viral_video"]) assert.ok(canvasExcludedBatch(origin));
   for (const origin of [undefined, "canvas", "suite_studio"]) assert.equal(canvasExcludedBatch(origin), undefined);
   assert.match(workbenchPage, /const studioManaged = Boolean\(canvasExcludedBatch\(workbench\?\.suite\.origin\)\)/);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createModelChannelNetwork } from "../server/providers/model-channel-network.js";
+import { createModelChannelNetwork } from "@picagent/core/providers/model-channel-network";
 
 test("仅小写 true 放行内网，放行仍禁止自动重定向", async () => {
   const old = process.env.MODEL_ALLOW_PRIVATE_BASE_URL;

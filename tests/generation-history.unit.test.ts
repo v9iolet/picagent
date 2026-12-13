@@ -9,7 +9,7 @@ import {
   resolveCardCount,
   resolveItemStatus,
   type GenerationHistoryFeedItem,
-} from "../src/components/generation-history/history-model.js";
+} from "@picagent/web/components/generation-history/history-model.ts";
 
 function makeItem(
   id: string,

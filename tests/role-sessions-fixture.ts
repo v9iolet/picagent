@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { AuthService, loadAuthServiceOptionsFromEnv } from "../server/auth/auth-service.js";
-import { hashPassword } from "../server/auth/password.js";
-import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
+import { AuthService, loadAuthServiceOptionsFromEnv } from "@picagent/core/auth/auth-service";
+import { hashPassword } from "@picagent/core/auth/password";
+import { MemoryAuthRepository } from "@picagent/core/repositories/memory-auth-repository";
 
-import type { AuthRepository } from "../server/auth/types.js";
+import type { AuthRepository } from "@picagent/core/auth/types";
 
 export async function createRoleSessions(repo: AuthRepository = new MemoryAuthRepository()) {
   const password = "fixture-password";

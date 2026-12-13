@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { AuthService, loadAuthServiceOptionsFromEnv } from "../server/auth/auth-service.js";
-import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
+import { AuthService, loadAuthServiceOptionsFromEnv } from "@picagent/core/auth/auth-service";
+import { MemoryAuthRepository } from "@picagent/core/repositories/memory-auth-repository";
 import test from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   getCurrentActor, resolveRequestActor, requireAdminActor, requireAuthenticatedActor, runWithOwnerUserId, runWithRequestActor, workspaceOwnerId,
-} from "../server/auth/request-actor.js";
+} from "@picagent/core/auth/request-actor";
 
 test("并发请求、微任务与请求返回后的异步步骤保留各自的不可变身份", async () => {
   const pending = ["A", "B"].map(userId => {

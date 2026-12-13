@@ -3,12 +3,12 @@ import test from "node:test";
 import { buffer } from "node:stream/consumers";
 import sharp from "sharp";
 import { randomUUID } from "node:crypto";
-import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { parseHookVideo } from "../server/viral-video/hook-media.js";
+import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { parseHookVideo } from "@picagent/core/viral-video/hook-media";
 
 function box(type: string, ...data: Buffer[]) {
   const header = Buffer.alloc(8);

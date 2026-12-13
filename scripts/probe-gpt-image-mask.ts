@@ -1,12 +1,12 @@
-import { runWithRequestActor } from "../server/auth/request-actor.js";
+import { runWithRequestActor } from "@picagent/core/auth/request-actor";
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { Pool } from "pg";
 import sharp from "sharp";
-import { loadPostgresConfig } from "../server/config.js";
-import { ModelSettings, PostgresModelSettingsRepository } from "../server/model-settings.js";
+import { loadPostgresConfig } from "@picagent/core/config";
+import { ModelSettings, PostgresModelSettingsRepository } from "@picagent/core/model-settings";
 
 const ENDPOINT = "https://omyai.vip/v1/images/edits";
 const MODEL = "gpt-image-2.5-flare-special";

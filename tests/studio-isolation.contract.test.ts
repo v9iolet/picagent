@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
 import assert from "node:assert/strict";
-import { enforceWorkspaceContext, runWithOwnerUserId, runWithRequestActor, workspaceOwnerId } from "../server/auth/request-actor.js";
+import { enforceWorkspaceContext, runWithOwnerUserId, runWithRequestActor, workspaceOwnerId } from "@picagent/core/auth/request-actor";
 import test from "node:test";
 import { exerciseStudioIsolation } from "./studio-isolation-fixture.js";
 

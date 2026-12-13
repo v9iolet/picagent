@@ -1,16 +1,16 @@
 import { fixture } from "./offline-auth-browser-fixture.mjs";
-import { runWithOwnerUserId } from "../server/auth/request-actor.js";
-import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
-import { emptyProductCardFields } from "../shared/product-card.js";
-import { MemoryPlatformRepository } from "../server/repositories/memory-platform-repository.js";
-import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
+import { runWithOwnerUserId } from "@picagent/core/auth/request-actor";
+import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
+import { emptyProductCardFields } from "@picagent/shared/product-card";
+import { MemoryPlatformRepository } from "@picagent/core/repositories/memory-platform-repository";
+import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
 import { createRoleSessions } from "./role-sessions-fixture.js";
-import { MemoryModelSettingsRepository, ModelSettings } from "../server/model-settings.js";
+import { MemoryModelSettingsRepository, ModelSettings } from "@picagent/core/model-settings";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { sanitizeNextPath } from "../src/context/AuthContext.tsx";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { sanitizeNextPath } from "@picagent/web/context/AuthContext.tsx";
 
 test("登录回跳只接受站内路径，保留业务页的查询参数和锚点", () => {
   for (const path of [null, "", "assets", "https://example.org", "//example.org", "/\\example.org",
@@ -591,11 +591,11 @@ test("访客预览仅访问公开接口，五个入口刷新、登录认领与�
       await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
     }
     await page.getByLabel(label).fill("测试草稿 " + path);
-    await page.getByLabel(upload, { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+    await page.getByLabel(upload, { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
     await image.waitFor();
     if (path === "/create/suite") {
       const tight = "gan65-product-tight.jpg";
-      await page.getByLabel(upload, { exact: true }).setInputFiles("public/assets/" + tight);
+      await page.getByLabel(upload, { exact: true }).setInputFiles("apps/web/public/assets/" + tight);
       const thumbnails = page.locator(".ss-thumb");
       await thumbnails.filter({ has: page.getByAltText(tight, { exact: true }) })
         .dragTo(thumbnails.filter({ has: image }));

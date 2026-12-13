@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { createGenerationActions, createIdempotencyKey, suiteApi } from "../src/api/client.js";
+import { createGenerationActions, createIdempotencyKey, suiteApi } from "@picagent/web/api/client.ts";
 
 test("creates unique idempotency keys without crypto.randomUUID", () => {
   const first = createIdempotencyKey({});

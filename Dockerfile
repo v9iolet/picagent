@@ -1,25 +1,30 @@
-FROM node:22-alpine AS builder
-
+FROM node:22-alpine AS workspace
 WORKDIR /app
+RUN corepack enable
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages/shared/package.json packages/shared/
+COPY packages/core/package.json packages/core/
+COPY apps/api/package.json apps/api/
+COPY apps/worker/package.json apps/worker/
+COPY apps/web/package.json apps/web/
 
-COPY package.json package-lock.json ./
-RUN npm ci --include=dev
+FROM workspace AS builder
+RUN pnpm install --frozen-lockfile
 COPY . .
-RUN npm run build
+RUN pnpm build
 
-FROM node:22-alpine AS runner
-
-WORKDIR /app
+FROM workspace AS runner
 ENV NODE_ENV=production
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/dist-server ./dist-server
-COPY --from=builder /app/db/migrations ./db/migrations
+RUN pnpm --filter @picagent/api... install --prod --frozen-lockfile
+COPY --from=builder /app/packages/shared/dist packages/shared/dist
+COPY --from=builder /app/packages/core/dist packages/core/dist
+COPY --from=builder /app/apps/api/dist apps/api/dist
+COPY --from=builder /app/apps/web/dist apps/web/dist
+COPY --from=builder /app/db/migrations db/migrations
 
 ENV HOST=0.0.0.0
 ENV PORT=3001
 EXPOSE 3001
 EXPOSE 9464
 
-CMD ["node", "dist-server/server/index.js"]
+CMD ["node", "apps/api/dist/index.js"]

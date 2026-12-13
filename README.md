@@ -4,14 +4,17 @@
 
 ## 本地运行
 
-按 `.env.example` 在 `.env` 中配置 PostgreSQL 与 MinIO 连接信息：
+使用 Node.js 22.18+ 或 24，在仓库根目录按 `.env.example` 配置 `.env` 中的 PostgreSQL 与 MinIO 连接。Corepack 会读取 `package.json` 中锁定的 pnpm 版本。
 
 ```bash
-npm install
-npm run api
+corepack enable
+pnpm install --frozen-lockfile
+pnpm dev:api
 # 在另一个终端启动前端开发服务
-npm run dev -- --host 127.0.0.1 --port 5173
+pnpm dev:web --host 127.0.0.1 --port 5173
 ```
+
+前端默认把 `/api` 转发到 `http://127.0.0.1:3001`。如果 API 使用其他端口，启动前端时设置 `VITE_API_PROXY_TARGET`。独立的 `pnpm dev:worker` 目前只校验配置、等待停机信号，任务仍由 API 进程执行。
 
 启动后，在左侧导航「配置 → 渠道」添加 OpenAI 兼容协议渠道、API Key 与模型 ID（勾选生图 / 多模态能力并按账号分组调整支持的分辨率与比例），随后在「偏好设置」选择默认生图模型与默认多模态视觉模型。
 
@@ -39,25 +42,35 @@ npm run dev -- --host 127.0.0.1 --port 5173
 ## 校验与构建
 
 ```bash
-npm run typecheck
-npm run build
-npx tsx --test tests/*.test.ts
-npm run test:pg
+pnpm check:boundaries
+pnpm typecheck
+pnpm build
+pnpm test
+# 使用独立测试库运行迁移、平台及认证契约
+PG_DATABASE=picagent_test pnpm test:pg
+# 首次运行浏览器测试前安装 Chromium
+pnpm exec playwright install chromium
+pnpm test:e2e
 ```
+
+`packages/shared` 是浏览器与服务端共用的契约和工具。`apps/web` 和 `packages/core` 都只依赖这个工作区包。`apps/api`、`apps/worker` 还依赖 `packages/core`。跨包导入使用 `@picagent/shared/model-settings` 这样的子路径。开发和离线测试加载源码，生产使用各包的 `dist/`。单独跑源码测试时可执行 `pnpm exec tsx --conditions=development --test tests/auth-service.unit.test.ts`。
+
+`pnpm test` 执行全部 Node 测试文件，真实 PostgreSQL 用例默认跳过，由 `pnpm test:pg` 启用。单票测试仍可使用 `pnpm test:ticket02` 和 `pnpm test:ticket05`。提示词与数据脚本保留 `pnpm import-prompts --dry-run`、`pnpm seed:demo` 和 `pnpm seed:validation-rag`，相对路径以仓库根目录为准。
 
 ## 生产部署
 
-在项目根目录准备好 PostgreSQL、MinIO 的环境变量或 `.env`，使用与 Dockerfile 一致的 Node.js 22 构建并启动服务。
+在项目根目录准备 PostgreSQL、MinIO 的环境变量或 `.env`。
 
 ```bash
-npm ci --include=dev
-npm run build
-NODE_ENV=production npm start
+corepack enable
+pnpm install --frozen-lockfile
+pnpm build
+NODE_ENV=production pnpm start
 ```
 
-`npm run build` 将前端页面和静态资源写入 `dist/`，随后调用 `npm run build:server`，将服务端和共享模块编译到 `dist-server/`。单独更新服务端时可只运行 `npm run build:server`。`npm start` 执行 `node dist-server/server/index.js`，启动时读取 `db/migrations/` 执行迁移，并在同一端口提供 API 和前端页面。默认端口为 3001，健康检查路径 `/api/health` 需要有效会话。无需登录的 HTTP 存活探针可使用 `GET /api/auth/session`。
+`pnpm build` 按 TypeScript 项目引用顺序编译共享包与服务端各包，再由 Vite 将前端写入 `apps/web/dist/`。单独更新服务端可运行 `pnpm build:server`。`pnpm start` 执行 `node apps/api/dist/index.js`，启动时读取根目录的 `db/migrations/`，并在同一端口提供 API 和前端页面。默认端口为 3001，健康检查路径 `/api/health` 需要有效会话。无需登录的 HTTP 存活探针可使用 `GET /api/auth/session`。
 
-也可以从项目根目录构建多阶段 Docker 镜像。第一阶段 `builder` 安装构建依赖并完成前后端编译，第二阶段 `runner` 通过 `npm ci --omit=dev` 安装生产依赖，复制两个产物目录和数据库迁移。容器默认以 `NODE_ENV=production` 启动。
+也可以在根目录构建 Docker 镜像。运行阶段只安装 API 及其工作区依赖的生产依赖，复制编译产物和数据库迁移。容器默认以 `NODE_ENV=production` 启动。
 
 ```bash
 docker build -t picagent-studio .

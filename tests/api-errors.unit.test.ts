@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { errorMessages, fail } from "../server/api-errors.js";
-import { mergeErrorCatalogs } from "../server/errors/merge-error-catalogs.js";
+import { errorMessages, fail } from "@picagent/core/api-errors";
+import { mergeErrorCatalogs } from "@picagent/core/errors/merge-error-catalogs";
 
 // Public error codes and messages before the domain split.
 const existingMessages = {

@@ -1,17 +1,17 @@
-import type { AuthRepository } from "../server/auth/types.js";
-import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import type { AuthRepository } from "@picagent/core/auth/types";
+import { MemoryAuthRepository } from "@picagent/core/repositories/memory-auth-repository";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { Client, type QueryResultRow } from "pg";
-import { AuthService, loadAuthServiceOptionsFromEnv } from "../server/auth/auth-service.js";
-import { hashCaptchaCode } from "../server/auth/captcha.js";
-import { loadPostgresConfig } from "../server/config.js";
-import { PostgresAuthRepository } from "../server/repositories/postgres-auth-repository.js";
+import { AuthService, loadAuthServiceOptionsFromEnv } from "@picagent/core/auth/auth-service";
+import { hashCaptchaCode } from "@picagent/core/auth/captcha";
+import { loadPostgresConfig } from "@picagent/core/config";
+import { PostgresAuthRepository } from "@picagent/core/repositories/postgres-auth-repository";
 
 const skip = process.env.PG_CONTRACT_TEST !== "1";
 const migration = new URL("../db/migrations/054_admin_auth_and_captcha.sql", import.meta.url);

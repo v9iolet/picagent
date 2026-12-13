@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { VIRAL_MARKETS } from "../shared/viral-video.js";
+import { VIRAL_MARKETS } from "@picagent/shared/viral-video";
 import sharp from "sharp";
-import type { CreatorPage, CreatorView } from "../shared/viral-video-creators.js";
-import { ModelSettings, type ModelSettingsState } from "../server/model-settings.js";
-import { dataOf, type AppResponse } from "../server/api-response.js";
-import { resolveRequestBodyLimit, DEFAULT_REQUEST_BODY_MAX_BYTES } from "../server/request-body-limit.js";
+import type { CreatorPage, CreatorView } from "@picagent/shared/viral-video-creators";
+import { ModelSettings, type ModelSettingsState } from "@picagent/core/model-settings";
+import { dataOf, type AppResponse } from "@picagent/core/api-response";
+import { resolveRequestBodyLimit, DEFAULT_REQUEST_BODY_MAX_BYTES } from "@picagent/api/request-body-limit";
 import { creatorFixture, form, base } from "./viral-video-creator-fixture.js";
 
 function data<T>(response: AppResponse, status = 200) {
@@ -26,7 +26,7 @@ test("系统达人按市场筛选和 UUID 分页，各预设的静态肖像可�
   }
   for (const [i, row] of all.items.entries()) {
     assert.equal(row.imageUrl, `/viral-video/creators/portrait-${i + 1}.webp`);
-    const meta = await sharp(await readFile("public" + row.imageUrl)).metadata();
+    const meta = await sharp(await readFile("apps/web/public" + row.imageUrl)).metadata();
     assert.equal(meta.format, "webp", row.imageUrl);
     assert.equal(meta.pages ?? 1, 1, row.imageUrl);
     assert.deepEqual([meta.width, meta.height], [600, 800], row.imageUrl);

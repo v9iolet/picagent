@@ -1,25 +1,25 @@
-// Run with: npx tsx --test tests/browser-suite-studio.mjs (no DB, credentials, or external requests).
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-suite-studio.mjs (no DB, credentials, or external requests).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import { createServer } from "vite";
+import { createServer } from "./offline-vite.mjs";
 import { chromium } from "playwright";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryCategoryPromptRepository } from "../server/repositories/memory-category-prompt-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { DETAIL_CATEGORIES } from "../shared/suite-categories.js";
-import { defaultDetailSizePresets } from "../shared/aplus.js";
-import { ImageEditorService, MemoryImageEditorRepository } from "../server/image-editor.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import { readZipEntries } from "../server/zip.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryCategoryPromptRepository } from "@picagent/core/repositories/memory-category-prompt-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { DETAIL_CATEGORIES } from "@picagent/shared/suite-categories";
+import { defaultDetailSizePresets } from "@picagent/shared/aplus";
+import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { readZipEntries } from "@picagent/core/zip";
 
 async function offlineStudio(structureTemplate = "general-structure-plan-groups.md") {
-  const sample = await readFile("public/assets/gan65-product.jpg");
+  const sample = await readFile("apps/web/public/assets/gan65-product.jpg");
   const prompts = new MemoryPromptRepository();
   for (const name of [
     "general-base-refine.md",
@@ -371,7 +371,7 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   assert.equal(rootTokens.accent, "#18181b", `Global --accent must stay #18181b (not overridden by product-reverse.css), got ${rootTokens.accent}`);
   assert.equal(rootTokens.bg, "#fafafa", `Global --bg must stay #fafafa, got ${rootTokens.bg}`);
   await page.screenshot({ path: "tests/browser/suite-studio-empty.png" });
-  await page.getByLabel("上传商品原图").setInputFiles("public/assets/gan65-product.jpg");
+  await page.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await page.waitForURL(/\/create\/suite\/[^/]+$/);
   const suiteId = new URL(page.url()).pathname.split("/").pop();
   // Reopening an uploaded draft restores the server image on the same deep link.
@@ -651,7 +651,7 @@ test("旧版结构计划模板失败时显示中文发布指引", async (t) => {
   const page = await browser.newPage();
   page.setDefaultTimeout(8000);
   await page.goto(fixture.url + "create/suite");
-  await page.getByLabel("上传商品原图").setInputFiles("public/assets/gan65-product.jpg");
+  await page.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await page.waitForURL(/\/create\/suite\/[^/]+$/);
   await page.getByRole("button", { name: /^一键生成套图/ }).click();
   const batch = page.getByRole("region", { name: "生成批次" });

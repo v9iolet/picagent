@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { productNameFor } from "../shared/product-name.js";
+import { productNameFor } from "@picagent/shared/product-name";
 
 test("productNameFor extracts a value after numbered and unnumbered labels", () => {
   assert.equal(productNameFor("1. 产品名称：雷蛇毒蝰 V4 Pro\n2. 核心卖点：轻量"), "雷蛇毒蝰 V4 Pro");

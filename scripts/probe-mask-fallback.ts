@@ -1,4 +1,4 @@
-import { runWithRequestActor } from "../server/auth/request-actor.js";
+import { runWithRequestActor } from "@picagent/core/auth/request-actor";
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -6,14 +6,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { Pool } from "pg";
 import sharp from "sharp";
-import { defaultImageOptions } from "../shared/model-settings.js";
-import { loadPostgresConfig } from "../server/config.js";
-import { ImageEditorService, MemoryImageEditorRepository, type EditOperation, type ImageSource, type MaskSnapshot } from "../server/image-editor.js";
-import { ModelSettings, PostgresModelSettingsRepository } from "../server/model-settings.js";
-import { GptImageProvider } from "../server/providers/gpt-image-provider.js";
-import { requestImageEditorEdit } from "../server/providers/image-editor-provider.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import type { ImageProvider } from "../server/types.js";
+import { defaultImageOptions } from "@picagent/shared/model-settings";
+import { loadPostgresConfig } from "@picagent/core/config";
+import { ImageEditorService, MemoryImageEditorRepository, type EditOperation, type ImageSource, type MaskSnapshot } from "@picagent/core/image-editor";
+import { ModelSettings, PostgresModelSettingsRepository } from "@picagent/core/model-settings";
+import { GptImageProvider } from "@picagent/core/providers/gpt-image-provider";
+import { requestImageEditorEdit } from "@picagent/core/providers/image-editor-provider";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import type { ImageProvider } from "@picagent/core/types";
 
 const MODEL = "gpt-image-2.5-flare-special";
 const CHANNEL = "omyai-生图";

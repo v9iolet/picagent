@@ -2,21 +2,21 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createSuiteStudioApp, type AppResponse } from "../server/app.js";
-import { AuthService } from "../server/auth/auth-service.js";
+import { createSuiteStudioApp, type AppResponse } from "@picagent/api/app";
+import { AuthService } from "@picagent/core/auth/auth-service";
 import { createRoleSessions } from "./role-sessions-fixture.js";
-import { getCurrentActor, runWithRequestActor, resolveRequestActor, type RequestActor } from "../server/auth/request-actor.js";
-import { parsePromptMarkdown } from "../server/prompt-library.js";
-import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { creatorSeeds } from "../server/viral-video/creator-seeds.js";
-import { builtinHooks } from "../server/viral-video/hook-seeds.js";
+import { getCurrentActor, runWithRequestActor, resolveRequestActor, type RequestActor } from "@picagent/core/auth/request-actor";
+import { parsePromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryAuthRepository } from "@picagent/core/repositories/memory-auth-repository";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { creatorSeeds } from "@picagent/core/viral-video/creator-seeds";
+import { builtinHooks } from "@picagent/core/viral-video/hook-seeds";
 import { base, creatorFixture, form } from "./viral-video-creator-fixture.js";
-import type { LibraryResource } from "../server/types.js";
+import type { LibraryResource } from "@picagent/core/types";
 
 const templates = "/api/prompt-templates";
 const resources = "/api/library/resources";
@@ -48,7 +48,7 @@ test("访客字典与肖像白名单在 HTTP 和应用入口保持一致，拒�
   await repo.addCreator({ ...seed, id: privateIds[1], sourceKind: "ai_generated", objectKey: "viral-creators/generated" });
   const objectRead = t.mock.method(storage, "get");
   const lists = t.mock.method(repo, "listCreators");
-  const bytes = await readFile("public" + seed.externalImageUrl);
+  const bytes = await readFile("apps/web/public" + seed.externalImageUrl);
   const headers = { cookie: "picagent_session=expired" };
   const send = [
     (method: string, path: string) => app.request(method, path, { headers }),

@@ -5,18 +5,18 @@ import { buffer } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
+import { createServer } from "./offline-vite.mjs";
 import sharp from "sharp";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
-import { ModelSettings } from "../server/model-settings.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { emptyProductCardFields } from "../shared/product-card.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { readZipEntries } from "../server/zip.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
+import { ModelSettings } from "@picagent/core/model-settings";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { emptyProductCardFields } from "@picagent/shared/product-card";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { readZipEntries } from "@picagent/core/zip";
 
 async function recordClip(page) {
   return Buffer.from(

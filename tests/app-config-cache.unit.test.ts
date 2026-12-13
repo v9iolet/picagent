@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createConfigCache } from "../src/context/app-config-cache.js";
+import { createConfigCache } from "@picagent/web/context/app-config-cache.ts";
 
 test("平台并发读取共用一个请求，切页命中缓存，主动刷新通知订阅者", async () => {
   let calls = 0;

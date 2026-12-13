@@ -1,4 +1,4 @@
-// Run with: npx tsx --test tests/replica-draft-persistence.unit.test.ts
+// Run with: pnpm exec tsx --conditions=development --test tests/replica-draft-persistence.unit.test.ts
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createFakeAsyncIndexedDb } from "./draft-storage-fixture";
@@ -6,14 +6,14 @@ import {
   createIndexedDbBlobStorage,
   type KeepBlobKeysInput,
   type ReplicaDraftBlobStorage,
-} from "../src/features/replica/replica-draft-idb";
+} from "@picagent/web/features/replica/replica-draft-idb.ts";
 import {
   createReplicaDraftStore,
   REPLICA_DRAFT_CONFIG_STORAGE_KEY,
   REPLICA_DRAFT_STORAGE_KEY,
   type StorageLike,
-} from "../src/features/replica/replica-draft-store";
-import { REPLICA_MAX_IMAGE_BYTES } from "../src/features/replica/replica-types";
+} from "@picagent/web/features/replica/replica-draft-store.ts";
+import { REPLICA_MAX_IMAGE_BYTES } from "@picagent/web/features/replica/replica-types.ts";
 
 class MemoryStorageLike implements StorageLike {
   data = new Map<string, string>();

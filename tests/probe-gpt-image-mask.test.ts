@@ -17,7 +17,7 @@ const mockSettings = `
 
 function runProbe(mockFetch: string, args: string[]) {
   return spawnSync(process.execPath, [
-    "--import", "tsx", "--import", `data:text/javascript,${encodeURIComponent(mockSettings + mockFetch)}`,
+    "--conditions=development", "--import", "tsx", "--import", `data:text/javascript,${encodeURIComponent(mockSettings + mockFetch)}`,
     probe, ...args,
   ], {
     encoding: "utf8",

@@ -1,16 +1,16 @@
 import http from "node:http";
 import { once } from "node:events";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { parsePromptMarkdown } from "../server/prompt-library.js";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { parsePromptMarkdown } from "@picagent/core/prompt-library";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { waitUntil } from "../server/suite-pipeline.js";
-import { createSuiteStudioApp } from "../server/app.js";
-import { dispatchJsonRequest } from "../server/http/json-request.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { ModelSettings, type ModelSettingsState } from "../server/model-settings.js";
-import { defaultVideoOptions, resolveImageSize, type ModelChannelInput } from "../shared/model-settings.js";
+import { waitUntil } from "@picagent/core/suite-pipeline";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { dispatchJsonRequest } from "@picagent/api/http/json-request";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { ModelSettings, type ModelSettingsState } from "@picagent/core/model-settings";
+import { defaultVideoOptions, resolveImageSize, type ModelChannelInput } from "@picagent/shared/model-settings";
 
 const path = "/api/model-settings";
 const channel = {

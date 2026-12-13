@@ -1,27 +1,27 @@
-// npx tsx --test tests/browser-aplus-studio.mjs
+// pnpm exec tsx --conditions=development --test tests/browser-aplus-studio.mjs
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { chromium } from "playwright";
 import sharp from "sharp";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import { ImageEditorService, MemoryImageEditorRepository } from "../server/image-editor.js";
-import { dispatchInputImageUpload } from "../server/multipart.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { requestImageEditorEdit } from "../server/providers/image-editor-provider.js";
-import { MemoryPlatformRepository } from "../server/repositories/memory-platform-repository.js";
-import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { readZipEntries } from "../server/zip.js";
-import { APLUS_MODULES } from "../shared/aplus.js";
-import { defaultImageOptions } from "../shared/model-settings.js";
-import { emptyProductCardFields } from "../shared/product-card.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
+import { dispatchInputImageUpload } from "@picagent/api/multipart";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { requestImageEditorEdit } from "@picagent/core/providers/image-editor-provider";
+import { MemoryPlatformRepository } from "@picagent/core/repositories/memory-platform-repository";
+import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { readZipEntries } from "@picagent/core/zip";
+import { APLUS_MODULES } from "@picagent/shared/aplus";
+import { defaultImageOptions } from "@picagent/shared/model-settings";
+import { emptyProductCardFields } from "@picagent/shared/product-card";
 import { makeAplusEditorSourceResolver } from "./aplus-editor-fixture.js";
 
 const ocrBounds = { x: 0.16, y: 0.12, width: 0.25, height: 0.1 };
@@ -190,7 +190,7 @@ test("A+ 选卡出图后可改字并更新交付图和长图，生成记录可�
   assert.ok(await button("生成策划方案").isDisabled());
   assert.equal(await config.getByRole("checkbox", { name: /普通 A\+/ }).isChecked(), true);
 
-  await config.getByLabel("上传商品原图").setInputFiles("public/assets/gan65-product.jpg");
+  await config.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await config.locator(".ss-thumb").waitFor();
   const extraModules = APLUS_MODULES.slice(6, 10).map(({ name }) => config.getByRole("checkbox", { name, exact: true }));
   for (const checkbox of extraModules) await checkbox.check();
@@ -403,7 +403,7 @@ test("A+ 选卡出图后可改字并更新交付图和长图，生成记录可�
   await page.getByRole("heading", { name: "通勤随行杯 A+" }).waitFor();
 
   await button("＋ 新建").click();
-  await config.getByLabel("上传商品原图").setInputFiles("public/assets/gan65-product.jpg");
+  await config.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await config.getByLabel("商品卖点与生成要求").fill("磨砂杯身");
   await config.getByLabel("平台", { exact: true }).selectOption("taobao");
   await config.getByLabel("输出语言").selectOption("none");
@@ -538,7 +538,7 @@ test("A+ 卖点输入随选卡切换，帮写支持编辑与撤销，移除商�
   assert.match(await info.getAttribute("placeholder"), /所选商品信息卡自动注入/);
   assert.equal(await aiWrite.isDisabled(), true);
   await config.getByText("请先上传商品原图，再使用 AI 帮写。").waitFor();
-  await config.getByLabel("上传商品原图").setInputFiles("public/assets/gan65-product.jpg");
+  await config.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await config.locator(".ss-thumb").waitFor();
   await info.fill("原有卖点：磨砂杯身");
   await aiWrite.click();
