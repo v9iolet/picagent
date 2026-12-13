@@ -1,95 +1,136 @@
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { AdminUserSummary } from "@picagent/shared/admin-users";
+import { adminCreateUserSchema, adminDeleteUserSchema, adminResetPasswordSchema, adminStatusSchema } from "@picagent/shared/auth-schemas";
 import { patchJson, postJson, request } from "../api/http";
-import { Modal } from "../components/ui/Modal";
+import { ConfirmAction } from "../components/ConfirmAction";
+import { Field } from "../components/Field";
+import { Button } from "../components/shadcn/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "../components/shadcn/dialog";
+import { Input } from "../components/shadcn/input";
+import { Label } from "../components/shadcn/label";
+import { useAuth } from "../context/AuthContext";
+import { draftScope } from "../lib/draft-scope";
+import { useZodForm } from "../lib/form";
+import { queryKeys } from "../lib/query";
 
 export type UserAction = { type: "新建用户" } | { type: "重置密码" | "删除" | "强制下线" | "启用" | "禁用"; user: AdminUserSummary };
 const base = "/api/admin/users";
+const warnings = {
+  禁用: "所有已登录设备的会话将立即中断。重新启用后才能登录。",
+  强制下线: "所有已登录设备的会话将立即中断。",
+  启用: "启用后，用户可以使用原密码重新登录。",
+  删除: "删除后立即下线且不可恢复登录。原用户名与邮箱永久锁定，不能重新注册，历史审计记录保留。",
+};
 
-export function AdminUserDialog({ action, close, refresh }: { action: UserAction; close(): void; refresh(): void }) {
-  const [password, setPassword] = useState("");
-  const [temporary, setTemporary] = useState("");
+function generatePassword() {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  return Array.from(crypto.getRandomValues(new Uint8Array(15)), n => alphabet[n % alphabet.length]).join("");
+}
+
+export function AdminUserDialog({ action, close }: { action: UserAction; close(): void }) {
   const [automatic, setAutomatic] = useState(true);
-  const [confirm, setConfirm] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState("");
+  const client = useQueryClient();
+  const key = queryKeys.users(draftScope(useAuth()));
   const type = action.type;
   const user = "user" in action ? action.user : null;
   const title = type + (user ? " · @" + user.username : "");
-  async function copy(value: string) {
-    try { await navigator.clipboard.writeText(value); setCopied(true); }
-    catch { setError("复制失败，请选中密码后手动复制"); }
-  }
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    const fields = Object.fromEntries(new FormData(event.currentTarget));
-    const path = base + "/" + user?.id;
-    try {
+  const path = base + "/" + user?.id;
+  const create = useZodForm(adminCreateUserSchema, { mode: "onTouched", defaultValues: { role: "user" } });
+  const reset = useZodForm(adminResetPasswordSchema.options[1], { mode: "onTouched" });
+  const remove = useZodForm(adminDeleteUserSchema.refine(data => data.confirmUsername === user?.username,
+    { path: ["confirmUsername"], error: "USERNAME_CONFIRMATION_MISMATCH" }), { mode: "onTouched" });
+  const operation = useMutation({
+    gcTime: 0,
+    mutationFn: async (input?: object) => {
       switch (type) {
-        case "新建用户":
-          await postJson(base, { ...fields, password });
-          break;
-        case "启用": case "禁用":
-          await patchJson(path + "/status", { status: type === "禁用" ? "disabled" : "active" });
+        case "新建用户": await postJson(base, input); break;
+        case "禁用": case "启用":
+          await patchJson(path + "/status", adminStatusSchema.parse({ status: type === "禁用" ? "disabled" : "active" }));
           break;
         case "删除":
-          await request(path, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ confirmUsername: confirm }) });
+          await request(path, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify(input) });
           break;
-        case "强制下线":
-          await postJson(path + "/revoke-sessions", {});
-          break;
-        case "重置密码": {
-          const result = await postJson<{ temporaryPassword?: string }>(path + "/reset-password", automatic ? { generateTemporary: true } : { newPassword: password });
-          if (result.temporaryPassword) {
-            setTemporary(result.temporaryPassword);
-            refresh();
-            return;
-          }
-        }
+        case "强制下线": await postJson(path + "/revoke-sessions", {}); break;
+        case "重置密码":
+          return (await postJson<{ temporaryPassword?: string }>(path + "/reset-password", adminResetPasswordSchema.parse(input))).temporaryPassword;
       }
-      refresh();
-      close();
-    } catch (e) { setError(e instanceof Error ? e.message : "操作失败"); }
-    finally { setBusy(false); }
+    },
+    onSuccess: async temporary => {
+      await client.invalidateQueries({ queryKey: key });
+      if (!temporary) close();
+    },
+  });
+  const busy = operation.isPending;
+  const temporary = operation.data;
+  const error = operation.error && <p role="alert" className="text-destructive">{operation.error.message}</p>;
+  if (type !== "新建用户" && type !== "重置密码") {
+    const confirm = type === "删除" ? remove.handleSubmit(values => operation.mutate(values)) : () => operation.mutate(undefined);
+    return <ConfirmAction title={title} description={warnings[type]} danger={type !== "启用"} busy={busy}
+      onCancel={close} confirmLabel={"确认" + type} onConfirm={confirm}
+      disabled={type === "删除" && remove.watch("confirmUsername") !== user?.username}>
+      {type === "删除" && <Field label="输入用户名确认删除" error={remove.formState.errors.confirmUsername?.message}>
+        <Input autoComplete="off" {...remove.register("confirmUsername")} />
+      </Field>}
+      {error}
+    </ConfirmAction>;
   }
 
-  return <Modal aria-label={title} size="sm" onClose={close} dismissDisabled={busy} closeOnBackdrop={!temporary} className="users-dialog">
-    <h2>{title}</h2>
-    {temporary ? <>
-      <p>临时密码仅展示一次，请复制后交给账号使用者。</p>
-      <output>{temporary}</output>
-      <footer><button type="button" onClick={() => copy(temporary)}>{copied ? "已复制" : "一键复制"}</button><button type="button" onClick={close}>完成</button></footer>
-    </> : <form onSubmit={submit}>
-      {type === "新建用户" && <>
-        <label>用户名<input name="username" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]{2,31}" title="3 至 32 位字母、数字、下划线或连字符，以字母或数字开头" /></label>
-        <label>显示昵称（选填）<input name="displayName" maxLength={40} /></label>
-        <label>绑定邮箱（选填）<input name="email" type="email" /></label>
-        <small>填写后直接标记为已验证，无需发码。</small>
-        <fieldset><legend>角色</legend><label><input type="radio" name="role" value="user" defaultChecked />普通用户</label><label><input type="radio" name="role" value="admin" />管理员</label></fieldset>
-      </>}
-      {type === "重置密码" && <fieldset><legend>重置方式</legend>
-        <label><input type="radio" name="resetMode" checked={automatic} onChange={() => setAutomatic(true)} />自动生成临时密码</label>
-        <label><input type="radio" name="resetMode" checked={!automatic} onChange={() => setAutomatic(false)} />手动设置新密码</label>
-      </fieldset>}
-      {(type === "新建用户" || (type === "重置密码" && !automatic)) && <label>{type === "新建用户" ? "初始密码" : "新密码"}
-        <input type="password" autoComplete="new-password" minLength={8} maxLength={128} required value={password} onChange={e => { setPassword(e.target.value); setCopied(false); }} />
-      </label>}
-      {type === "新建用户" && <div><button type="button" onClick={() => {
-        setPassword(Array.from(crypto.getRandomValues(new Uint8Array(15)), n => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[n % 64]).join(""));
-        setCopied(false);
-      }}>随机生成</button> <button type="button" disabled={!password} onClick={() => copy(password)}>{copied ? "已复制" : "复制密码"}</button></div>}
-      {(type === "禁用" || type === "强制下线") && <p>所有已登录设备的会话将立即中断。{type === "禁用" && "重新启用后才能登录。"}</p>}
-      {type === "启用" && <p>启用后，用户可以使用原密码重新登录。</p>}
-      {type === "删除" && <><p className="users-warning">删除后立即下线且不可恢复登录。原用户名与邮箱永久锁定，不能重新注册，历史审计记录保留。</p>
-        <label>输入用户名确认删除<input value={confirm} autoComplete="off" onChange={e => setConfirm(e.target.value)} /></label></>}
-      <footer><button type="button" disabled={busy} onClick={close}>取消</button>
-        <button className={type === "删除" ? "users-danger" : "users-primary"} disabled={busy || (type === "删除" && confirm !== user?.username)}>{busy ? "处理中…" : type === "新建用户" ? "创建账号" : "确认" + type}</button>
-      </footer>
-    </form>}
-    {error && <p role="alert">{error}</p>}
-  </Modal>;
+  async function copy(value: string) {
+    try { await navigator.clipboard.writeText(value); setCopyStatus("已复制"); }
+    catch { setCopyStatus("复制失败，请选中密码后手动复制"); }
+  }
+  const submit = type === "新建用户" ? create.handleSubmit(values => operation.mutate(values))
+    : automatic ? (event: React.FormEvent) => { event.preventDefault(); operation.mutate({ generateTemporary: true }); }
+    : reset.handleSubmit(values => operation.mutate(values));
+  const { errors } = create.formState;
+  return <Dialog open onOpenChange={value => { if (!value && !busy) close(); }}>
+    <DialogContent className="max-w-md" onInteractOutside={event => { if (temporary) event.preventDefault(); }}>
+      <DialogTitle className="text-lg wrap-anywhere">{title}</DialogTitle>
+      <DialogDescription className="text-muted-foreground">{temporary ? "临时密码仅展示一次，请复制后交给账号使用者。"
+        : type === "新建用户" ? "填写邮箱后直接标记为已验证，无需发码。" : "重置后所有已登录设备的会话将立即中断。"}</DialogDescription>
+      {temporary ? <>
+        <output className="rounded-md bg-muted p-3 text-center font-mono text-lg">{temporary}</output>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => copy(temporary)}>一键复制</Button>
+          <Button onClick={close}>完成</Button>
+        </DialogFooter>
+      </> : <form className="grid gap-4" onSubmit={submit} noValidate>
+        {type === "新建用户" ? <>
+          <Field label="用户名" error={errors.username?.message}><Input {...create.register("username")} placeholder="3–32 位字母、数字、_ 或 -" /></Field>
+          <Field label="显示昵称（选填）" error={errors.displayName?.message}><Input {...create.register("displayName")} /></Field>
+          <Field label="绑定邮箱（选填）" error={errors.email?.message}><Input type="email" {...create.register("email")} /></Field>
+          <div className="flex gap-3" role="radiogroup" aria-label="角色">
+            <Label><input type="radio" value="user" {...create.register("role")} />普通用户</Label>
+            <Label><input type="radio" value="admin" {...create.register("role")} />管理员</Label>
+          </div>
+          <Field label="初始密码" error={errors.password?.message}>
+            <Input type="password" autoComplete="new-password" placeholder="8–128 位密码" {...create.register("password", { onChange: () => setCopyStatus("") })} />
+          </Field>
+          <div className="flex gap-2">
+            <Button type="button" variant="outline" onClick={() => {
+              create.setValue("password", generatePassword(), { shouldValidate: true });
+              setCopyStatus("");
+            }}>随机生成</Button>
+            <Button type="button" variant="outline" disabled={!create.watch("password")} onClick={() => copy(create.getValues("password"))}>复制密码</Button>
+          </div>
+        </> : <>
+          <div className="flex gap-3" role="radiogroup" aria-label="重置方式">
+            <Label><input type="radio" name="resetMode" checked={automatic} onChange={() => setAutomatic(true)} />自动生成临时密码</Label>
+            <Label><input type="radio" name="resetMode" checked={!automatic} onChange={() => setAutomatic(false)} />手动设置新密码</Label>
+          </div>
+          {!automatic && <Field label="新密码" error={reset.formState.errors.newPassword?.message}>
+            <Input type="password" autoComplete="new-password" {...reset.register("newPassword")} />
+          </Field>}
+        </>}
+        {error}
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={busy} onClick={close}>取消</Button>
+          <Button disabled={busy}>{busy ? "处理中…" : type === "新建用户" ? "创建账号" : "确认重置密码"}</Button>
+        </DialogFooter>
+      </form>}
+      {copyStatus && <p role="status">{copyStatus}</p>}
+    </DialogContent>
+  </Dialog>;
 }

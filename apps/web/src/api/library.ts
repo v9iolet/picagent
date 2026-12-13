@@ -1,3 +1,5 @@
+import type * as z from "zod";
+import type { templateCreateSchema } from "@picagent/shared/resource-schemas";
 import { getJson, postJson, patchJson, deleteJson } from "./http.js";
 import type {
   ApiPromptTemplate,
@@ -9,6 +11,9 @@ import type {
 } from "./types.js";
 
 export const libraryApi = {
+  createPromptTemplate(body: z.output<typeof templateCreateSchema>) {
+    return postJson<ApiPromptTemplateCopy>("/api/prompt-templates", body, { idempotent: true });
+  },
   listPromptTemplates(stage?: ApiPromptTemplate["stage"], status?: "published" | "draft" | "retired" | "all") {
     const search = new URLSearchParams();
     if (stage) search.set("stage", stage);

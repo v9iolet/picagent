@@ -3,16 +3,21 @@ import { useOptionalAuth } from "../context/AuthContext";
 import { Icon, MissingModelNotice } from "../pages/shared";
 import { BrandLogo } from "./BrandLogo";
 import { AccountMenu } from "./AccountMenu";
-import { Link, useLocation, type LinkProps } from "@tanstack/react-router";
+import { Link, useLocation, type RegisteredRouter } from "@tanstack/react-router";
 import { sanitizeNextPath, navigateOnClick } from "../context/auth-navigation";
-import "./AppShell.css";
+import { Badge } from "./shadcn/badge";
+import { Button } from "./shadcn/button";
+import { Separator } from "./shadcn/separator";
+import { cn } from "../lib/utils";
 
 export type AppNavSection = "home" | "create" | "products" | "assets" | "templates" | "settings" | "users";
 
-export interface AppCrumb {
-  label: string;
-  to?: string;
-}
+type StaticPath = Exclude<keyof RegisteredRouter["routesByPath"], `${string}$${string}`>;
+export type AppCrumb = { label: string } & (
+  | { to?: undefined }
+  | { to: StaticPath }
+  | { to: "/create/suite/$suiteId"; params: { suiteId: string } }
+);
 
 export function AppShell({
   activeNav,
@@ -45,7 +50,7 @@ export function AppShell({
   const { href, pathname } = useLocation();
   const next = sanitizeNextPath(href);
 
-  const navItems: Array<{ key: AppNavSection; label: string; to: LinkProps["to"]; icon: string }> = [
+  const navItems: Array<{ key: AppNavSection; label: string; to: StaticPath; icon: string }> = [
     { key: "home", label: "首页", to: "/", icon: "home" },
     { key: "create", label: "创建", to: "/create/suite", icon: "grid" },
     { key: "products", label: "商品库", to: "/products", icon: "box" },
@@ -55,57 +60,57 @@ export function AppShell({
     ...(admin ? [{ key: "users" as const, label: "用户", to: "/admin/users" as const, icon: "users" }] : []),
   ];
 
+  const tone = guest ? "preview" : statusTone;
   return (
-    <div className={`pa-shell ${fullHeight ? "pa-shell-full" : ""} ${className}`}>
-      <header className="pa-topbar">
-        <div className="pa-topbar-left">
-          <Link className="pa-brand" to="/" onClick={linkTo} title="PicAgent 首页">
+    <div className={cn("pa-shell min-h-screen bg-background text-foreground", fullHeight ? "pa-shell-full h-screen overflow-hidden" : "h-screen overflow-y-auto", className)}>
+      <header className="fixed inset-x-0 top-0 z-40 grid h-(--pa-topbar-h) grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-0 border-b border-solid border-border bg-card pr-4">
+        <div className="flex min-w-0 items-center gap-4">
+          <Link className="pa-brand flex h-(--pa-topbar-h) shrink-0 items-center gap-2 px-4 text-sm" to="/" onClick={linkTo} title="PicAgent 首页">
             <BrandLogo size={26} />
             <strong>PicAgent</strong>
           </Link>
-          <nav className="pa-breadcrumbs" aria-label="面包屑">
-            {crumbs.map((crumb, index) => (
-              <span className="pa-crumb" key={`${crumb.label}-${index}`}>
-                {index > 0 && <span className="pa-crumb-sep" aria-hidden="true">/</span>}
-                {crumb.to ? (
-                  <Link to={crumb.to} onClick={linkTo}>{crumb.label}</Link>
-                ) : (
-                  <strong>{crumb.label}</strong>
-                )}
+          <Separator orientation="vertical" />
+          <nav className="pa-breadcrumbs flex min-w-0 gap-2 text-muted-foreground" aria-label="面包屑">
+            {crumbs.map(({ label, ...link }, index) => (
+              <span className="flex min-w-0 items-center gap-2" key={index}>
+                {index > 0 && <span className="text-input" aria-hidden="true">/</span>}
+                {link.to ? <Link {...link} className="truncate hover:text-foreground!" onClick={linkTo}>{label}</Link>
+                  : <strong className="truncate text-foreground">{label}</strong>}
               </span>
             ))}
           </nav>
         </div>
-        <div className="pa-topbar-center">{centerSlot}</div>
-        <div className="pa-topbar-right">
+        <div>{centerSlot}</div>
+        <div className="pa-topbar-right flex min-w-0 items-center justify-end gap-2.5">
           {rightSlot}
-          <span className={`pa-status-pill is-${guest ? "preview" : statusTone}`} role="status">
-            <i aria-hidden="true" />
-            <span>{guest ? "预览模式" : statusText}</span>
-          </span>
-          {guest && <div className="pa-topbar-account">
-            <Link className="pa-topbar-btn primary" onClick={linkTo} to="/login" search={{ next }}>登录</Link>
-            <Link className="pa-topbar-btn" onClick={linkTo} to="/register" search={{ next }}>注册</Link>
-          </div>}
+          <Badge variant={tone === "running" ? "warning" : tone === "error" ? "destructive" : "secondary"}
+            className="h-7 min-w-0 gap-1.5 rounded-full px-3" role="status" title={guest ? undefined : statusText}>
+            <i aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", {
+              pass: "bg-success", preview: "bg-muted-foreground", running: "animate-pulse bg-warning", error: "bg-white",
+            }[tone])} />
+            <span className="truncate">{guest ? "预览模式" : statusText}</span>
+          </Badge>
+          {auth?.authEnabled && <Separator orientation="vertical" className="data-[orientation=vertical]:h-5" />}
+          {guest && <>
+            <Button asChild><Link onClick={linkTo} to="/login" search={{ next }}>登录</Link></Button>
+            <Button asChild variant="outline"><Link onClick={linkTo} to="/register" search={{ next }}>注册</Link></Button>
+          </>}
           {auth?.authEnabled && auth.authenticated && <AccountMenu />}
         </div>
       </header>
-      <aside className="pa-rail" aria-label="主导航">
-        {navItems.map((item) => (
-          <Link
-            key={item.key}
-            className={`pa-rail-item ${activeNav === item.key ? "is-active" : ""}`}
-            to={item.to}
-            aria-current={activeNav === item.key ? "page" : undefined}
-            onClick={linkTo}
-            title={item.label}
-          >
+      <aside className="fixed bottom-0 left-0 top-(--pa-topbar-h) z-35 flex w-(--pa-rail-w) flex-col items-center gap-1 overflow-y-auto border-0 border-r border-solid border-border bg-card py-2.5" aria-label="主导航">
+        {navItems.map(item => (
+          <Link key={item.key} to={item.to} className={cn(
+            "pa-rail-item flex min-h-12 w-11 flex-col items-center justify-center gap-1 rounded-md text-[11px] font-medium transition-colors [&_svg]:size-[18px]!",
+            activeNav === item.key ? "is-active bg-primary text-primary-foreground!" : "text-muted-foreground! hover:bg-muted hover:text-foreground!",
+          )} aria-current={activeNav === item.key ? "page" : undefined}
+            activeOptions={{ exact: true }} onClick={linkTo} title={item.key === "users" ? "用户管理" : item.label}>
             <Icon name={item.icon} />
             <span>{item.label}</span>
           </Link>
         ))}
       </aside>
-      <div className={`pa-content ${fullHeight ? "pa-content-full" : ""}`}>
+      <div className={cn("ml-(--pa-rail-w) min-h-screen min-w-0 pt-(--pa-topbar-h)", fullHeight && "pa-content-full flex h-screen flex-col overflow-hidden")}>
         {auth?.authEnabled && auth.authenticated && (activeNav === "home" || activeNav === "create") &&
           <MissingModelNotice required={activeNav === "home" ? ["vision"]
             : pathname.startsWith("/create/viral-video") ? ["vision", "video"] : ["vision", "image"]} />}

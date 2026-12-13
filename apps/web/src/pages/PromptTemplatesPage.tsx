@@ -1,409 +1,245 @@
-import { Modal } from "../components/ui/Modal";
-import { useToast } from "../components/ui/ToastProvider";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { suiteApi, type ApiLibraryResource, type ApiPromptTemplate, type ApiPromptTemplateCopy } from "../api/client";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { PROMPT_STAGES, templateCreateSchema, templatePatchSchema } from "@picagent/shared/resource-schemas";
+import { X } from "lucide-react";
+import * as z from "zod";
+import { suiteApi, type ApiLibraryResource as Resource, type ApiPromptTemplateCopy as Version } from "../api/client";
 import { AppShell } from "../components/AppShell";
-import { InfoTip } from "../components/ui/InfoTip";
-import {
-  promptTextFor,
-  stageLabel,
-  statusClass,
-  templateStatusLabel,
-  templateUsedBy,
-} from "../features/library/library-helpers";
-import { Icon } from "./shared";
+import { Choice } from "../components/Choice";
+import { Field } from "../components/Field";
+import { Badge } from "../components/shadcn/badge";
+import { Button } from "../components/shadcn/button";
+import { Card } from "../components/shadcn/card";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "../components/shadcn/dialog";
+import { Input } from "../components/shadcn/input";
+import { Separator } from "../components/shadcn/separator";
+import { Textarea } from "../components/shadcn/textarea";
+import { useToast } from "../components/ui/ToastProvider";
+import { useAuth } from "../context/AuthContext";
+import { LibraryFilter } from "../features/library/LibraryFilter";
+import { promptTextFor, stageLabel, templateStatusLabel, templateUsedBy } from "../features/library/library-helpers";
+import { draftScope } from "../lib/draft-scope";
+import { useZodForm } from "../lib/form";
+import { queryKeys } from "../lib/query";
+import { cn } from "../lib/utils";
 
-type StageFilter = "all" | ApiPromptTemplate["stage"];
-type TemplateStatusFilter = "published" | "retired" | "draft" | "all";
+const statuses = [["published", "在用"], ["retired", "已下架"], ["draft", "草稿"], ["all", "全部"]] as const;
+const stages = PROMPT_STAGES.map(stage => [stage, stageLabel(stage)] as const);
+const messages = { name: "请填写模板名称，最多 200 字", body: "请填写 System Prompt", code: "请填写模板代码，最多 160 字" };
+const draftSchema = templatePatchSchema.pick({ name: true, body: true, userPromptTemplate: true }).required();
+type Draft = z.output<typeof draftSchema>;
+type Operation = { action: "copy" | "publish" | "retire"; version: Version } | { action: "save"; version: Version; draft: Draft };
+
+function NewTemplate({ stage, close, created }: { stage: Version["stage"]; close(): void; created(version: Version): void }) {
+  const generatesImage = stage === "base_refine" || stage === "task_image" || stage === "aplus_image";
+  const form = useZodForm(templateCreateSchema, {
+    defaultValues: { stage, kind: generatesImage ? "direct_generation" : "planner", executionTarget: generatesImage ? "image_model" : "llm" }, mode: "onTouched", messages,
+  });
+  const { errors } = form.formState;
+  const create = useMutation({ mutationFn: suiteApi.createPromptTemplate, onSuccess: created });
+  return <Dialog open onOpenChange={open => { if (!open && !create.isPending) close(); }}>
+    <DialogContent>
+      <DialogTitle>新建模板草稿</DialogTitle>
+      <DialogDescription>保存后可在草稿中检查内容，发布后才会用于创作。</DialogDescription>
+      <form noValidate className="grid gap-3" onSubmit={form.handleSubmit(data => create.mutate(data))}>
+        <Field label="模板代码" error={errors.code?.message}><Input {...form.register("code")} /></Field>
+        <Field label="模板名称" error={errors.name?.message}><Input {...form.register("name")} /></Field>
+        <div className="grid grid-cols-3 gap-2">
+          <Choice label="执行阶段" options={stages} value={form.watch("stage")} onChange={value => form.setValue("stage", value)} />
+          <Choice label="模板类型" options={[[ "planner", "规划" ], ["direct_generation", "直接生成"], ["repair", "修复"]]}
+            value={form.watch("kind")} onChange={value => form.setValue("kind", value)} />
+          <Choice label="执行目标" options={[["llm", "语言模型"], ["image_model", "生图模型"]]}
+            value={form.watch("executionTarget")} onChange={value => form.setValue("executionTarget", value)} />
+        </div>
+        <Field label="System Prompt" error={errors.body?.message}><Textarea rows={5} {...form.register("body")} /></Field>
+        <Field label="User Prompt 模板"><Textarea {...form.register("userPromptTemplate")} /></Field>
+        {create.error && <p className="text-destructive" role="alert">{create.error.message}</p>}
+        <DialogFooter>
+          <DialogClose asChild><Button type="button" disabled={create.isPending} variant="outline">取消</Button></DialogClose>
+          <Button disabled={create.isPending}>创建草稿</Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>;
+}
+
+function Editor({ version, busy, run }: { version: Version; busy: boolean; run(op: Operation): void }) {
+  const editable = version.status === "draft";
+  const form = useZodForm(draftSchema, { mode: "onTouched", messages, defaultValues: {
+    name: version.name, body: version.body, userPromptTemplate: version.userPromptTemplate ?? "",
+  } });
+  const { errors, isDirty } = form.formState;
+  return <form className="grid gap-3" noValidate onSubmit={form.handleSubmit(draft => {
+    if (editable && !busy) run({ action: "save", version, draft });
+  })}>
+    {!editable && <p className="rounded-md bg-muted p-2">只读版本，修改请点击上方“复制新草稿”。</p>}
+    <Field label="模板名称" error={errors.name?.message}><Input {...form.register("name")} readOnly={!editable || busy} /></Field>
+    <Field label="System Prompt" error={errors.body?.message}><Textarea rows={6} {...form.register("body")} readOnly={!editable || busy} /></Field>
+    <Field label="User Prompt 模板"><Textarea rows={4} {...form.register("userPromptTemplate")} readOnly={!editable || busy} /></Field>
+    {editable && <div className="flex items-center gap-2">
+      <Button disabled={busy}>保存草稿</Button>
+      <Button type="button" variant="outline" disabled={busy || isDirty} onClick={() => run({ action: "publish", version })}>发布此版本</Button>
+      {isDirty && <small>请先保存修改</small>}
+    </div>}
+  </form>;
+}
+
+function TemplateDetails({ item, close }: { item: Resource; close(): void }) {
+  const templateId = String(item.source.templateId ?? "");
+  const key = queryKeys.templates(draftScope(useAuth()));
+  const client = useQueryClient();
+  const { showToast } = useToast();
+  const [id, setId] = useState(item.templateVersionId);
+  const [revision, setRevision] = useState(0);
+  const versionsKey = [...key, "versions", templateId];
+  const { data: versions = [], error } = useQuery({
+    queryKey: versionsKey, enabled: !!templateId, queryFn: () => suiteApi.listPromptTemplateVersions(templateId),
+  });
+  const active = versions.find(version => version.templateVersionId === id) ?? versions[0];
+  const mutation = useMutation({
+    mutationFn: (op: Operation) => {
+      const versionId = op.version.templateVersionId;
+      switch (op.action) {
+        case "copy": return suiteApi.copyPromptTemplateVersion(versionId);
+        case "save": return suiteApi.updatePromptTemplate(versionId, op.draft);
+        case "publish": return suiteApi.publishPromptTemplate(versionId);
+        case "retire": return suiteApi.retirePromptTemplate(versionId);
+      }
+    },
+    onSuccess: async (result, { action }) => {
+      showToast({ copy: "已创建模板草稿 v" + result.versionNo, save: "模板草稿已保存", publish: "模板版本已发布", retire: "模板版本已下线" }[action]);
+      await Promise.all([client.invalidateQueries({ queryKey: versionsKey }), client.invalidateQueries({ queryKey: [...key, "list"] })]);
+      setId(result.templateVersionId);
+      setRevision(n => n + 1);
+    },
+  });
+  const busy = mutation.isPending;
+  const run = mutation.mutate;
+  return <>
+    <div className="flex items-center justify-between">
+      <strong className="text-base">模板详情与版本</strong>
+      <Button variant="ghost" size="icon" aria-label="清除详情" onClick={close}><X /></Button>
+    </div>
+    <h2 className="text-lg">{active?.name ?? item.title}</h2>
+    <div className="flex gap-2">
+      <Badge variant="outline">{stageLabel(item.stage)}</Badge>
+      <Badge variant="secondary">v{String(active?.versionNo ?? item.source.versionNo)} · {templateStatusLabel(active?.status ?? item.status)}</Badge>
+    </div>
+    <p>{item.summary || stageLabel(item.stage)}</p>
+    <dl className="m-0 grid grid-cols-[auto_1fr] gap-2 text-xs text-muted-foreground [&_dd]:m-0 [&_dd]:text-foreground">
+      <dt>使用功能</dt><dd>{templateUsedBy(item).join("、") || "未绑定运行功能（历史模板）"}</dd>
+      <dt>资源 ID</dt><dd>{item.id}</dd>
+      <dt>模板代码</dt><dd>{String(item.source.code ?? "未记录")}</dd>
+      <dt>当前版本 ID</dt><dd>{active?.templateVersionId ?? item.resourceVersionId}</dd>
+      <dt>更新时间</dt><dd>{new Date(item.updatedAt).toLocaleString("zh-CN")}</dd>
+    </dl>
+    <div className="flex gap-2">
+      <Dialog>
+        <DialogTrigger asChild><Button variant="outline">查看完整正文</Button></DialogTrigger>
+        <DialogContent className="w-[min(800px,90vw)] grid-cols-1 wrap-anywhere">
+          <DialogTitle>{active?.name ?? item.title}</DialogTitle>
+          <DialogDescription>System Prompt 正文 · v{String(active?.versionNo ?? item.source.versionNo)} · 当前版本快照</DialogDescription>
+          <pre className="whitespace-pre-wrap">{active?.body ?? promptTextFor(item)}</pre>
+          <DialogClose asChild><Button variant="outline" aria-label="关闭正文预览">关闭</Button></DialogClose>
+        </DialogContent>
+      </Dialog>
+      <Button disabled={!active || busy} onClick={() => run({ action: "copy", version: active })}>复制新草稿</Button>
+    </div>
+    <Separator />
+    <strong>模板版本管理</strong>
+    {(error || mutation.error) && <p role="alert" className="text-destructive">{(error || mutation.error)?.message}</p>}
+    <div role="group" aria-label="模板版本" className="grid gap-1">
+      {versions.map(version => <div key={version.templateVersionId} className="flex gap-1">
+        <Button className="flex-1 justify-between" aria-pressed={active === version} disabled={busy}
+          variant={active === version ? "secondary" : "ghost"} onClick={() => setId(version.templateVersionId)}>
+          <span>v{version.versionNo} · {templateStatusLabel(version.status)}</span>
+          <small>{version.templateVersionId.slice(0, 8)}</small>
+        </Button>
+        {version.status === "published" && <Button disabled={busy} variant="outline" onClick={() => run({ action: "retire", version })}>下线</Button>}
+        {version.status === "draft" && active !== version && <Button disabled={busy} onClick={() => run({ action: "publish", version })}>发布</Button>}
+      </div>)}
+    </div>
+    {active && <Editor key={active.templateVersionId + revision} version={active} busy={busy} run={run} />}
+  </>;
+}
 
 export function PromptTemplatesPage() {
   const [query, setQuery] = useState("");
-  const [stageFilter, setStageFilter] = useState<StageFilter>("all");
-  const [statusFilter, setStatusFilter] = useState<TemplateStatusFilter>("published");
-  const [items, setItems] = useState<ApiLibraryResource[]>([]);
-  const [selected, setSelected] = useState<ApiLibraryResource | null>(null);
-  const [templateVersions, setTemplateVersions] = useState<ApiPromptTemplateCopy[]>([]);
-  const [activeVersionId, setActiveVersionId] = useState<string>("");
-  const [templateDraft, setTemplateDraft] = useState({ name: "", body: "", userPromptTemplate: "" });
-  const [savingTemplate, setSavingTemplate] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const { showToast: notify } = useToast();
-  const [promptModal, setPromptModal] = useState<ApiLibraryResource | null>(null);
-  const loadSequence = useRef(0);
-
-  useEffect(() => {
-    const previous = document.title;
-    document.title = "模板库 · PicAgent";
-    return () => { document.title = previous; };
-  }, []);
-
-  const load = async () => {
-    const sequence = ++loadSequence.current;
-    setLoading(true);
-    setError("");
-    try {
-      const result = await suiteApi.listLibraryResources({
-        status: statusFilter === "all" ? undefined : statusFilter,
-        query: query.trim() || undefined,
-        resourceType: "prompt_template",
-        stage: stageFilter !== "all" ? stageFilter : undefined,
-        pageSize: 100,
-      });
-      if (sequence !== loadSequence.current) return;
-      setItems(result.items);
-      setSelected((current) => {
-        if (!current) return result.items[0] ?? null;
-        const byId = result.items.find((item) => item.id === current.id);
-        if (byId) return byId;
-        const currentTemplateId = typeof current.source?.templateId === "string" ? current.source.templateId : null;
-        if (currentTemplateId) {
-          const byTemplateId = result.items.find((item) => item.source?.templateId === currentTemplateId);
-          if (byTemplateId) return byTemplateId;
-        }
-        return result.items[0] ?? null;
-      });
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "提示词模板加载失败，请重试");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => { load().catch(() => undefined); }, [statusFilter, stageFilter]);
-  const reloadTemplateVersions = async (templateId: string, preferredVersionId?: string) => {
-    const versions = await suiteApi.listPromptTemplateVersions(templateId);
-    setTemplateVersions(versions);
-    const chosen = versions.find((v) => v.templateVersionId === preferredVersionId) ?? versions[0] ?? null;
-    if (chosen) {
-      setActiveVersionId(chosen.templateVersionId);
-      setTemplateDraft({ name: chosen.name, body: chosen.body, userPromptTemplate: chosen.userPromptTemplate });
-    } else {
-      setActiveVersionId("");
-    }
-  };
-
-  const selectedTemplateId = typeof selected?.source?.templateId === "string" ? selected.source.templateId : null;
-
-  useEffect(() => {
-    if (!selectedTemplateId) {
-      setTemplateVersions([]);
-      setActiveVersionId("");
-      return;
-    }
-    reloadTemplateVersions(selectedTemplateId, selected?.templateVersionId ?? undefined).catch(() => setTemplateVersions([]));
-  }, [selected?.id, selectedTemplateId]);
-
-  const activeTemplateVersion = useMemo(
-    () => templateVersions.find((item) => item.templateVersionId === activeVersionId) ?? null,
-    [templateVersions, activeVersionId],
-  );
-
-  const selectTemplateVersion = (version: ApiPromptTemplateCopy) => {
-    setActiveVersionId(version.templateVersionId);
-    setTemplateDraft({ name: version.name, body: version.body, userPromptTemplate: version.userPromptTemplate });
-  };
-
-  const runTemplateMutation = async (
-    action: (templateId: string) => Promise<{ message: string; preferredVersionId?: string; reloadList?: boolean }>,
-    fallbackError: string,
-  ) => {
-    if (!selectedTemplateId) return;
-    setSavingTemplate(true);
-    setError("");
-    try {
-      const outcome = await action(selectedTemplateId);
-      notify(outcome.message);
-      await reloadTemplateVersions(selectedTemplateId, outcome.preferredVersionId);
-      if (outcome.reloadList) await load();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : fallbackError);
-    } finally {
-      setSavingTemplate(false);
-    }
-  };
-
-  const copyTemplate = async () => {
-    const sourceVersionId = activeTemplateVersion?.templateVersionId ?? selected?.templateVersionId;
-    if (!sourceVersionId) return;
-    await runTemplateMutation(async () => {
-      const copied = await suiteApi.copyPromptTemplateVersion(sourceVersionId);
-      return { message: `已创建模板草稿 v${copied.versionNo}`, preferredVersionId: copied.templateVersionId };
-    }, "复制模板失败，请重试");
-  };
-
-  const saveTemplateDraft = async () => {
-    if (!activeTemplateVersion || activeTemplateVersion.status !== "draft") return;
-    await runTemplateMutation(async () => {
-      await suiteApi.updatePromptTemplate(activeTemplateVersion.templateVersionId, templateDraft);
-      return { message: "模板草稿已保存", preferredVersionId: activeTemplateVersion.templateVersionId, reloadList: true };
-    }, "保存草稿失败");
-  };
-
-  const publishTemplateVersion = async (versionId: string) => {
-    await runTemplateMutation(async () => {
-      await suiteApi.publishPromptTemplate(versionId);
-      return { message: "模板版本已发布", preferredVersionId: versionId, reloadList: true };
-    }, "发布模板失败");
-  };
-
-  const retireTemplateVersion = async (versionId: string) => {
-    await runTemplateMutation(async () => {
-      await suiteApi.retirePromptTemplate(versionId);
-      return { message: "模板版本已下线", preferredVersionId: versionId, reloadList: true };
-    }, "下线模板失败");
-  };
-
-  return (
-    <AppShell
-      activeNav="templates"
-      fullHeight
-      crumbs={[{ label: "模板库" }]}
-      statusText={loading ? "正在同步提示词模板…" : `已加载 ${items.length} 项`}
-      statusTone={loading ? "running" : error ? "error" : "pass"}
-    >
-      <main className="workarea styles-layout style-library-workarea">
-        <section className="panel style-filter-panel">
-          <header className="panel-header">
-            <strong className="panel-title">模板筛选</strong>
-            <span className="badge">{items.length} 项</span>
-          </header>
-          <div className="panel-scroll">
-            <div className="style-filters">
-              <div className="style-filter-group">
-                <div className="style-filter-group-head">
-                  <h3>状态</h3>
-                  <InfoTip
-                    label="模板版本规则说明"
-                    title="版本生命周期"
-                    align="start"
-                    content="已发布模板不可原地修改，需复制为新草稿编辑后再发布上线；历史计划与任务始终以引用时的版本为准。"
-                  />
-                </div>
-                {([
-                  ["published", "在用"],
-                  ["retired", "已下架"],
-                  ["draft", "草稿"],
-                  ["all", "全部"],
-                ] as [TemplateStatusFilter, string][]).map(([value, label]) => (
-                  <label className="style-check" key={value}>
-                    <input type="radio" name="templateStatus" checked={statusFilter === value} onChange={() => setStatusFilter(value)} />
-                    {label}
-                  </label>
-                ))}
+  const [stage, setStage] = useState<"all" | Version["stage"]>("all");
+  const [status, setStatus] = useState<typeof statuses[number][0]>("published");
+  const [selectedId, select] = useState<string | null>();
+  const [creating, setCreating] = useState(false);
+  const key = queryKeys.templates(draftScope(useAuth()));
+  const client = useQueryClient();
+  const search = useZodForm(z.object({ query: z.string().trim() }));
+  const filters = { resourceType: "prompt_template" as const, status: status === "all" ? undefined : status,
+    stage: stage === "all" ? undefined : stage, query, pageSize: 100 };
+  const list = useQuery({ queryKey: [...key, "list", filters], queryFn: () => suiteApi.listLibraryResources(filters) });
+  const items = list.data?.items ?? [];
+  const selected = selectedId === null ? undefined : items.find(item => item.templateVersionId === selectedId) ?? items[0];
+  return <AppShell activeNav="templates" fullHeight crumbs={[{ label: "模板库" }]}
+    statusText={list.isFetching ? "正在同步提示词模板…" : "已加载 " + items.length + " 项"}
+    statusTone={list.isFetching ? "running" : list.error ? "error" : "pass"}>
+    <title>模板库 · PicAgent</title>
+    <main className="grid min-h-0 flex-1 grid-cols-[190px_minmax(0,1fr)_minmax(350px,30%)] gap-4 p-4">
+      <Card role="region" aria-label="模板筛选" className="content-start overflow-y-auto p-3">
+        <h2 className="px-2 text-base">模板筛选</h2>
+        <LibraryFilter name="templateStatus" label="状态" options={statuses} value={status} onChange={value => { select(undefined); setStatus(value); }} />
+        <Separator />
+        <LibraryFilter name="templateStage" label="执行阶段" options={[[ "all", "全部阶段" ], ...stages]} value={stage} onChange={value => { select(undefined); setStage(value); }} />
+      </Card>
+      <section className="flex min-h-0 flex-col gap-3">
+        <header className="flex items-center justify-between">
+          <h1 className="text-xl">提示词模板</h1>
+          <Button onClick={() => setCreating(true)}>新建模板</Button>
+        </header>
+        <form className="flex gap-2" onSubmit={search.handleSubmit(data => {
+          if (data.query === query) void list.refetch();
+          setQuery(data.query);
+          select(undefined);
+        })}>
+          <Input {...search.register("query")} type="search" placeholder="搜索提示词模板名称或正文" aria-label="搜索提示词模板" />
+          <Button className="shrink-0" variant="outline">搜索</Button>
+        </form>
+        {list.error && <p role="alert" className="text-destructive">{list.error.message}</p>}
+        <div role="region" aria-label="模板列表" className="grid min-h-0 flex-1 grid-cols-[repeat(auto-fill,minmax(244px,1fr))] content-start gap-3 overflow-auto p-1">
+          {list.isPending ? <p role="status">正在加载提示词模板…</p> : !items.length && !list.error ?
+            <div><strong>没有匹配的提示词模板</strong><p>可以调整搜索词、状态或左侧执行阶段筛选条件。</p></div> :
+            items.map(item => <article key={item.id} data-testid="template-card" aria-label={item.title}
+              className={cn("relative grid content-start gap-2 rounded-xl border border-solid bg-card p-4 text-left shadow-sm wrap-anywhere hover:border-primary",
+                selected === item ? "border-primary ring-1 ring-primary" : "border-border")}>
+              <div className="flex justify-between gap-2">
+                <Badge variant="secondary" data-testid="template-stage">{stageLabel(item.stage)}</Badge>
+                <Badge variant={item.status === "published" ? "success" : "outline"}>{templateStatusLabel(item.status)}</Badge>
               </div>
-              <div className="style-filter-group">
-                <h3>执行阶段</h3>
-                {([
-                  ["all", "全部阶段"],
-                  ["structure_plan", "结构规划"],
-                  ["category_prompt", "类别提示词"],
-                  ["base_refine", "底图精修"],
-                  ["listing_copy", "上架文案"],
-                  ["replica_prompt", "爆品图复刻"],
-                  ["product_onboarding", "商品建档"],
-                  ["aplus_plan", stageLabel("aplus_plan")],
-                  ["aplus_module_rule", stageLabel("aplus_module_rule")],
-                  ["aplus_image", stageLabel("aplus_image")],
-                  ["aplus_ai_write", stageLabel("aplus_ai_write")],
-                  ["viral_video_script", stageLabel("viral_video_script")],
-                  ["viral_video_type_rule", stageLabel("viral_video_type_rule")],
-                  ["viral_video_ai_write", stageLabel("viral_video_ai_write")],
-                  ["viral_video_creator_prompt", stageLabel("viral_video_creator_prompt")],
-                  ["plan", "计划生成"],
-                  ["task_image", "单卡创作"],
-                  ["reverse_prompt", "爆品图反推"],
-                ] as [StageFilter, string][]).map(([value, label]) => (
-                  <label className="style-check" key={value}>
-                    <input type="radio" name="templateStage" checked={stageFilter === value} onChange={() => setStageFilter(value)} />
-                    {label}
-                  </label>
-                ))}
+              <h3 className="text-base">
+                <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-left after:absolute after:inset-0"
+                  aria-pressed={selected === item} onClick={() => select(item.templateVersionId)}>{item.title}</button>
+              </h3>
+              <div className="flex flex-wrap gap-1" aria-label="使用功能">
+                {templateUsedBy(item).length ? templateUsedBy(item).map(feature => <Badge variant="outline" key={feature}>{feature}</Badge>) :
+                  <Badge variant="secondary">未绑定运行功能</Badge>}
               </div>
-            </div>
-          </div>
-        </section>
-
-        <section className="styles-center style-library-center style-templates-center">
-          <header className="panel-header style-catalog-toolbar">
-            <strong className="panel-title">提示词模板</strong>
-          </header>
-          <div className="style-library-toolbar">
-            <div className="search-wrap">
-              <input className="input" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") load().catch(() => undefined); }} placeholder="搜索提示词模板名称或正文" />
-            </div>
-            <button className="btn" type="button" onClick={() => load().catch(() => undefined)}>搜索</button>
-          </div>
-          <div className="style-results">
-            <div className="template-list-grid">
-              {loading ? (
-                <div className="style-library-loading">正在加载提示词模板…</div>
-              ) : items.length ? (
-                items.map((item) => {
-                  const usedBy = templateUsedBy(item);
-                  return (
-                    <article className={`template-card ${selected?.id === item.id ? "active" : ""}`} key={item.id} onClick={() => setSelected(item)}>
-                      <div className="template-card-head">
-                        <span className="badge">{stageLabel(item.stage)}</span>
-                        <span className={`badge ${statusClass(item.status)}`}>{templateStatusLabel(item.status)}</span>
-                      </div>
-                      <h3 className="template-card-title">{item.title}</h3>
-                      <div className="template-card-usage" aria-label="使用功能">
-                        {usedBy.length > 0 ? (
-                          usedBy.map((feature) => (
-                            <span className="badge template-usage-badge" key={feature}>{feature}</span>
-                          ))
-                        ) : (
-                          <span className="badge template-usage-badge is-unused">未绑定运行功能</span>
-                        )}
-                      </div>
-                      <p className="template-card-snippet">{promptTextFor(item)}</p>
-                      <div className="template-card-meta">
-                        <span>v{String(item.source?.versionNo ?? "-")}</span>
-                        <span className="mono">{String(item.source?.code ?? item.resourceVersionId.slice(0, 8))}</span>
-                      </div>
-                    </article>
-                  );
-                })
-              ) : (
-                <div className="style-library-empty">
-                  <strong>没有匹配的提示词模板</strong>
-                  <p>可以调整搜索词、状态或左侧执行阶段筛选条件。</p>
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
-
-        <aside className="panel right style-inspector">
-          <header className="panel-header">
-            <strong className="panel-title">模板详情与版本</strong>
-            {selected && <button className="icon-btn" type="button" aria-label="清除详情" onClick={() => setSelected(null)}><Icon name="x" /></button>}
-          </header>
-          {selected ? (
-            <div className="inspector-body">
-              <section className="inspector-section style-overview">
-                <div className="resource-card-meta">
-                  <span className={`badge ${statusClass(selected.status)}`}>{templateStatusLabel(selected.status)}</span>
-                  <span className="badge">{stageLabel(selected.stage)}</span>
-                  <span className="badge">v{String(selected.source?.versionNo ?? "-")}</span>
-                </div>
-                <h2>{selected.title}</h2>
-                <p>{selected.summary || stageLabel(selected.stage)}</p>
-              </section>
-              <section className="inspector-section">
-                <h3>模板信息</h3>
-                <dl className="definition-list">
-                  <dt>使用功能</dt>
-                  <dd>
-                    {templateUsedBy(selected).length > 0 ? (
-                      <div className="template-usage-list">
-                        {templateUsedBy(selected).map((feature) => (
-                          <span className="badge template-usage-badge" key={feature}>{feature}</span>
-                        ))}
-                      </div>
-                    ) : (
-                      "未绑定运行功能（历史模板）"
-                    )}
-                  </dd>
-                  <dt>资源 ID</dt><dd className="mono">{selected.id}</dd>
-                  <dt>模板代码</dt><dd className="mono">{String(selected.source?.code ?? "未记录")}</dd>
-                  <dt>当前版本 ID</dt><dd className="mono">{selected.resourceVersionId}</dd>
-                  <dt>更新时间</dt><dd>{new Date(selected.updatedAt).toLocaleString("zh-CN")}</dd>
-                </dl>
-              </section>
-              <section className="inspector-section">
-                <h3>正文预览</h3>
-                <div className="style-library-prompt-entry">
-                  <div>
-                    <strong>模板正文预览</strong>
-                    <span>{promptTextFor(selected).slice(0, 72)}{promptTextFor(selected).length > 72 ? "…" : ""}</span>
-                  </div>
-                  <button className="btn" type="button" onClick={() => setPromptModal(selected)}>查看完整正文</button>
-                </div>
-              </section>
-              <section className="inspector-section style-library-template-editor">
-                <div className="style-template-head">
-                  <h3>模板版本管理</h3>
-                  <button className="btn" type="button" disabled={savingTemplate} onClick={() => copyTemplate().catch(() => undefined)}>复制新草稿</button>
-                </div>
-                <div className="style-library-version-list">
-                  {templateVersions.map((version) => (
-                    <div className={`style-version-row ${version.templateVersionId === activeVersionId ? "is-selected" : ""}`} key={version.templateVersionId}>
-                      <button type="button" className="style-version-select" onClick={() => selectTemplateVersion(version)}>
-                        <span>v{version.versionNo} · {version.status === "published" ? "在用" : version.status === "draft" ? "草稿" : "已下架"}</span>
-                        <small>{version.templateVersionId.slice(0, 8)}</small>
-                      </button>
-                      <div className="style-version-ops">
-                        {version.status === "draft" && (
-                          <button className="btn btn-primary" type="button" disabled={savingTemplate} onClick={() => publishTemplateVersion(version.templateVersionId).catch(() => undefined)}>发布</button>
-                        )}
-                        {version.status === "published" && (
-                          <button className="btn" type="button" disabled={savingTemplate} onClick={() => retireTemplateVersion(version.templateVersionId).catch(() => undefined)}>下线</button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                {activeTemplateVersion && (
-                  <div className="style-draft-fields">
-                    <label>
-                      <span>模板名称</span>
-                      <input className="input" disabled={activeTemplateVersion.status !== "draft" || savingTemplate} value={templateDraft.name} onChange={(event) => setTemplateDraft({ ...templateDraft, name: event.target.value })} />
-                    </label>
-                    <label>
-                      <span>System Prompt</span>
-                      <textarea className="textarea" rows={5} disabled={activeTemplateVersion.status !== "draft" || savingTemplate} value={templateDraft.body} onChange={(event) => setTemplateDraft({ ...templateDraft, body: event.target.value })} />
-                    </label>
-                    <label>
-                      <span>User Prompt 模板</span>
-                      <textarea className="textarea" rows={4} disabled={activeTemplateVersion.status !== "draft" || savingTemplate} value={templateDraft.userPromptTemplate} onChange={(event) => setTemplateDraft({ ...templateDraft, userPromptTemplate: event.target.value })} />
-                    </label>
-                    {activeTemplateVersion.status === "draft" ? (
-                      <div className="style-library-actions">
-                        <button className="btn btn-primary" type="button" disabled={savingTemplate} onClick={() => saveTemplateDraft().catch(() => undefined)}>{savingTemplate ? "保存中…" : "保存草稿"}</button>
-                        <button className="btn" type="button" disabled={savingTemplate} onClick={() => publishTemplateVersion(activeTemplateVersion.templateVersionId).catch(() => undefined)}>发布此版本</button>
-                      </div>
-                    ) : (
-                      <small className="style-readonly-hint">只读版本，修改请点击上方“复制新草稿”。</small>
-                    )}
-                  </div>
-                )}
-              </section>
-            </div>
-          ) : (
-            <div className="style-library-inspector-empty">
-              <Icon name="files" />
-              <strong>选择一个提示词模板</strong>
-              <span>从中间列表选择模板，查看版本历史并管理草稿或发布版本。</span>
-            </div>
-          )}
-        </aside>
-      </main>
-      {promptModal && (
-        <Modal
-          backdropClassName="style-library-modal-backdrop"
-          className="style-library-prompt-modal"
-          onClose={() => setPromptModal(null)}
-          aria-labelledby="template-prompt-title"
-        >
-          <header>
-            <div>
-              <span className="style-library-modal-kicker">PROMPT TEMPLATE</span>
-              <h2 id="template-prompt-title">{promptModal.title}</h2>
-              <p>{stageLabel(promptModal.stage)} · v{String(promptModal.source?.versionNo ?? "-")} · {templateStatusLabel(promptModal.status)}</p>
-            </div>
-            <button className="icon-btn" type="button" aria-label="关闭正文预览" onClick={() => setPromptModal(null)}><Icon name="x" /></button>
-          </header>
-          <div className="style-library-modal-body is-template-only">
-            <div className="style-library-modal-content">
-              <div className="style-library-modal-prompt-head"><strong>System Prompt 正文</strong><span>当前版本快照</span></div>
-              <pre className="style-library-modal-prompt">{promptTextFor(promptModal)}</pre>
-            </div>
-          </div>
-        </Modal>
-      )}
-      {error && <div className="suite-toast show" role="alert">{error}</div>}
-    </AppShell>
-  );
+              <p className="line-clamp-2 text-muted-foreground">{promptTextFor(item)}</p>
+              <div className="flex justify-between gap-3 text-xs text-muted-foreground">v{String(item.source.versionNo ?? "-")}<span>{String(item.source.code ?? item.resourceVersionId.slice(0, 8))}</span></div>
+            </article>)}
+        </div>
+      </section>
+      <aside aria-label="模板详情与版本" key={selected?.id}
+        className="grid min-w-0 auto-rows-max content-start gap-3 overflow-auto rounded-xl border border-solid border-border bg-card p-4 wrap-anywhere">
+        {selected ? <TemplateDetails item={selected} close={() => select(null)} /> :
+          <p className="text-muted-foreground">选择一个提示词模板，查看版本历史并管理草稿或发布版本。</p>}
+      </aside>
+    </main>
+    {creating && <NewTemplate stage={stage === "all" ? "plan" : stage} close={() => setCreating(false)}
+      created={version => {
+        setCreating(false);
+        setStatus("draft");
+        setStage(version.stage);
+        setQuery("");
+        search.reset({ query: "" });
+        select(version.templateVersionId);
+        void client.invalidateQueries({ queryKey: key });
+      }} />}
+  </AppShell>;
 }

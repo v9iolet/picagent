@@ -5,7 +5,7 @@ import * as z from "zod";
 
 // Schema-level error codes take precedence over Zod's per-parse error map.
 // Translate issues before RHF nests them, retaining array indexes and refinements.
-export function formResolver<Input extends FieldValues, Output>(schema: z.ZodType<Output, Input>) {
+export function formResolver<Input extends FieldValues, Output>(schema: z.ZodType<Output, Input>, messages?: Record<string, string>) {
   const localized = z.custom<Input>().transform(async (value, ctx) => {
     const result = await schema.safeParseAsync(value);
     if (result.success) return result.data;
@@ -15,7 +15,7 @@ export function formResolver<Input extends FieldValues, Output>(schema: z.ZodTyp
       ctx.addIssue({
         code: "custom",
         path,
-        message: fieldErrors[issue.path.join(".") || "_root"],
+        message: messages?.[issue.path.join(".")] ?? fieldErrors[issue.path.join(".") || "_root"],
       });
     }
     return z.NEVER;
@@ -25,7 +25,7 @@ export function formResolver<Input extends FieldValues, Output>(schema: z.ZodTyp
 
 export function useZodForm<Input extends FieldValues, Output>(
   schema: z.ZodType<Output, Input>,
-  options?: Omit<UseFormProps<Input, unknown, Output>, "resolver">,
+  { messages, ...options }: Omit<UseFormProps<Input, unknown, Output>, "resolver"> & { messages?: Record<string, string> } = {},
 ) {
-  return useForm<Input, unknown, Output>({ ...options, resolver: formResolver(schema) });
+  return useForm<Input, unknown, Output>({ ...options, resolver: formResolver(schema, messages) });
 }

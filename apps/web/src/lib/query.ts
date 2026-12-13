@@ -3,6 +3,10 @@ import { ApiHttpError } from "../api/http";
 import type { DraftScope } from "./draft-scope";
 
 export const queryKeys = {
+  captcha: (id: string) => ["captcha", id] as const,
+  users: (scope: DraftScope) => ["admin-users", scope] as const,
+  templates: (scope: DraftScope) => ["templates", scope] as const,
+  assets: (scope: DraftScope) => ["assets", scope] as const,
   config: (scope: DraftScope) => ["config", scope] as const,
   platforms: (scope: DraftScope) => [...queryKeys.config(scope), "platforms"] as const,
   modelSettings: (scope: DraftScope) => [...queryKeys.config(scope), "model-settings"] as const,

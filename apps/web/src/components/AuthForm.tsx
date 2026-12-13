@@ -1,246 +1,240 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { authApi, type ApiCaptchaChallenge, type EmailPurpose } from "../api/auth";
+import { useEffect, useId, useState, type ComponentProps, type ReactNode } from "react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
+import { useFormContext } from "react-hook-form";
+import * as z from "zod";
+import {
+  bindEmailSchema, changePasswordSchema, loginSchema, registerSchema, resetPasswordSchema, sendCodeSchema,
+} from "@picagent/shared/auth-schemas";
+import { authApi, type EmailPurpose } from "../api/auth";
 import { ApiHttpError } from "../api/http";
 import { useAuth } from "../context/AuthContext";
-import { Modal } from "./ui/Modal";
-import { Icon } from "../pages/shared";
-import "../pages/LoginPage.css";
+import { useZodForm } from "../lib/form";
+import { queryKeys } from "../lib/query";
+import { Button } from "./shadcn/button";
+import { Dialog, DialogContent, DialogFooter, DialogTitle } from "./shadcn/dialog";
+import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "./shadcn/form";
+import { Input } from "./shadcn/input";
 
 type Mode = "login" | EmailPurpose;
 const submitLabels: Record<Mode, string> = {
   login: "登录工作台", register: "注册账号", reset_password: "重置密码", change_password: "修改密码", bind_email: "绑定邮箱",
 };
+const usernameFormat = "3–32 位字母、数字、_ 或 -，首字符为字母或数字";
+const messages = {
+  username: "用户名格式不正确，" + usernameFormat,
+  displayName: "显示昵称最多 40 字",
+  emailCode: "请输入 6 位数字",
+  password: "请输入 8–128 位密码",
+  currentPassword: "请输入当前密码",
+  confirmPassword: "两次输入的密码不一致",
+  captchaId: "请等待图形验证码加载，或点击图片重试",
+  captchaCode: "请输入 4 位图形验证码",
+};
+const challenge = {
+  captchaId: sendCodeSchema.shape.captchaId,
+  captchaCode: sendCodeSchema.shape.captchaCode.length(4),
+};
+const confirmation = { confirmPassword: z.string() };
+const registration = registerSchema.extend(confirmation);
+const reset = resetPasswordSchema.omit({ newPassword: true }).extend({
+  password: resetPasswordSchema.shape.newPassword, ...confirmation,
+});
+const signIn = z.object({
+  password: loginSchema.shape.password,
+  username: loginSchema.shape.identifier.unwrap(), ...challenge,
+});
 
-function Captcha({ required, onRefresh, seconds, autoFocus, error }: { required: boolean; onRefresh: () => void; seconds: number; autoFocus?: boolean; error?: string }) {
-  const [challenge, setChallenge] = useState<ApiCaptchaChallenge>();
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let active = true;
-    authApi.getCaptcha().then(value => { if (active) setChallenge(value); })
-      .catch(() => { if (active) setFailed(true); });
-    return () => { active = false; };
-  }, []);
-  const remaining = challenge && Math.max(0, Math.ceil(Date.parse(challenge.expiresAt) / 1000) - seconds);
-  return <>
-    <label htmlFor="auth-captcha">图形验证码</label>
-    <div className="login-captcha">
-      <input id="auth-captcha" name="captchaCode" autoComplete="off" maxLength={4} minLength={required ? 4 : undefined}
-        required={required} autoFocus={autoFocus} aria-invalid={error ? true : undefined}
-        aria-describedby={error ? "captcha-error" : undefined} placeholder="4 位验证码" />
-      <input type="hidden" name="captchaId" value={challenge?.captchaId ?? ""} />
-      <button type="button" aria-label="点击图片刷新验证码" onClick={onRefresh}>
-        {challenge ? <img src={challenge.imageDataUrl} alt="图形验证码" /> : failed ? "点击重试" : "加载中…"}
-      </button>
-    </div>
-    {error && <p id="captcha-error" role="alert" className="login-error">{error}</p>}
-    <div className="login-captcha-meta">
-      <span>{challenge ? remaining ? remaining + " 秒后过期" : "验证码已过期" : failed && "验证码加载失败"}</span>
-      <button type="button" onClick={onRefresh}>刷新验证码</button>
-    </div>
-  </>;
+function authSchema(mode: Mode, needEmail: boolean) {
+  const base = changePasswordSchema.omit({ newPassword: true }).extend({
+    password: changePasswordSchema.shape.newPassword, ...confirmation,
+  });
+  const change = needEmail ? base.extend(bindEmailSchema.shape) : base;
+  const schema = { login: signIn, register: registration, bind_email: bindEmailSchema, change_password: change, reset_password: reset }[mode];
+  const validator: z.ZodType<z.output<typeof schema>, z.input<typeof schema>> = schema;
+  return validator.refine(data => !("confirmPassword" in data) || data.confirmPassword === data.password, {
+    path: ["confirmPassword"],
+  });
+}
+type Values = Record<"email" | "emailCode" | "username" | "displayName" | "password" | "currentPassword" |
+  "confirmPassword" | "captchaCode" | "captchaId", string>;
+
+function Field({ name, label, children, ...props }: ComponentProps<"input"> & { name: keyof Values; label: string; children?: ReactNode }) {
+  const form = useFormContext<Values>();
+  return <FormField control={form.control} name={name} defaultValue="" render={({ field }) => (
+    <FormItem className="min-w-0 gap-1">
+      <FormLabel>{label}</FormLabel>
+      <div className="flex min-w-0 items-center gap-2">
+        <FormControl>
+          <Input {...props} {...field} className="h-9 min-w-0 text-sm!" onChange={event => {
+            field.onChange(event);
+            if (name === "password" && form.getFieldState("confirmPassword").isTouched) void form.trigger("confirmPassword");
+          }} />
+        </FormControl>
+        {children}
+      </div>
+      <div className="min-h-4"><FormMessage /></div>
+    </FormItem>
+  )} />;
 }
 
-const usernameFormat = "3–32 位字母、数字、_ 或 -，首字符为字母或数字";
-
-function fieldMessage(input: HTMLInputElement): string {
-  const { name, value, validity } = input;
-  if (validity.valueMissing) return "请填写此项";
-  switch (name) {
-    case "email":
-      return validity.typeMismatch || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) || value.length > 254
-        ? "请输入有效的邮箱地址" : "";
-    case "username":
-      return validity.patternMismatch ? "用户名格式不正确，" + usernameFormat : "";
-    case "displayName":
-      return [...value.trim()].length > 40 ? "显示昵称最多 40 字" : "";
-    case "emailCode":
-      return validity.patternMismatch ? "请输入 6 位数字" : "";
-    case "password":
-      return [...value].length < 8 || [...value].length > 128 ? "请输入 8–128 位密码" : "";
-    case "confirmPassword": {
-      const password = input.form?.elements.namedItem("password") as HTMLInputElement;
-      return value !== password.value ? "两次输入的密码不一致" : "";
-    }
-    default:
-      return "";
-  }
+function Captcha({ autoFocus, refresh }: { autoFocus?: boolean; refresh(): void }) {
+  const id = useId();
+  const { register, setValue, formState: { errors } } = useFormContext<Values>();
+  const { data, isError } = useQuery({
+    queryKey: queryKeys.captcha(id), queryFn: authApi.getCaptcha, gcTime: 0, staleTime: Infinity, retry: false,
+  });
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    setValue("captchaId", data?.captchaId ?? "");
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [data, setValue]);
+  const remaining = data && Math.max(0, Math.ceil((Date.parse(data.expiresAt) - now) / 1000));
+  return <div className="grid min-w-0 gap-1">
+    <Field name="captchaCode" label="图形验证码" autoComplete="off" autoFocus={autoFocus} maxLength={4} placeholder="4 位验证码">
+      <Button type="button" variant="outline" className="h-10 shrink-0 overflow-hidden px-0" aria-label="点击图片刷新验证码" onClick={refresh}>
+        {data ? <img className="h-full" src={data.imageDataUrl} alt="图形验证码" /> : isError ? "点击重试" : "加载中…"}
+      </Button>
+    </Field>
+    <input type="hidden" {...register("captchaId")} />
+    {errors.captchaId && <p role="alert" className="text-destructive">{errors.captchaId.message}</p>}
+    <div className="flex items-center justify-between text-xs text-muted-foreground">
+      <span>{data ? remaining ? remaining + " 秒后过期" : "验证码已过期" : isError && "验证码加载失败"}</span>
+      <Button type="button" variant="link" size="sm" onClick={refresh}>刷新验证码</Button>
+    </div>
+  </div>;
 }
 
 export function AuthForm({ mode, onSuccess }: { mode: Mode; onSuccess: () => void }) {
   const auth = useAuth();
-  const [busy, setBusy] = useState(false);
-  const [visible, setVisible] = useState(false);
-  const [error, setError] = useState("");
-  const [sent, setSent] = useState(false);
-  const [version, setVersion] = useState(0);
-  const [cooldownUntil, setCooldownUntil] = useState(0);
-  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
-  const [captchaOpen, setCaptchaOpen] = useState(false);
-  const [captchaError, setCaptchaError] = useState("");
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const fieldId = useId();
-  const form = useRef<HTMLFormElement>(null);
-  const refresh = () => setVersion(value => value + 1);
   const login = mode === "login";
   const register = mode === "register";
   const change = mode === "change_password";
   const needEmail = !login && (!change || Boolean(auth.user?.email && auth.user.emailVerified));
-  const cooldown = Math.max(0, cooldownUntil - now);
+  const [visible, setVisible] = useState(false);
+  const [version, setVersion] = useState(0);
+  const [cooldownUntil, setCooldownUntil] = useState(0);
+  const [now, setNow] = useState(Date.now);
+  const [captchaOpen, setCaptchaOpen] = useState(false);
+  const cooldown = Math.max(0, Math.ceil((cooldownUntil - now) / 1000));
   useEffect(() => {
-    const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000);
+    if (!cooldownUntil) return;
+    const timer = setInterval(() => {
+      setNow(Date.now());
+      if (Date.now() >= cooldownUntil) clearInterval(timer);
+    }, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [cooldownUntil]);
 
-  function validate(input: HTMLInputElement) {
-    const message = fieldMessage(input);
-    setFieldErrors(previous => previous[input.name] === message ? previous : { ...previous, [input.name]: message });
-    return !message;
+  const form = useZodForm<z.input<ReturnType<typeof authSchema>>, z.output<ReturnType<typeof authSchema>>>(authSchema(mode, needEmail), {
+    mode: "onTouched", defaultValues: change && needEmail ? { email: auth.user?.email ?? "" } : {},
+    messages: login ? { ...messages, username: "请输入用户名或邮箱", password: "请输入密码" } : messages,
+  });
+  const codeForm = useZodForm(z.object(challenge), { messages });
+  function refresh() {
+    if (login) form.resetField("captchaCode");
+    else codeForm.reset();
+    setVersion(value => value + 1);
   }
-
-  function validateField(target: EventTarget, onBlur: boolean) {
-    if (login || !(target instanceof HTMLInputElement)) return;
-    if (onBlur || fieldErrors[target.name]) validate(target);
-    if (target.name === "password" && fieldErrors.confirmPassword) {
-      const confirmation = target.form?.elements.namedItem("confirmPassword");
-      if (confirmation instanceof HTMLInputElement) validate(confirmation);
-    }
-  }
-
   function startCooldown(seconds: number) {
-    const at = Math.floor(Date.now() / 1000);
+    const at = Date.now();
     setNow(at);
-    setCooldownUntil(at + seconds);
+    setCooldownUntil(at + seconds * 1000);
   }
-
-  function accessibility(name: string) {
-    return { "aria-invalid": Boolean(fieldErrors[name]), "aria-describedby": fieldErrors[name] ? fieldId + name : undefined };
-  }
-
-  function fieldError(name: string) {
-    return fieldErrors[name] && <p role="alert" className="auth-field-error" id={fieldId + name}>{fieldErrors[name]}</p>;
-  }
-
-  function openCaptcha() {
-    const email = form.current?.elements.namedItem("email") as HTMLInputElement;
-    if (!validate(email)) { email.focus(); return; }
-    setCaptchaError("");
-    setError("");
-    setCaptchaOpen(true);
-  }
-
-  async function sendCode(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!form.current || busy || cooldown || mode === "login") return;
-    const emailField = form.current.elements.namedItem("email") as HTMLInputElement;
-    const data = new FormData(event.currentTarget);
-    const captchaId = String(data.get("captchaId") ?? "");
-    const captchaCode = String(data.get("captchaCode") ?? "").trim();
-    if (!captchaId) { setCaptchaError("请等待图形验证码加载，或点击图片重试"); return; }
-    if (captchaCode.length !== 4) { setCaptchaError("请输入 4 位图形验证码"); return; }
-    setBusy(true);
-    setError("");
-    setSent(false);
-    try {
-      const result = await auth.sendEmailCode({ purpose: mode, email: change ? undefined : emailField.value.trim(), captchaId, captchaCode });
+  const send = useMutation({
+    gcTime: 0,
+    mutationFn: auth.sendEmailCode,
+    onSuccess: result => {
       startCooldown(result.cooldownSeconds);
       setCaptchaOpen(false);
-      setSent(true);
-    } catch (cause) {
-      const retryAfter = cause instanceof ApiHttpError && cause.details?.retryAfterSeconds;
-      if (typeof retryAfter === "number" && retryAfter > 0) {
-        startCooldown(retryAfter);
+    },
+    onError: cause => {
+      if (cause instanceof ApiHttpError) {
+        const retryAfter = cause.details?.retryAfterSeconds;
+        if (typeof retryAfter === "number" && retryAfter > 0) startCooldown(retryAfter);
+        if (["INVALID_CAPTCHA", "CAPTCHA_EXPIRED", "CAPTCHA_REQUIRED"].includes(cause.code ?? "")) {
+          refresh();
+          return;
+        }
       }
-      const message = cause instanceof Error ? cause.message : "发送失败，请重试";
-      if (cause instanceof ApiHttpError && ["INVALID_CAPTCHA", "CAPTCHA_EXPIRED", "CAPTCHA_REQUIRED"].includes(cause.code ?? "")) {
-        setCaptchaError(message);
-        refresh();
-      } else {
-        setCaptchaOpen(false);
-        setError(message);
-      }
-    } finally {
-      setBusy(false);
-    }
+      setCaptchaOpen(false);
+    },
+  });
+  const submit = useMutation({
+    gcTime: 0,
+    mutationFn: async (values: z.output<ReturnType<typeof authSchema>>) => {
+      if ("captchaId" in values) {
+        const { username, ...rest } = values;
+        await auth.login({ identifier: username, ...rest });
+      } else if ("username" in values) {
+        const { confirmPassword, displayName, ...account } = values;
+        await auth.register({ ...account, displayName: displayName || undefined });
+      } else if ("currentPassword" in values) {
+        await auth.changePassword({ currentPassword: values.currentPassword, newPassword: values.password, emailCode: values.emailCode });
+      } else if ("password" in values) {
+        await auth.resetPassword({ email: values.email, emailCode: values.emailCode, newPassword: values.password });
+      } else await auth.bindEmail(values);
+    },
+    onSuccess,
+    onError: () => { if (login) refresh(); },
+  });
+  const busy = submit.isPending || send.isPending;
+  async function openCaptcha() {
+    if (!await form.trigger("email", { shouldFocus: true })) return;
+    submit.reset();
+    send.reset();
+    codeForm.reset({ captchaId: "", captchaCode: "" });
+    setCaptchaOpen(true);
   }
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy) return;
-    if (!login) {
-      const inputs = Array.from(event.currentTarget.querySelectorAll("input"));
-      const errors = Object.fromEntries(inputs.map(input => [input.name, fieldMessage(input)]));
-      setFieldErrors(errors);
-      const invalid = inputs.find(input => errors[input.name]);
-      if (invalid) { invalid.focus(); return; }
-    }
-    const data = new FormData(event.currentTarget);
-    const field = (name: string) => String(data.get(name) ?? "");
-    const email = field("email").trim();
-    const emailCode = field("emailCode");
-    const password = field("password");
-    setBusy(true);
-    setError("");
-    try {
-      switch (mode) {
-        case "login":
-          if (!field("captchaId")) throw new Error("请刷新图形验证码后重试");
-          await auth.login({ identifier: field("username").trim(), password, captchaId: field("captchaId"), captchaCode: field("captchaCode").trim() });
-          break;
-        case "register":
-          await auth.register({ email, emailCode, username: field("username"), displayName: field("displayName").trim() || undefined, password });
-          break;
-        case "reset_password":
-          await auth.resetPassword({ email, emailCode, newPassword: password }); break;
-        case "change_password":
-          await auth.changePassword({ currentPassword: field("currentPassword"), newPassword: password, emailCode: needEmail ? emailCode : undefined }); break;
-        case "bind_email":
-          await auth.bindEmail({ email, emailCode }); break;
-      }
-      onSuccess();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "提交失败，请重试");
-      if (login) refresh();
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return <><form ref={form} onSubmit={submit} noValidate={!login}
-    onBlur={event => validateField(event.target, true)} onChange={event => validateField(event.target, false)}>
-    {needEmail && <>
-      <label>邮箱<input name="email" type="email" autoComplete="email" required
-      placeholder="请输入邮箱地址" {...accessibility("email")} readOnly={change || busy} defaultValue={change ? auth.user?.email ?? "" : ""} /></label>{fieldError("email")}
-      <button className="auth-send" type="button" disabled={busy || cooldown > 0} onClick={openCaptcha}>
-        {cooldown > 0 ? cooldown + " 秒后重新获取" : "获取邮箱验证码"}
-      </button>
-      {sent && <p role="status">{mode === "reset_password" ? "若该邮箱已绑定有效账号，验证码已发送，请查收邮件" : "验证码已发送，请查收邮件"}</p>}
-      <label>邮箱验证码<input name="emailCode" {...accessibility("emailCode")} inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} placeholder="请输入 6 位数字" required /></label>{fieldError("emailCode")}
-    </>}
-    {(login || register) && <label>{login ? "用户名或邮箱" : "用户名"}<input name="username" autoComplete="username" autoFocus={login}
-      required pattern={register ? "[A-Za-z0-9][A-Za-z0-9_\\-]{2,31}" : undefined} placeholder={register ? usernameFormat : "请输入用户名或邮箱"} {...accessibility("username")} /></label>}
-    {register && <>{fieldError("username")}
-      <label>显示昵称（可选）<input name="displayName" autoComplete="nickname" {...accessibility("displayName")} placeholder="最多 40 字，可留空" /></label>{fieldError("displayName")}</>}
-    {change && <><label>当前密码<input name="currentPassword" type="password" required autoComplete="current-password"
-      placeholder="请输入当前密码" {...accessibility("currentPassword")} /></label>{fieldError("currentPassword")}</>}
-    {mode !== "bind_email" && <>
-      <label htmlFor="auth-password">{login || register ? "密码" : "新密码"}</label>
-      <div className="login-password">
-        <input id="auth-password" name="password" {...accessibility("password")} type={visible ? "text" : "password"} required placeholder={login ? "请输入密码" : "8–128 位密码"} autoComplete={login ? "current-password" : "new-password"} />
-        <button type="button" aria-label={visible ? "隐藏密码" : "显示密码"} aria-pressed={visible} onClick={() => setVisible(!visible)}><Icon name="eye" /></button>
-      </div>
-      {fieldError("password")}
-      {!login && <><label>确认密码<input name="confirmPassword" {...accessibility("confirmPassword")} placeholder="请再次输入密码" type="password" autoComplete="new-password" required /></label>{fieldError("confirmPassword")}</>}
-    </>}
-    {login && <Captcha key={version} required onRefresh={refresh} seconds={now} />}
-    {error && <p className="login-error" role="alert">{error}</p>}
-    <button className="login-submit" type="submit" disabled={busy}>{submitLabels[mode]}<Icon name="arrow-right" /></button>
-  </form>
-    {captchaOpen && <Modal size="sm" className="login-card" aria-label="验证后发送邮箱验证码" onClose={() => setCaptchaOpen(false)} dismissDisabled={busy}>
-      <form onSubmit={sendCode} noValidate>
-        <Captcha key={version} required autoFocus seconds={now} error={captchaError} onRefresh={refresh} />
-        <button className="login-submit" type="submit" disabled={busy}>确认发送</button>
-        <button className="auth-send" type="button" disabled={busy} onClick={() => setCaptchaOpen(false)}>取消</button>
+  const error = submit.error ?? (!captchaOpen && send.error);
+  return <>
+    <Form {...form}>
+      <form className="grid grid-cols-1 gap-1" onSubmit={form.handleSubmit(data => submit.mutate(data))} noValidate>
+        {needEmail && <>
+          <Field label="邮箱" name="email" type="email" autoComplete="email" placeholder="请输入邮箱地址" readOnly={change || busy} />
+          <Field name="emailCode" label="邮箱验证码" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="请输入 6 位数字">
+            <Button variant="outline" className="h-9 shrink-0" type="button" disabled={busy || cooldown > 0} onClick={openCaptcha}>
+              {cooldown > 0 ? cooldown + " 秒后重新获取" : "获取邮箱验证码"}
+            </Button>
+          </Field>
+          {send.isSuccess && <p className="text-emerald-800" role="status">{mode === "reset_password" ? "若该邮箱已绑定有效账号，验证码已发送，请查收邮件" : "验证码已发送，请查收邮件"}</p>}
+        </>}
+        {(login || register) && <Field label={login ? "用户名或邮箱" : "用户名"} name="username" autoComplete="username" autoFocus={login}
+          pattern={register ? "[A-Za-z0-9][A-Za-z0-9_\\-]{2,31}" : undefined} placeholder={register ? usernameFormat : "请输入用户名或邮箱"} />}
+        {register && <Field label="显示昵称（可选）" name="displayName" autoComplete="nickname" placeholder="最多 40 字，可留空" />}
+        {change && <Field label="当前密码" name="currentPassword" type="password" autoComplete="current-password" placeholder="请输入当前密码" />}
+        {mode !== "bind_email" && <>
+          <Field label={login || register ? "密码" : "新密码"} name="password" type={visible ? "text" : "password"}
+            placeholder={login ? "请输入密码" : "8–128 位密码"} autoComplete={login ? "current-password" : "new-password"}>
+            <Button type="button" variant="outline" size="icon" className="size-9 shrink-0" aria-label={visible ? "隐藏密码" : "显示密码"}
+              aria-pressed={visible} onClick={() => setVisible(!visible)}>{visible ? <EyeOff /> : <Eye />}</Button>
+          </Field>
+          {!login && <Field label="确认密码" name="confirmPassword" placeholder="请再次输入密码" type="password" autoComplete="new-password" />}
+        </>}
+        {login && <Captcha key={version} refresh={refresh} />}
+        {error && <p className="text-destructive" role="alert">{error.message}</p>}
+        <Button size="lg" type="submit" disabled={busy}>{submitLabels[mode]}<ArrowRight /></Button>
       </form>
-    </Modal>}
+    </Form>
+    <Dialog open={captchaOpen} onOpenChange={open => { if (!busy) setCaptchaOpen(open); }}>
+      <DialogContent className="max-w-sm" aria-describedby={undefined}>
+        <DialogTitle className="text-lg">验证后发送邮箱验证码</DialogTitle>
+        <Form {...codeForm}>
+          <form className="grid gap-3" noValidate onSubmit={codeForm.handleSubmit(data => {
+            if (!busy && !cooldown && mode !== "login") {
+              send.mutate({ purpose: mode, email: change ? undefined : form.getValues("email").trim(), ...data });
+            }
+          })}>
+            <Captcha key={version} autoFocus refresh={refresh} />
+            {send.error && <p className="text-destructive" role="alert">{send.error.message}</p>}
+            <DialogFooter>
+              <Button variant="outline" type="button" disabled={busy} onClick={() => setCaptchaOpen(false)}>取消</Button>
+              <Button type="submit" disabled={busy}>确认发送</Button>
+            </DialogFooter>
+          </form>
+        </Form>
+      </DialogContent>
+    </Dialog>
   </>;
 }

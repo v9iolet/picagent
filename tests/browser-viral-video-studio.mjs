@@ -88,9 +88,10 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   const nav = href => page.locator('.pa-rail-item[href="' + href + '"]').click();
   const tool = () => page.getByRole("navigation", { name: "创作功能" }).getByRole("link", { name: "爆款视频" }).click();
   const settingsSelect = async model => {
-    await page.getByLabel("默认视频模型", { exact: true }).selectOption({ label: "离线 · " + model });
+    await page.getByLabel("默认视频模型", { exact: true }).click();
+    await page.getByRole("option", { name: "离线 · " + model, exact: true }).click();
     await btn("保存偏好").click();
-    await page.locator(".settings-notice").filter({ hasText: "偏好设置已保存" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "偏好设置已保存" }).waitFor();
   };
   await page.goto(origin);
   await page.locator('[data-quick-entry="viral-video"]').click();
@@ -226,7 +227,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   assert.equal(await btn("林青").getAttribute("aria-pressed"), "true");
   await btn("替换").waitFor();
   await page.waitForFunction(() => document.querySelector(".ss-thumb img")?.naturalWidth > 0);
-  await nav("/settings"); await page.getByRole("link", { name: "偏好设置" }).click();
+  await nav("/settings"); await page.getByRole("tab", { name: "偏好设置" }).click();
   await settingsSelect(seed);
   await nav("/create/suite"); await tool();
   await btn("1080p").click();
@@ -234,7 +235,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   assert.equal(await page.getByLabel("平台与比例").inputValue(), "taobao-1:1");
   await page.getByText(/当前视频模型需要公网 HTTPS 直链/).waitFor();
   assert.ok(await btn("生成 5 条爆款视频（8s）").isDisabled());
-  await nav("/settings"); await page.getByRole("link", { name: "偏好设置" }).click(); await settingsSelect(mini);
+  await nav("/settings"); await page.getByRole("tab", { name: "偏好设置" }).click(); await settingsSelect(mini);
   await nav("/create/suite"); await tool();
   await page.getByRole("checkbox", { name: "霸总反转", exact: true }).uncheck();
   await page.getByLabel("产品演示", { exact: true }).check();

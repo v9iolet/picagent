@@ -39,6 +39,7 @@ test("兼容路由替换当前历史项，保留查询与锚点，异常参数�
   await page.reload();
   await page.getByRole("heading", { name: /403.*无权访问/ }).waitFor();
   await nav.waitFor();
+  assert.equal(page.url(), new URL("/templates?from=old#edit", url).href);
   await page.getByRole("button", { name: "返回首页" }).click();
   await page.waitForURL(url);
 
@@ -95,7 +96,7 @@ test("管理员登录、一次性验证码、刷新保持会话、撤销和退�
   const captcha = page.locator('[name="captchaCode"]');
   const image = page.getByRole("img", { name: "图形验证码" });
   const submit = page.getByRole("button", { name: "登录工作台" });
-  const logout = page.getByRole("button", { name: "退出登录" });
+  const logout = page.getByRole("menuitem", { name: "退出登录" });
   async function waitForImage(previous = "") {
     await page.waitForFunction(src => {
       const image = document.querySelector('img[alt="图形验证码"]');
@@ -265,7 +266,7 @@ test("退出失败后仍处理会话撤销，生成记录的 401 会跳回登录
 
   await page.route("**/api/auth/logout", route => route.fulfill({ status: 503, json: {} }));
   await page.getByRole("button", { name: "admin", exact: true }).click();
-  await page.getByRole("button", { name: "退出登录" }).click();
+  await page.getByRole("menuitem", { name: "退出登录" }).click();
   await page.getByText("退出登录失败，请重试").waitFor();
   await page.keyboard.press("Escape");
 
@@ -411,7 +412,7 @@ test("访客预览、注册回跳、普通用户导航与管理员路由守卫",
     assert.ok(calls.slice(start).every(call => call.path === "/api/auth/session"));
   }
   await page.getByRole("button", { name: "设计师" }).click();
-  await page.getByRole("button", { name: "退出登录" }).click();
+  await page.getByRole("menuitem", { name: "退出登录" }).click();
   await page.waitForURL(url);
   await page.getByText("预览模式", { exact: true }).waitFor();
 
@@ -450,7 +451,7 @@ test("未绑定邮箱时凭原密码修改，绑定后使用邮箱验证码修�
   const account = page.getByRole("button", { name: "admin", exact: true });
   async function openChange() {
     await account.click();
-    await page.getByRole("button", { name: "修改密码", exact: true }).click();
+    await page.getByRole("menuitem", { name: "修改密码", exact: true }).click();
   }
   const dialog = page.getByRole("dialog");
   async function passwords(oldValue, newValue) {
@@ -467,19 +468,19 @@ test("未绑定邮箱时凭原密码修改，绑定后使用邮箱验证码修�
     await dialog.getByRole("button", { name: /秒后重新获取/ }).waitFor();
     await dialog.locator('[name="emailCode"]').fill(mail.get(purpose + email));
   }
-  const menu = page.locator(".pa-account-menu");
+  const menu = page.getByRole("menu");
   await account.click();
   await menu.getByText("admin · 管理员").click();
   await menu.getByText("未绑定邮箱").click();
-  await page.locator(".pa-breadcrumbs").click();
+  await page.getByRole("navigation", { name: "面包屑" }).click();
   await menu.waitFor({ state: "hidden" });
   await account.click();
-  await menu.getByRole("button", { name: "绑定邮箱" }).focus();
+  await menu.getByRole("menuitem", { name: "绑定邮箱" }).focus();
   await page.keyboard.press("Escape");
   await menu.waitFor({ state: "hidden" });
   assert.ok(await account.evaluate(button => button === document.activeElement));
   await account.click();
-  await menu.getByRole("button", { name: "退出登录" }).press("Tab");
+  await menu.getByRole("menuitem", { name: "退出登录" }).press("Tab");
   await menu.waitFor({ state: "hidden" });
   await openChange();
   assert.equal(await dialog.locator('[name="emailCode"]').count(), 0);
@@ -513,7 +514,7 @@ test("未绑定邮箱时凭原密码修改，绑定后使用邮箱验证码修�
   assert.equal(await dialog.locator('[name="emailCode"]').count(), 0);
   await dialog.getByRole("button", { name: "关闭" }).click();
   await account.click();
-  await page.getByRole("button", { name: "退出登录" }).click();
+  await page.getByRole("menuitem", { name: "退出登录" }).click();
   await page.waitForURL(url);
   await page.getByText("预览模式", { exact: true }).waitFor();
 });
@@ -540,27 +541,31 @@ test("管理员从左侧用户管理完成开户、筛选、改密、禁用启�
   await btn(dialog, "创建账号").click();
   await page.getByRole("searchbox").fill("SIGN");
   await page.getByRole("searchbox").press("Enter");
-  await page.getByLabel("筛选角色").selectOption("user");
+  await page.getByRole("combobox", { name: "筛选角色" }).click();
+  await page.getByRole("option", { name: "普通用户" }).click();
   const row = page.getByRole("row").filter({ hasText: "@tester" });
   await btn(row, "重置密码").click();
   await btn(dialog, "确认重置密码").click();
   await dialog.locator("output").waitFor();
-  await dialog.click({ position: { x: 1, y: 1 } });
+  await page.mouse.click(1, 1); // Click the backdrop outside the password dialog.
   assert.match(await dialog.locator("output").innerText(), /^[a-zA-Z0-9]{12}$/);
   await btn(dialog, "完成").click();
+  const confirmation = page.getByRole("alertdialog");
+  await btn(row, "强制下线").click();
+  await btn(confirmation, "确认强制下线").click();
   await btn(row, "禁用").click();
-  await btn(dialog, "确认禁用").click();
+  await btn(confirmation, "确认禁用").click();
   await btn(page, "仅已禁用").click();
   await btn(row, "启用").click();
-  await btn(dialog, "确认启用").click();
+  await btn(confirmation, "确认启用").click();
   await page.getByText("未找到匹配的账号").waitFor();
   await btn(page, "仅正常").click();
   await btn(row, "删除").click();
-  assert.ok(await btn(dialog, "确认删除").isDisabled());
-  await dialog.getByLabel("输入用户名确认删除").fill("TESTER");
-  assert.ok(await btn(dialog, "确认删除").isDisabled());
-  await dialog.getByLabel("输入用户名确认删除").fill("tester");
-  await btn(dialog, "确认删除").click();
+  assert.ok(await btn(confirmation, "确认删除").isDisabled());
+  await confirmation.getByLabel("输入用户名确认删除").fill("TESTER");
+  assert.ok(await btn(confirmation, "确认删除").isDisabled());
+  await confirmation.getByLabel("输入用户名确认删除").fill("tester");
+  await btn(confirmation, "确认删除").click();
   await btn(page, "已删除归档").click();
   await row.waitFor();
   assert.equal(await row.getByRole("button").count(), 0);
@@ -694,7 +699,7 @@ test("访客预览仅访问公开接口，五个入口刷新、登录认领与�
     const hasDraft = account === "reader";
     if (account !== currentAccount) {
       await page.getByRole("button", { name: currentAccount, exact: true }).click();
-      await page.getByRole("button", { name: "退出登录" }).click();
+      await page.getByRole("menuitem", { name: "退出登录" }).click();
       await page.getByText("预览模式", { exact: true }).waitFor();
       assert.equal(await page.getByLabel(/商品卖点 & 视频要求/).inputValue(), "");
       await goto("/login");
@@ -927,4 +932,116 @@ test("首页文本草稿恢复写入后清除保存失败提示", async t => {
   await input.fill("再次保存");
   await error.waitFor({ state: "hidden" });
   assert.equal(await page.evaluate(() => localStorage.getItem("picagent:home:message:guest")), "再次保存");
+});
+
+test("1440×900 认证、管理页与账号弹窗的布局、图片快照和模型密钥脱敏", async t => {
+  const { service, admin } = await createRoleSessions();
+  const { page, url } = await fixture(t, { authService: service, modelSettings: new ModelSettings(new MemoryModelSettingsRepository()) });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  const goto = path => page.goto(new URL(path, url).href, { waitUntil: "networkidle" });
+  const button = name => page.getByRole("button", { name, exact: true });
+  const check = async name => {
+    const issues = await page.evaluate(() => {
+      const issues = [];
+      const overlay = document.querySelector('[role="dialog"]:not([aria-hidden]), [role="menu"], [role="alertdialog"]');
+      const root = overlay || document.body;
+      for (const el of [document.documentElement, root, ...root.querySelectorAll("main, header, aside, table, [role=region]")]) {
+        if (el.scrollWidth > el.clientWidth + 1) issues.push(el.tagName + " 水平溢出");
+      }
+      for (const el of root.querySelectorAll("a, button, input:not([type=hidden]), h1, h2, [role=menuitem]")) {
+        const r = el.getBoundingClientRect();
+        const css = getComputedStyle(el);
+        if (!r.width || !r.height || el.closest('[aria-hidden="true"]')) continue;
+        const x = r.left + r.width / 2, y = r.top + r.height / 2;
+        const label = el.getAttribute("aria-label") || el.innerText || el.name;
+        if (r.left < -1 || r.right > innerWidth + 1) issues.push(label + " 超出页面");
+        if (css.opacity === "0" || css.color === css.backgroundColor || css.color === "rgba(0, 0, 0, 0)") issues.push(label + " 文字不可见");
+        if (y <= 0 || y >= innerHeight || el.matches(":disabled") || css.pointerEvents === "none") continue;
+        const hit = document.elementFromPoint(x, y);
+        if (hit && !el.contains(hit)) issues.push(label + " 被遮挡");
+      }
+      return issues;
+    });
+    if (process.env.PICAGENT_LAYOUT_DIR) await page.screenshot({ path: process.env.PICAGENT_LAYOUT_DIR + "/" + name + ".png" });
+    assert.deepEqual(issues, [], name + " " + issues.join("，"));
+  };
+  assert.deepEqual(page.viewportSize(), { width: 1440, height: 900 });
+  for (const path of ["login", "register", "forgot-password"]) {
+    await goto("/" + path + "?next=%2Fassets&reason=action");
+    await page.getByRole("heading", { level: 1 }).waitFor();
+    await check(path);
+  }
+
+  const [name, value] = admin.cookie.split("=");
+  await page.context().addCookies([{ name, value, url }]);
+  const snapshot = "保留商品的外形与材质，".repeat(12) + "最后一行";
+  const version = { templateId: "example", templateVersionId: "version-original", versionNo: 1, name: "白底商品精修",
+    body: "保留商品原貌，生成符合平台规则的白底图。", status: "published", userPromptTemplate: "商品原图" };
+  await page.route("**/api/library/resources?*", route => {
+    const image = route.request().url().includes("scope=image");
+    const item = { id: "example", resourceVersionId: "version-original", title: version.name, status: "published",
+      updatedAt: "2026-11-01T00:00:00Z", stage: "base_refine", summary: "1024 × 1024",
+      ...image ? { resourceType: "base_image", source: {}, previewUrl: "/assets/gan65-product.jpg",
+        promptSnapshot: { finalPrompt: snapshot, templateVersionId: "version-frozen" } }
+        : { resourceType: "prompt_template", source: version, templateVersionId: version.templateVersionId } };
+    return route.fulfill({ json: { data: { items: [item], total: 1, page: 1, pageSize: 24 } } });
+  });
+  await page.route("**/api/prompt-templates/example/versions", route => route.fulfill({ json: { data: [version] } }));
+  await goto("/assets");
+  await page.getByRole("article").click();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  const inspector = page.getByRole("complementary", { name: "图片详情" });
+  await inspector.getByText(snapshot, { exact: true }).waitFor();
+  await inspector.getByText("模板版本 · version-frozen").waitFor();
+  await check("assets");
+  await goto("/templates");
+  assert.ok(await page.getByLabel("System Prompt").evaluate(input => input.readOnly));
+  assert.equal(await button("保存草稿").count(), 0);
+  await check("templates");
+  await goto("/settings");
+  await button("新增渠道").click();
+  await page.getByLabel("渠道名称").fill("示例渠道");
+  await page.getByLabel("接口地址").fill("https://1.1.1.1/v1");
+  await page.getByLabel("API Key").fill("fixture-key");
+  await button("添加模型").click();
+  await page.route("**/api/model-settings/models", route => route.fulfill({ json: { data: { modelIds: ["example-model"] } } }));
+  await button("拉取模型列表").click();
+  await page.getByRole("checkbox", { name: "example-model" }).check();
+  await button("确定").click();
+  await page.getByLabel("生图", { exact: true }).check();
+  await button("保存渠道").click();
+  await page.getByText("API Key 已配置").waitFor();
+  assert.ok(!(await page.content()).includes("fixture-key"));
+  await check("settings");
+  await button("编辑 示例渠道").click();
+  assert.equal(await page.getByLabel("API Key").inputValue(), "");
+  await check("channel");
+  await button("取消").click();
+  await page.getByRole("tab", { name: "偏好设置" }).click();
+  await page.getByRole("combobox", { name: "默认生图模型" }).waitFor();
+  await check("preferences");
+  await page.getByRole("tab", { name: "渠道" }).click();
+  await button("删除 示例渠道").click();
+  await button("确认删除").click();
+  await page.getByText(/暂无渠道/).waitFor();
+
+  await goto("/admin/users");
+  await page.getByText("@reader", { exact: true }).waitFor();
+  await check("users");
+  await button("＋ 新建用户").click();
+  await check("create-user");
+  await button("取消").click();
+  for (const label of ["修改密码", "绑定邮箱"]) {
+    await button("admin").click();
+    const item = page.getByRole("menuitem", { name: label });
+    await item.waitFor();
+    await check("account-menu");
+    await item.click();
+    await button(label).waitFor();
+    await check(label);
+    await button("关闭").click();
+  }
+  assert.deepEqual(errors, []);
 });

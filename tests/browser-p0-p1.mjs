@@ -218,20 +218,20 @@ async function run() {
 
     // ImageAssetsPage (/assets): Unified AppShell, image-only gallery, single click updates inspector
     await page.goto(`${baseUrl}/assets`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".style-library-workarea");
+    await page.getByRole("main", { name: "图片库" }).waitFor();
     assert.equal(await page.locator(".pa-rail-item").count(), 6, "ImageAssetsPage must share AppShell rail");
 
     // PromptTemplatesPage (/templates): Unified AppShell, stage filter, compact template cards + draft lifecycle
     await page.goto(`${baseUrl}/templates`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".template-card");
+    await page.waitForSelector('[data-testid="template-card"]');
     assert.equal(await page.locator(".pa-rail-item").count(), 6, "PromptTemplatesPage must share AppShell rail");
-    const filterText = await page.locator(".style-filter-panel").innerText();
+    const filterText = await page.getByRole("region", { name: "模板筛选" }).innerText();
     assert.match(filterText, /执行阶段/, "Template page must show execution stage filter");
     assert.match(filterText, /爆品图反推/, "Template stage filter must include reverse_prompt");
-    await page.locator(".template-card").first().click();
-    assert.equal(await page.locator(".style-library-prompt-modal").count(), 0, "Clicking card must NOT force-open full-screen prompt modal");
+    await page.locator('[data-testid="template-card"]').first().click();
+    assert.equal(await page.getByRole("dialog").count(), 0, "Clicking card must NOT force-open full-screen prompt modal");
     await page.getByRole("button", { name: "查看完整正文" }).click();
-    await page.waitForSelector(".style-library-prompt-modal");
+    await page.getByRole("dialog").waitFor();
     await page.keyboard.press("Escape");
     // Template draft lifecycle: copy -> edit -> save -> publish
     await page.getByRole("button", { name: "复制新草稿" }).click();
@@ -241,7 +241,7 @@ async function run() {
 
     // ModelSettingsPage: Unified AppShell intact
     await page.goto(`${baseUrl}/settings`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".settings-main");
+    await page.getByRole("main", { name: "配置" }).waitFor();
     assert.equal(await page.locator(".pa-rail-item").count(), 6, "ModelSettingsPage must share AppShell rail");
 
     assert.deepEqual(errors, [], `No uncaught page errors expected, got: ${errors.join("; ")}`);

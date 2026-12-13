@@ -1147,7 +1147,7 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
     <AppShell
       activeNav="create"
       fullHeight
-      crumbs={[{ label: isFreeCanvas ? "生图画布" : "商品套图", to: returnPath }, { label: workbench.suite.name }, { label: mode === "compose" ? "创作板" : "成品展示板" }]}
+      crumbs={[isFreeCanvas ? { label: "生图画布", to: "/create/canvas" } : { label: "商品套图", to: "/create/suite/$suiteId", params: { suiteId } }, { label: workbench.suite.name }, { label: mode === "compose" ? "创作板" : "成品展示板" }]}
       statusText={isGenerating ? "模型生成中…" : "已保存"}
       statusTone={isGenerating ? "running" : "pass"}
       centerSlot={
