@@ -13,23 +13,19 @@ import {
 import { fail } from "@picagent/core/api-errors";
 import { ok, asRecord } from "@picagent/core/api-response";
 import { isProductImageResource, isStoredProductImageReference } from "@picagent/core/library-reference-policy";
-import { createHash, randomUUID } from "node:crypto";
-import { materializeCategoryPlanItems } from "@picagent/core/suite-task-prompt";
+import { createHash } from "node:crypto";
 import { ADDITIONAL_PROMPT_MAX_LENGTH } from "@picagent/shared/workbench-delivery";
-import type { PlanSnapshot, TaskRepository, SuiteTask } from "@picagent/core/types";
+import type { TaskRepository, SuiteTask } from "@picagent/core/types";
 import type { FastifyInstance } from "fastify";
 import { input, keyed, respondKeyed, respond } from "../http/creation.js";
 import * as schemas from "@picagent/shared/creation-schemas";
 import type { StudioServices } from "@picagent/core/services/studio-services";
-import { samePlanItems } from "@picagent/core/services/structure-plan";
 
 export function registerTaskRoutes(app: FastifyInstance, {
   deps,
   loadSuiteImageEditChildren,
   createTaskBatch,
-  resolveCategorySourceSnapshot,
-  listCategoryRequestsForSnapshot,
-  appendMaterializedSnapshot,
+  planGeneration,
 }: StudioServices) {
   const previewTaskVersion = async (taskId: string, versionId: string, delivery = false) => {
     if (!hasValidUuids(taskId, versionId)) return fail("INVALID_TASK_VERSION", 404);
@@ -137,26 +133,7 @@ export function registerTaskRoutes(app: FastifyInstance, {
   }));
 
   app.post("/api/suites/:suiteId/tasks", input(schemas.planSnapshotSchema.nullish()), respond(async ({ params, body: requestBody }) => {
-    if (!deps.taskRepository || !deps.planRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
-    const suite = await deps.repository.getSuite(params.suiteId);
-    if (!suite) return fail("INVALID_SUITE_ID", 404);
-    const body = asRecord(requestBody, { allowArrays: true });
-    const snapshotId = typeof body.planSnapshotId === "string" ? body.planSnapshotId : undefined;
-    let snapshot = snapshotId ? await deps.planRepository.getSnapshot(snapshotId) : await deps.planRepository.getLatestSnapshot(suite.id);
-    if (!snapshot || snapshot.suiteId !== suite.id) return fail("INVALID_PLAN_SNAPSHOT", snapshotId && workspaceOwnerId() ? 404 : 409);
-    if (snapshot.phase === "structure_plan" && snapshot.confirmationStatus === "confirmed") {
-      const requests = await listCategoryRequestsForSnapshot(snapshot);
-      const items = materializeCategoryPlanItems(snapshot, requests);
-      if (!items) return fail("CATEGORY_PROMPTS_NOT_READY", 409);
-      if (!samePlanItems(snapshot.items, items)) {
-        const sourceSnapshot = await resolveCategorySourceSnapshot(snapshot);
-        const next: PlanSnapshot = { ...snapshot, id: randomUUID(), revisionNumber: snapshot.revisionNumber + 1, revisionKind: "human", parentSnapshotId: snapshot.id, items, categoryOutputs: Object.fromEntries(requests.map((request) => [request.categoryCode, { status: request.status, requestedCount: request.requestedCount, items: request.items as unknown as Record<string, unknown>[], errorCode: request.errorCode, errorMessage: request.errorMessage }])), requestSummary: { ...snapshot.requestSummary, phase: "task_materialization", sourceSnapshotId: sourceSnapshot.id }, createdAt: new Date().toISOString() };
-        snapshot = await appendMaterializedSnapshot(next, items);
-      }
-    }
-    if (!snapshot.items.length) return fail("INVALID_PLAN_SNAPSHOT", 409);
-    const result = await deps.taskRepository.createTasksFromSnapshot(suite.id, snapshot, await deps.repository.getInputImages(suite.id));
-    return ok({ planSnapshotId: snapshot.id, tasks: result.tasks, createdTaskIds: result.created.map((task) => task.id) }, result.created.length ? 201 : 200);
+    return planGeneration.materialize({ suiteId: params.suiteId }, requestBody);
   }));
 
   app.patch("/api/suite-tasks/:taskId", input(schemas.taskPatchSchema), respond(async ({ params, body: requestBody }) => {

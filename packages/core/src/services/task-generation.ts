@@ -1,4 +1,5 @@
-import { runAsWorkspaceOwner } from "../auth/request-actor.js";
+import { UnrecoverableError } from "bullmq";
+import { retryImageRequest, studioJob, type StudioJobs } from "../queue/studio-jobs.js";
 import { storeAplusDelivery } from "../aplus/aplus-image.js";
 import { errorMessages } from "../api-errors.js";
 import { asRecord } from "../api-response.js";
@@ -20,6 +21,7 @@ import type {
   TaskGenerationBatch,
   TaskImageVersion,
   TaskResultSlot,
+  SuitePipelineRun,
   ReverseRepository,
   PipelineRepository,
   ReplicaRepository,
@@ -45,6 +47,7 @@ function taskVersionProductInputs(version: TaskImageVersion, versions: TaskImage
 }
 
 interface TaskGenerationServices {
+  jobs: StudioJobs;
   resolveImage: ReturnType<typeof createModelResolvers>["resolveImage"];
   clearReplicaCardFinalLocks(task: SuiteTask): Promise<void>;
   pipelineRepository: PipelineRepository;
@@ -53,9 +56,8 @@ interface TaskGenerationServices {
 }
 
 export function createTaskGeneration(deps: StudioDependencies, {
-  resolveImage, clearReplicaCardFinalLocks, pipelineRepository, reverseRepository, replicaRepository,
+  jobs, resolveImage, clearReplicaCardFinalLocks, pipelineRepository, reverseRepository, replicaRepository,
 }: TaskGenerationServices) {
-  const imageGenerationConcurrency = Math.max(1, Math.floor(Number.isFinite(deps.imageGenerationConcurrency) ? deps.imageGenerationConcurrency! : 3));
   const createTaskBatch = async (suiteId: string, tasks: SuiteTask[], kind: "batch" | "single" | "retry", idempotencyKey: string, failedAttempt?: TaskGenerationAttempt, sourceVersionIds: Record<string, string> = {}, editSource?: { version: TaskImageVersion; versions: TaskImageVersion[]; promptSuffix: string }, singleTaskPrompt?: string) => {
     if (!deps.taskRepository) throw new Error("TASK_REPOSITORY_NOT_CONFIGURED");
     const existing = (await deps.taskRepository.listBatches(suiteId)).find((batch) => batch.idempotencyKey === idempotencyKey);
@@ -132,7 +134,7 @@ export function createTaskGeneration(deps: StudioDependencies, {
       const useOriginalImages = taskPlan?.requestSummary.useOriginalImages === true;
       let sourceKind: "base" | "original" | "library" = "original"; let sourceObjectKey = ""; let sourceBaseVersionId: string | null = null; let sourceInputImageId: string | null = null; let sourceLibraryReferenceId: string | null = null; let sourceResourceVersionId: string | null = null;
       const materialRefs = Array.isArray(generationParams.productMaterialRefs) ? generationParams.productMaterialRefs.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object").slice(0, 3) : [];
-      const inputImages: Array<{ bytes: Buffer; mimeType: string; filename: string; role: string; objectKey: string; resourceId?: string; resourceVersionId?: string; libraryReferenceId?: string }> = [];
+      const inputImages: Array<{ mimeType: string; filename: string; role: string; objectKey: string; resourceId?: string; resourceVersionId?: string; libraryReferenceId?: string }> = [];
       const currentTaskVersionId = sourceVersionIds[task.id];
       const isReplicaTask = task.originKind === "replica";
       const aplusPromptMeta = isAplusTask ? asRecord(generationParams.aplusPromptSnapshot) : null;
@@ -144,12 +146,9 @@ export function createTaskGeneration(deps: StudioDependencies, {
         for (const imageId of task.referenceImageIds ?? []) {
           const original = await deps.repository.getInputImage(suiteId, imageId);
           if (!original) throw new Error("TASK_INVALID_SOURCE");
-          const stored = await deps.storage.get(original.originalObjectKey);
-          if (!stored) throw new Error("TASK_INVALID_SOURCE");
           inputImages.push({
-            bytes: stored.bytes,
-            mimeType: stored.contentType,
-            filename: `product-${inputImages.length + 1}.${extensionForImageMime(stored.contentType)}`,
+            mimeType: original.mimeType,
+            filename: `product-${inputImages.length + 1}.${extensionForImageMime(original.mimeType)}`,
             role: "product",
             objectKey: original.originalObjectKey,
           });
@@ -161,16 +160,15 @@ export function createTaskGeneration(deps: StudioDependencies, {
         const replicaProducts = await replicaRepository.listProductImages(suiteId);
         replicaProductCount = replicaProducts.length;
         for (const [productIndex, product] of replicaProducts.entries()) {
-          const stored = await deps.storage.get(product.objectKey);
-          if (!stored) throw new Error("TASK_INVALID_SOURCE");
-          const fallbackFilename = `product-${productIndex + 1}.${extensionForImageMime(stored.contentType)}`;
+          const mimeType = product.mimeType ?? (await deps.storage.get(product.objectKey))?.contentType;
+          if (!mimeType) throw new Error("TASK_INVALID_SOURCE");
+          const fallbackFilename = `product-${productIndex + 1}.${extensionForImageMime(mimeType)}`;
           const resolvedFilename =
             product.sourceKind === "upload" && product.filename && /\.(png|jpe?g|webp)$/i.test(product.filename)
               ? product.filename
               : fallbackFilename;
           inputImages.push({
-            bytes: stored.bytes,
-            mimeType: stored.contentType,
+            mimeType,
             filename: resolvedFilename,
             role: productIndex === 0 ? "product_primary" : "product_detail",
             objectKey: product.objectKey,
@@ -194,7 +192,7 @@ export function createTaskGeneration(deps: StudioDependencies, {
             if (!reference || !isStoredProductImageReference(reference) || typeof source?.objectKey !== "string") throw new Error("TASK_INVALID_SOURCE");
             const stored = await deps.storage.get(source.objectKey);
             if (!stored) throw new Error("TASK_INVALID_SOURCE");
-            inputImages.push({ bytes: stored.bytes, mimeType: stored.contentType, filename: `product-${materialIndex + 1}.png`, role: materialIndex === 0 ? "product_primary" : "product_detail", objectKey: source.objectKey, resourceId: reference.resourceId, resourceVersionId: reference.resourceVersionId, libraryReferenceId: reference.id });
+            inputImages.push({ mimeType: stored.contentType, filename: `product-${materialIndex + 1}.png`, role: materialIndex === 0 ? "product_primary" : "product_detail", objectKey: source.objectKey, resourceId: reference.resourceId, resourceVersionId: reference.resourceVersionId, libraryReferenceId: reference.id });
           }
           const first = inputImages[0];
           if (first) {
@@ -203,12 +201,14 @@ export function createTaskGeneration(deps: StudioDependencies, {
             sourceBaseVersionId = typeof reference?.snapshot.baseVersionId === "string" ? reference.snapshot.baseVersionId : null;
           }
         }
+        let sourceMimeType: string | undefined;
         if (currentTaskVersionId) {
           const history = await deps.taskRepository.listTaskVersions(task.id);
           const current = history.versions.find((version) => version.id === currentTaskVersionId && version.isCurrent);
           if (!current) throw new Error("TASK_CURRENT_VERSION_NOT_FOUND");
           sourceKind = "original";
           sourceObjectKey = current.objectKey;
+          sourceMimeType = current.mimeType;
           sourceBaseVersionId = null;
           sourceInputImageId = task.sourceInputImageId;
         } else if (!inputImages.length && task.sourceLibraryReferenceId && deps.libraryRepository) {
@@ -222,11 +222,20 @@ export function createTaskGeneration(deps: StudioDependencies, {
           const image = await deps.repository.getInputImage(suiteId, task.sourceInputImageId);
           if (!image) throw new Error("TASK_INVALID_SOURCE");
           sourceKind = "original"; sourceObjectKey = image.originalObjectKey; sourceInputImageId = image.id;
-          if (!useOriginalImages && image.currentBaseVersionId) { const base = await deps.repository.getBaseImageVersion(suiteId, image.id, image.currentBaseVersionId); if (base) { sourceKind = "base"; sourceObjectKey = base.objectKey; sourceBaseVersionId = base.id; } }
+          sourceMimeType = image.mimeType;
+          if (!useOriginalImages && image.currentBaseVersionId) {
+            const base = await deps.repository.getBaseImageVersion(suiteId, image.id, image.currentBaseVersionId);
+            if (base) {
+              sourceKind = "base";
+              sourceObjectKey = base.objectKey;
+              sourceBaseVersionId = base.id;
+              sourceMimeType = base.mimeType;
+            }
+          }
         }
         if (!inputImages.length) {
-          const stored = await deps.storage.get(sourceObjectKey);
-          inputImages.push({ bytes: stored?.bytes ?? Buffer.alloc(0), mimeType: stored?.contentType ?? "image/png", filename: task.title.replace(/[^\w.-]+/g, "_") + ".png", role: "product", objectKey: sourceObjectKey });
+          const mimeType = sourceMimeType ?? (await deps.storage.get(sourceObjectKey))?.contentType ?? "image/png";
+          inputImages.push({ mimeType, filename: task.title.replace(/[^\w.-]+/g, "_") + ".png", role: "product", objectKey: sourceObjectKey });
         }
       }
 
@@ -264,7 +273,6 @@ export function createTaskGeneration(deps: StudioDependencies, {
           if (referenceInjection.required) throw new Error("TASK_INVALID_SOURCE");
         } else {
           inputImages.push({
-            bytes: stored.bytes,
             mimeType: stored.contentType,
             filename: referenceInjection.filename,
             role: referenceInjection.role,
@@ -357,20 +365,16 @@ export function createTaskGeneration(deps: StudioDependencies, {
     }
     const reservation = await deps.taskRepository.beginBatch({ batch, slots, attempts }, singleTaskPrompt);
     if (!reservation.duplicate) {
-      const jobs = attempts.map((attempt, index) => ({
-        attempt,
-        task: tasks.find((task) => task.id === attempt.contextSnapshot.suiteTaskId) ?? tasks[index],
-        slot: slots.find((slot) => slot.id === attempt.slotId)!,
-      }));
-      let cursor = 0;
-      const workerCount = Math.min(imageGenerationConcurrency, jobs.length);
-      for (let worker = 0; worker < workerCount; worker += 1) {
-        void runAsWorkspaceOwner(async () => {
-          while (cursor < jobs.length) {
-            const job = jobs[cursor++];
-            await executeTaskAttempt(job.attempt, job.task, job.slot, provider);
-          }
-        });
+      try {
+        await jobs.queue.enqueueFlow(
+          studioJob("llm-plan", "image-settle", batch.id, suiteId),
+          attempts.map(attempt => studioJob("image-gen", "task-image", attempt.id, suiteId)),
+        );
+      } catch (error) {
+        await Promise.all(attempts.map(attempt => deps.taskRepository!.failAttempt(
+          attempt.id, "PIPELINE_INTERRUPTED", errorMessages.PIPELINE_INTERRUPTED, new Date().toISOString(),
+        )));
+        throw new Error("PIPELINE_INTERRUPTED", { cause: error });
       }
     }
     return reservation;
@@ -391,16 +395,33 @@ export function createTaskGeneration(deps: StudioDependencies, {
     }
   };
 
-  const executeTaskAttempt = async (attempt: TaskGenerationAttempt, task: SuiteTask, slot: TaskResultSlot, provider: ImageProvider | undefined) => {
-    if (!deps.taskRepository) return;
+  jobs.register("task-image", async ({ jobId, suiteId }, { last }) => {
+    if (!jobId || !suiteId || !deps.taskRepository || !await deps.repository.getSuite(suiteId)) throw new Error("INVALID_SUITE_ID");
+    const attempt = await deps.taskRepository.getAttempt(jobId);
+    if (!attempt || attempt.status !== "running") return;
+    const slot = await deps.taskRepository.getSlot(attempt.slotId);
+    const task = slot && await deps.taskRepository.getTask(slot.taskId);
+    if (!task || task.suiteId !== suiteId || task.id !== attempt.contextSnapshot.suiteTaskId) throw new Error("INVALID_TASK_ATTEMPT");
     const finish = new Date().toISOString();
+    let generatedImage = false;
     try {
-      if (task.originKind === "aplus" && (await deps.taskRepository.getAttempt(attempt.id))?.status !== "running") return;
+      const { channelId } = asRecord(attempt.contextSnapshot.channel);
+      const { provider } = await resolveImage(typeof channelId === "string" ? { channelId, modelId: attempt.model } : undefined);
       if (!provider) { await deps.taskRepository.failAttempt(attempt.id, "TASK_IMAGE_PROVIDER_NOT_CONFIGURED", errorMessages.TASK_IMAGE_PROVIDER_NOT_CONFIGURED, finish); return; }
       const source = await deps.storage.get(attempt.sourceObjectKey);
       if (!source) { await deps.taskRepository.failAttempt(attempt.id, "TASK_INVALID_SOURCE", errorMessages.TASK_INVALID_SOURCE, finish); return; }
       const snapshotInputs = Array.isArray(attempt.contextSnapshot.inputImages) ? attempt.contextSnapshot.inputImages as Array<Record<string, unknown>> : [];
-      const images = snapshotInputs.length ? (await Promise.all(snapshotInputs.map(async (item) => { const objectKey = typeof item.objectKey === "string" ? item.objectKey : ""; const stored = objectKey ? await deps.storage.get(objectKey) : null; return stored ? { bytes: stored.bytes, mimeType: stored.contentType, filename: String(item.filename ?? "reference.png"), role: String(item.role ?? "reference") } : null; }))).filter((item): item is { bytes: Buffer; mimeType: string; filename: string; role: string } => Boolean(item)) : [{ bytes: source.bytes, mimeType: source.contentType, filename: task.title.replace(/[^\w.-]+/g, "_") + ".png", role: "product" }];
+      const images = snapshotInputs.length ? (await Promise.all(snapshotInputs.map(async item => {
+        const objectKey = typeof item.objectKey === "string" ? item.objectKey : "";
+        const stored = objectKey === attempt.sourceObjectKey ? source : objectKey ? await deps.storage.get(objectKey) : null;
+        return stored && {
+          bytes: stored.bytes, mimeType: stored.contentType,
+          filename: String(item.filename ?? "reference.png"), role: String(item.role ?? "reference"),
+        };
+      }))).filter(item => item !== null) : [{
+        bytes: source.bytes, mimeType: source.contentType,
+        filename: task.title.replace(/[^\w.-]+/g, "_") + ".png", role: "product",
+      }];
       if (snapshotInputs.length && images.length !== snapshotInputs.length) {
         await deps.taskRepository.failAttempt(attempt.id, "TASK_INVALID_SOURCE", errorMessages.TASK_INVALID_SOURCE, finish);
         return;
@@ -410,7 +431,8 @@ export function createTaskGeneration(deps: StudioDependencies, {
       const quality: ImageQuality = attempt.contextSnapshot.tool === "regenerate" ? frozenQuality ?? "high" : "medium";
       const editRequest: Parameters<ImageProvider["edit"]>[0] = { requestId: attempt.id, flow: "suite-task-generation", endpoint: "/v1/images/edits", image: images[0].bytes, imageMimeType: images[0].mimeType, imageFilename: images[0].filename, images, model: attempt.model, prompt: String(attempt.promptSnapshot.providerPrompt ?? attempt.promptSnapshot.finalPrompt), size: String(attempt.requestSummary.size ?? "1K"), quality, n: 1, responseFormat: "b64_json" };
       const generated = await provider.edit(editRequest);
-      if (task.originKind === "aplus" && (await deps.taskRepository.getAttempt(attempt.id))?.status !== "running") return;
+      generatedImage = true;
+      if ((await deps.taskRepository.getAttempt(attempt.id))?.status !== "running") return;
       const processed = await processGeneratedImage(generated.bytes);
       const objectKey = `suites/${task.suiteId}/tasks/${task.id}/versions/${randomUUID()}/final.png`;
       await deps.storage.put({ key: objectKey, bytes: processed.bytes, contentType: processed.mimeType });
@@ -420,30 +442,55 @@ export function createTaskGeneration(deps: StudioDependencies, {
       const delivery = task.originKind === "aplus" && task.sizePreset
         ? await storeAplusDelivery(deps.storage, task.sizePreset, processed, objectKey)
         : {};
-      await deps.taskRepository.completeAttempt({ attemptId: attempt.id, slotId: slot.id, taskId: task.id, objectKey, processObjectKeys: [], sha256: processed.sha256, width: processed.width, height: processed.height, mimeType: processed.mimeType, completedAt: new Date().toISOString(), ...delivery });
-      const latestRun = await pipelineRepository.getLatestRun(task.suiteId);
-      if (latestRun && (latestRun.status === "partial_failed" || latestRun.status === "failed")) {
-        const activeTasks = (await deps.taskRepository.listTasks(task.suiteId)).filter((item) => item.status !== "archived");
-        if (activeTasks.length > 0) {
-          const histories = await Promise.all(activeTasks.map((item) => deps.taskRepository!.listTaskVersions(item.id)));
-          if (histories.every((history) => history.versions.some((version) => version.isCurrent))) {
-            const convergedAt = new Date().toISOString();
-            await pipelineRepository.updateRun(latestRun.id, {
-              status: "completed",
-              currentPhase: "done",
-              errorCode: null,
-              errorMessage: null,
-              updatedAt: convergedAt,
-              completedAt: latestRun.completedAt ?? convergedAt,
-            });
-          }
-        }
-      }
+      await deps.taskRepository.completeAttempt({ attemptId: attempt.id, slotId: attempt.slotId, taskId: task.id, objectKey, processObjectKeys: [], sha256: processed.sha256, width: processed.width, height: processed.height, mimeType: processed.mimeType, completedAt: new Date().toISOString(), ...delivery });
     } catch (error) {
+      if (!generatedImage && retryImageRequest(error, last)) throw error;
       const code = classifyTaskImageError(error);
-      await deps.taskRepository.failAttempt(attempt.id, code, errorMessages[code], new Date().toISOString()).catch(() => undefined);
+      await deps.taskRepository.failAttempt(attempt.id, code, errorMessages[code], new Date().toISOString());
+      throw new UnrecoverableError(code);
     }
-  };
+  }, "image-gen");
 
-  return createTaskBatch;
+  // Every batch (including a manual redraw) has a parent. The last parent to
+  // observe all cards terminal wins the conditional pipeline update.
+  async function settleImages(run: SuitePipelineRun, tasks: SuiteTask[]) {
+    if (!deps.taskRepository || !tasks.length) return;
+    const histories = await Promise.all(tasks.map(task => deps.taskRepository!.listTaskVersions(task.id)));
+    const missing = histories.filter(history => !history.versions.some(version => version.isCurrent));
+    if (missing.some(history => !history.attempts.length || history.attempts.some(a => a.status === "running"))) return;
+    if (run.status !== "running" && (missing.length || !["partial_failed", "failed"].includes(run.status))) return;
+    const failure = missing.map(h => h.attempts.filter(a => a.status === "failed").at(-1)).find(Boolean);
+    const completedAt = new Date().toISOString();
+    await pipelineRepository.updateRun(run.id, {
+      status: !missing.length ? "completed" : missing.length < tasks.length ? "partial_failed" : "failed",
+      currentPhase: missing.length && tasks[0].originKind === "aplus" ? "image_generating" : "done",
+      errorCode: missing.length ? failure?.errorCode ?? "IMAGE_GENERATION_FAILED" : null,
+      errorMessage: missing.length ? failure?.errorMessage ?? errorMessages.IMAGE_GENERATION_FAILED : null,
+      updatedAt: completedAt, completedAt: run.completedAt ?? completedAt,
+    }, run);
+  }
+
+  jobs.register("image-settle", async ({ jobId, suiteId }) => {
+    if (!jobId || !suiteId || !deps.taskRepository || !await deps.repository.getSuite(suiteId)) throw new Error("INVALID_SUITE_ID");
+    const batch = await deps.taskRepository.getBatch(jobId);
+    const run = await pipelineRepository.getLatestRun(suiteId);
+    if (!run || batch?.suiteId !== suiteId || (run.status === "running" && run.currentPhase !== "image_generating")) return;
+    const ids = new Set(run.taskIds);
+    if (!batch.taskIds.some(id => ids.has(id))) return;
+    const tasks = (await deps.taskRepository.listTasks(suiteId)).filter(t => ids.has(t.id) && t.status !== "archived");
+    await settleImages(run, tasks);
+  });
+
+  async function generateImages(run: SuitePipelineRun, tasks: SuiteTask[], key: string) {
+    if (!deps.taskRepository) throw new Error("TASK_REPOSITORY_NOT_CONFIGURED");
+    const pending = [];
+    for (const task of tasks) {
+      const { versions, attempts } = await deps.taskRepository.listTaskVersions(task.id);
+      if (!versions.some(v => v.isCurrent) && !attempts.some(a => a.status === "running")) pending.push(task);
+    }
+    if (pending.length && run.currentPhase !== "done") await createTaskBatch(run.suiteId, pending, "batch", key);
+    else await settleImages(run, tasks);
+  }
+
+  return { createTaskBatch, generateImages };
 }

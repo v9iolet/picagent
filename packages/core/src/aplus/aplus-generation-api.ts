@@ -1,13 +1,12 @@
-import { runAsWorkspaceOwner } from "../auth/request-actor.js";
+import type { StudioJobs } from "../queue/studio-jobs.js";
 import { createHash, randomUUID } from "node:crypto";
 import { APLUS_MODULES } from "@picagent/shared/aplus";
 import type { ImageOptions } from "@picagent/shared/model-settings";
 import { errorMessages, fail } from "../api-errors.js";
 import { now, ok } from "../api-response.js";
-import { pendingImageGeneration, waitUntil } from "../suite-pipeline.js";
-import type { PipelineRepository, PromptRepository, SuitePipelineRun, SuiteRepository, SuiteTask, TaskGenerationBatch, TaskRepository } from "../types.js";
+import type { PipelineRepository, PromptRepository, SuitePipelineRun, SuiteRepository, SuiteTask, TaskRepository } from "../types.js";
 import { selectAplusGenerationSize } from "./aplus-image.js";
-import type { AplusRunConfig } from "./aplus-plan.js";
+import { readAplusRunConfig } from "./aplus-plan.js";
 import type { createAplusPlanningApi } from "./aplus-planning-api.js";
 import { renderAplusImagePrompt, resolveAplusPromptTemplate } from "./aplus-prompt.js";
 
@@ -18,21 +17,29 @@ interface AplusGenerationDependencies {
   pipelines: PipelineRepository;
   prompts?: Pick<PromptRepository, "listPublished" | "getPublishedVersion">;
   resolveImageOptions(): Promise<ImageOptions>;
-  createBatch(suiteId: string, tasks: SuiteTask[], key: string): Promise<{ batch: TaskGenerationBatch }>;
+  jobs: StudioJobs;
+  generateImages(run: SuitePipelineRun, tasks: SuiteTask[], key: string): Promise<void>;
 }
 
 export function createAplusGenerationApi(deps: AplusGenerationDependencies) {
   const response = (run: SuitePipelineRun, status = 200) => ok({ suiteId: run.suiteId, runId: run.id }, status);
 
-  function generate(run: SuitePipelineRun, generation: NonNullable<AplusRunConfig["generation"]>, taskRepository: TaskRepository, interrupted = false) {
-    const execute = async () => {
+  const generate = deps.jobs.pipeline("aplus-generate", async run => {
+    const generation = readAplusRunConfig(run)?.generation;
+    const taskRepository = deps.tasks;
+    if (!generation || !taskRepository || run.currentPhase !== "image_generating") return;
+    try {
       await taskRepository.createAplusTasks(generation.tasks);
       const taskIds = new Set(generation.tasks.map((task) => task.id));
       const savedTasks = (await taskRepository.listTasks(run.suiteId)).filter((task) => taskIds.has(task.id));
       const generationKeyPrefix = `aplus:${run.id}:`;
-      if (interrupted) {
+      if (run.config.resumeInterrupted === true) {
         const batches = await taskRepository.listBatches(run.suiteId);
-        const interrupted = new Set(batches.filter((batch) => batch.status === "running" && batch.idempotencyKey.startsWith(generationKeyPrefix)).map((batch) => batch.id));
+        // A redelivered resume job must never interrupt its own live children.
+        const interrupted = new Set(batches.filter((batch) =>
+          batch.status === "running" && batch.idempotencyKey.startsWith(generationKeyPrefix) &&
+          batch.idempotencyKey !== generationKeyPrefix + "r" + run.resumeCount + ":images",
+        ).map((batch) => batch.id));
         if (interrupted.size) {
           const slots = await taskRepository.listSlots(run.suiteId);
           const interruptedSlots = new Set(slots.filter((slot) => interrupted.has(slot.batchId)).map((slot) => slot.id));
@@ -50,36 +57,12 @@ export function createAplusGenerationApi(deps: AplusGenerationDependencies) {
         }
       }
       const tasks = savedTasks.filter((task) => task.status !== "archived");
-      const histories = () => Promise.all(tasks.map((task) => taskRepository.listTaskVersions(task.id)));
-      const { pendingTasks, waitForActive } = await pendingImageGeneration(taskRepository, tasks);
-
-      let batchId: string | undefined;
-      if (pendingTasks.length) {
-        const { batch } = await deps.createBatch(run.suiteId, pendingTasks, `${generationKeyPrefix}r${run.resumeCount ?? 0}:images`);
-        batchId = batch.id;
-        await waitUntil(() => taskRepository.getBatch(batch.id), (current) => current !== null && current.status !== "running", 600_000);
-      }
-
-      await waitForActive();
-      const missing = (await histories()).filter((history) => !history.versions.some((version) => version.isCurrent));
-      const batchSlots = missing.length && batchId
-        ? new Set((await taskRepository.listSlots(run.suiteId)).filter((slot) => slot.batchId === batchId).map((slot) => slot.id))
-        : null;
-      const failure = missing.map(({ attempts }) => attempts.filter((attempt) => attempt.status === "failed" && (!batchSlots || batchSlots.has(attempt.slotId))).at(-1)).find(Boolean);
-      await deps.pipelines.updateRun(run.id, {
-        status: !missing.length ? "completed" : missing.length < tasks.length ? "partial_failed" : "failed",
-        currentPhase: missing.length ? "image_generating" : "done",
-        errorCode: missing.length ? failure?.errorCode ?? "IMAGE_GENERATION_FAILED" : null,
-        errorMessage: missing.length ? failure?.errorMessage ?? errorMessages.IMAGE_GENERATION_FAILED : null,
-        completedAt: now(),
-      }, run);
-    };
-
-    void runAsWorkspaceOwner(() => execute().catch((error) => {
+      await deps.generateImages(run, tasks, `${generationKeyPrefix}r${run.resumeCount ?? 0}:images`);
+    } catch (error) {
       const code = error instanceof Error && Object.hasOwn(errorMessages, error.message) ? error.message : "IMAGE_GENERATION_FAILED";
-      return deps.pipelines.updateRun(run.id, { status: "failed", errorCode: code, errorMessage: errorMessages[code], completedAt: now() }, run);
-    })).catch((error) => console.error("A+ 出图状态保存失败", run.id, error));
-  }
+      await deps.pipelines.updateRun(run.id, { status: "failed", errorCode: code, errorMessage: errorMessages[code], completedAt: now() }, run);
+    }
+  });
 
   async function confirm(suiteId: string, payload: unknown, key?: string) {
     const confirmationKey = key?.trim();
@@ -156,7 +139,7 @@ export function createAplusGenerationApi(deps: AplusGenerationDependencies) {
         ? response(current.value.run)
         : fail("APLUS_PLAN_CHANGED", 409);
     }
-    generate(next, generation, deps.tasks);
+    await generate(next);
     return response(next, 202);
   }
 
@@ -174,12 +157,12 @@ export function createAplusGenerationApi(deps: AplusGenerationDependencies) {
     }
     if (!deps.tasks) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
 
-    const next = await deps.pipelines.resumeRun(run, key, "image_generating", config);
+    const next = await deps.pipelines.resumeRun(run, key, "image_generating", { ...config, resumeInterrupted: run.errorCode === "PIPELINE_INTERRUPTED" });
     if (!next) {
       const current = await deps.pipelines.getRun(run.id);
       return current && usedKey(current) ? response(current, current.status === "running" ? 202 : 200) : fail("APLUS_PLAN_ACTION_NOT_ALLOWED", 409);
     }
-    generate(next, generation, deps.tasks, run.errorCode === "PIPELINE_INTERRUPTED");
+    await generate(next);
     return response(next, 202);
   }
 

@@ -18,7 +18,10 @@ export class InlineTestQueueAdapter implements QueueRuntime {
   private readonly executor: QueueExecutor;
   private closed = false;
 
-  constructor(private options: RuntimeOptions = {}) {
+  private activeImages = 0;
+  private imageWaiters: Array<() => void> = [];
+
+  constructor(private options: RuntimeOptions & { imageConcurrency?: number } = {}) {
     this.executor = new QueueExecutor(options);
   }
 
@@ -31,7 +34,7 @@ export class InlineTestQueueAdapter implements QueueRuntime {
   }
 
   async enqueueDelayed(queue: QueueName, name: string, data: QueueJobPayload, delayMs: number) {
-    this.schedule(prepare({ queue, name, data }), delayMs);
+    this.schedule(prepare({ queue, name, data }), Math.max(0, delayMs));
   }
 
   async enqueueFlow(parent: QueueJob, children: QueueJob[]) {
@@ -50,9 +53,22 @@ export class InlineTestQueueAdapter implements QueueRuntime {
     entry.done = Promise.all(dependencies).then(async () => {
       if (delayMs) await delay(delayMs);
       for (let number = 1; number <= attempts; number++) {
+        if (job.queue === "image-gen") {
+          if (this.activeImages >= Math.max(1, this.options.imageConcurrency || 3))
+            await new Promise<void>(resolve => this.imageWaiters.push(resolve));
+          else this.activeImages++;
+        }
         entry.state = "active";
         try {
-          await this.executor.execute(job, number);
+          try {
+            await this.executor.execute(job, number);
+          } finally {
+            if (job.queue === "image-gen") {
+              const next = this.imageWaiters.shift();
+              if (next) next();
+              else this.activeImages--;
+            }
+          }
           this.finish(key, entry, "completed");
           return;
         } catch (error) {
@@ -91,7 +107,12 @@ export class InlineTestQueueAdapter implements QueueRuntime {
   }
 
   async close() {
+    // A running stage can still enqueue children while draining.
+    while (true) {
+      const pending = [...this.jobs.values()].filter(job => job.state !== "completed" && job.state !== "failed");
+      if (!pending.length) break;
+      await Promise.all(pending.map(job => job.done));
+    }
     this.closed = true;
-    await Promise.all([...this.jobs.values()].map(job => job.done));
   }
 }

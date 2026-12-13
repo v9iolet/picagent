@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { enforceWorkspaceContext, getCurrentActor, workspaceOwnerId } from "@picagent/core/auth/request-actor";
+import { currentRequestId } from "@picagent/core/observability";
 import { loadQueueConfig } from "@picagent/core/config";
 import { AuthError } from "@picagent/core/errors/auth";
 import { InlineTestQueueAdapter } from "@picagent/core/queue/inline";
@@ -93,4 +94,18 @@ test("only transient provider or network failures retry", () => {
   for (const e of [new Error("LLM_HTTP_400"), new Error("LISTING_INVALID_CONTENT"),
     Object.assign(new Error("LLM_NOT_CONFIGURED"), { status: 503 }), new AuthError("UNAUTHORIZED", 401)])
     assert.equal(isTransientError(e), false);
+});
+
+test("inline queue accepts absent optional IDs, clamps negative delay and propagates request context", async () => {
+  const queue = new InlineTestQueueAdapter();
+  const calls: Array<string | undefined> = [];
+  queue.register("llm-plan", "optional", async data => {
+    calls.push(currentRequestId(), data.jobId);
+    assert.match(data.traceContext!.traceparent, /^00-[0-9a-f]{32}-[0-9a-f]{16}-/);
+  });
+  await queue.enqueueDelayed("llm-plan", "optional", { ...payload("optional"), jobId: undefined }, -1);
+  assert.equal((await queue.getQueueMetrics())["llm-plan"].delayed, 0);
+  await queue.close();
+  assert.deepEqual(calls, ["request-1", undefined]);
+  assert.equal(currentRequestId(), undefined);
 });

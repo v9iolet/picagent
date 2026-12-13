@@ -1,3 +1,6 @@
+import { redisFixture, until } from "./queue-fixture.js";
+import { createStudioServices } from "@picagent/core/services/studio-services";
+import { InlineTestQueueAdapter } from "@picagent/core/queue/inline";
 import { workspacePath } from "@picagent/core/workspace-path";
 import { PostgresReverseRepository } from "@picagent/core/repositories/postgres-reverse-repository";
 import { runWithRequestActor, runWithOwnerUserId } from "@picagent/core/auth/request-actor";
@@ -37,7 +40,7 @@ import { importPromptRecordsWithPolicy, parseNormalizedPromptMarkdown } from "@p
 import { PostgresPlatformRepository } from "@picagent/core/repositories/postgres-platform-repository";
 import { PostgresSuiteRepository } from "@picagent/core/repositories/postgres-suite-repository";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
-import { waitUntil } from "@picagent/core/suite-pipeline";
+import { waitUntil } from "./wait-until.js";
 import type { ImageEditRequest, SuitePipelineRun } from "@picagent/core/types";
 import { APLUS_MODULES } from "@picagent/shared/aplus";
 import { resolveAplusPromptTemplate } from "@picagent/core/aplus/aplus-prompt";
@@ -636,6 +639,100 @@ test("BullMQ recovery preserves pending listings and reconciles only old orphane
   });
 });
 
+test("BullMQ migration replay and reconciliation protect live runs, fresh submissions and pending flows", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const pipelines = new PostgresPipelineRepository(pool);
+    const suites = new PostgresSuiteRepository(pool);
+    const create = async (updatedAt = "2020-01-01T00:00:00Z") => (await pipelines.createRun({
+      ...runningPipeline((await suites.createSuite("recovery")).id), updatedAt,
+    })).run;
+    const active = await create(), orphan = await create(), fresh = await create(new Date().toISOString());
+    await runMigrations(pool, { recoverStaleAttempts: true, queueMode: "bullmq" });
+    assert.equal((await pipelines.getRun(orphan.id))?.status, "running");
+    await runMigrations(pool, { recoverStaleAttempts: true, queueMode: "bullmq", maxAgeMs: 60_000,
+      pending: async (queue, key) => queue === "llm-plan" && key === "suite-plan:" + active.id + ":0" });
+    assert.equal((await pipelines.getRun(orphan.id))?.errorCode, "PIPELINE_INTERRUPTED");
+    for (const run of [active, fresh]) assert.equal((await pipelines.getRun(run.id))?.status, "running");
+  });
+});
+
+test("migration 015 replay leaves long-running category prompts to queue-aware recovery", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const suite = await new PostgresSuiteRepository(pool).createSuite("类别提示词");
+    const [template] = await new PostgresPromptRepository(pool).importRecords([parseNormalizedPromptMarkdown(
+      await readFile(workspacePath("prompt/normalized/general-category-prompt-groups.md"), "utf8"), "category.md",
+    )]);
+    const group = randomUUID();
+    await pool.query(`WITH plan AS (
+        INSERT INTO suite_workbench.plan_snapshots
+          (id,suite_id,revision_number,revision_kind,template_version_id,dynamic_input_json,human_input_json,
+           input_image_ids_json,base_version_ids_json,provider,model,is_fake,request_summary_json,
+           raw_output_summary_json,schema_version,created_at)
+        VALUES (gen_random_uuid(),$1,1,'llm',$2,'{}','{}','[]','[]','test','test',true,'{}','{}','suite-structure-plan-v2',now())
+        RETURNING id
+      )
+      INSERT INTO suite_workbench.plan_category_requests
+        (id,suite_id,plan_snapshot_id,category_code,requested_count,status,idempotency_key,template_version_id,
+         provider,model,request_summary_json,created_at)
+      SELECT gen_random_uuid(),$1,id,'main',1,'running','category',$2,'test','test',
+        jsonb_build_object('groupId',$3::text),now()-interval '2 days' FROM plan`, [suite.id, template.templateVersionId, group]);
+    const read = async () => (await pool.query("SELECT status,error_code FROM suite_workbench.plan_category_requests")).rows[0];
+    await runMigrations(pool, { queueMode: "bullmq", recoverStaleAttempts: true,
+      pending: async (queue, key) => queue === "llm-plan" && key === "category-prompts:" + group });
+    assert.deepEqual(await read(), { status: "running", error_code: null });
+    await runMigrations(pool, { queueMode: "bullmq", recoverStaleAttempts: true, pending: async () => false });
+    assert.deepEqual(await read(), { status: "failed", error_code: "GENERATION_INTERRUPTED" });
+  });
+});
+
+test("PG migration replay while a worker holds a live image preserves the attempt and permits the final commit", { skip }, async t => {
+  const queues = process.env.REDIS_CONTRACT_TEST === "1" ? await redisFixture(t, false) : null;
+  const queue = queues?.producer ?? new InlineTestQueueAdapter();
+  if (!queues) t.after(() => queue.close());
+  await withMigratedSchemas(async ({ pool }) => {
+    const repository = new PostgresSuiteRepository(pool), taskRepository = new PostgresTaskRepository(pool);
+    const suite = await repository.createSuite("重启后继续出图");
+    const gate = Promise.withResolvers<void>();
+    let active = false;
+    const bytes = await sharp({ create: { width: 32, height: 32, channels: 3, background: "red" } }).png().toBuffer();
+    const deps = { repository, taskRepository, storage: new MemoryStorage(), provider: {
+      async edit() { active = true; await gate.promise; return { bytes, mimeType: "image/png" }; },
+    } };
+    const app = createSuiteStudioApp({ ...deps, queue });
+    if (queues) {
+      createStudioServices({ ...deps, queue: queues.worker }, "worker");
+      await queues.worker.startWorkers();
+    }
+    const upload = await app.upload(suite.id, { bytes, mimeType: "image/png", filename: "product.png" });
+    assert.equal(upload.status, 201);
+    const { task } = await taskRepository.createCustomTask({
+      suiteId: suite.id, planSnapshotId: null, imageType: "main", title: "主图", purpose: "展示", promptDraft: "生成",
+      sourceInputImageId: upload.body.data.id, generationParams: { size: "1K", ratio: "1:1" },
+    });
+    try {
+      const receipt = await app.request("POST", "/api/suite-tasks/" + task.id + "/generation", {
+        headers: { "idempotency-key": "restart" }, body: {},
+      });
+      assert.equal(receipt.status, 202, JSON.stringify(receipt.body));
+      await until(async () => active);
+      await app.dispose();
+      const [attempt] = (await taskRepository.listTaskVersions(task.id)).attempts;
+      await pool.query("UPDATE suite_workbench.task_generation_attempts SET started_at=now()-interval '2 days' WHERE id=$1", [attempt.id]);
+      await runMigrations(pool, { recoverStaleAttempts: true, queueMode: "bullmq",
+        pending: queues ? queues.producer.hasPendingJob.bind(queues.producer)
+          : async (name, key) => name === "image-gen" && key === "task-image:" + attempt.id && active,
+      });
+      assert.equal((await taskRepository.getAttempt(attempt.id))?.status, "running");
+      gate.resolve();
+      await until(async () => (await queue.getQueueMetrics())["llm-plan"].completed === 1);
+      assert.equal((await taskRepository.getAttempt(attempt.id))?.status, "succeeded");
+      assert.equal((await taskRepository.listTaskVersions(task.id)).versions.length, 1);
+    } finally {
+      gate.resolve();
+    }
+  });
+});
+
 test("startup recovery fails running pipelines and listing jobs and increments the listing revision", { skip }, async () => {
   await withMigratedSchemas(async ({ pool }) => {
     const { id: suiteId } = await new PostgresSuiteRepository(pool).createSuite("PG recovery fixture");
@@ -1160,6 +1257,14 @@ test("PG 保存 A+ 商品还原交付图与图片库来源，044–046 启动重
       slots: [{ ...initialReservation.slots[0], batchId: orphanBatchId, id: orphanSlotId }],
       attempts: [{ ...initialReservation.attempts[0], slotId: orphanSlotId, id: orphanAttemptId }],
     });
+    await pool.query("UPDATE suite_workbench.task_generation_attempts SET started_at=now()-interval '48 hours' WHERE id=$1", [orphanAttemptId]);
+    let checked = false;
+    await runMigrations(pool, { recoverStaleAttempts: true, queueMode: "bullmq", pending: async (queue, key) => {
+      if (queue === "image-gen" && key === "task-image:" + orphanAttemptId) checked = true;
+      return true;
+    } });
+    assert.ok(checked);
+    assert.equal((await tasks.getAttempt(orphanAttemptId))?.status, "running");
     await runMigrations(pool, { recoverStaleAttempts: true });
     assert.equal((await tasks.getAttempt(orphanAttemptId))?.errorCode, "PIPELINE_INTERRUPTED");
     assert.equal((await tasks.getBatch(orphanBatchId))?.status, "failed");

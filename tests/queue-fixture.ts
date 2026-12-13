@@ -1,3 +1,9 @@
+import { randomUUID } from "node:crypto";
+import type { TestContext } from "node:test";
+import { Redis } from "ioredis";
+import { loadQueueConfig } from "@picagent/core/config";
+import { BullMQQueueAdapter } from "@picagent/core/queue/bullmq";
+import { queueJobId, type QueueName } from "@picagent/core/queue/runtime";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { createFastifyApp } from "@picagent/api/app";
@@ -41,4 +47,31 @@ export async function checkMetrics(queue: QueueRuntime) {
     await app.close();
     await app.dispose();
   }
+}
+
+export async function redisFixture(t: TestContext, auth = true, parallel = false) {
+  const config = {
+    ...loadQueueConfig(), prefix: "contract-" + randomUUID(), backoffMs: 75,
+    enforceWorkspaceContext: auth, imageLimiter: parallel ? undefined : { max: 1, duration: 100 },
+    concurrency: { ...loadQueueConfig().concurrency, "image-gen": 2 },
+  };
+  assert.ok(config.redisUrl);
+  const redis = new Redis(config.redisUrl);
+  const producer = await BullMQQueueAdapter.connect(config);
+  const worker = await BullMQQueueAdapter.connect(config);
+  t.after(async () => {
+    await worker.close();
+    await producer.close();
+    try {
+      let cursor = "0";
+      do {
+        const [next, keys] = await redis.scan(cursor, "MATCH", config.prefix + ":*", "COUNT", 200);
+        if (keys.length) await redis.del(...keys);
+        cursor = next;
+      } while (cursor !== "0");
+    } finally { redis.disconnect(); }
+  });
+  const jobKey = (queue: QueueName, key: string) => config.prefix + ":" + queue + ":" + queueJobId(key);
+  const job = (queue: QueueName, key: string) => redis.hgetall(jobKey(queue, key));
+  return { producer, worker, job, redis, jobKey, config };
 }

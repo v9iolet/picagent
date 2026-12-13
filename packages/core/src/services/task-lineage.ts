@@ -5,12 +5,17 @@ import type { SuiteTask } from "../types.js";
 import type { StudioDependencies } from "../app-dependencies.js";
 
 export function createTaskLineage(deps: StudioDependencies) {
-  const loadSuiteImageEditChildren = async (tasks: SuiteTask[]): Promise<DeliveryEditChildLike[]> => {
+  const editor = deps.editor ?? deps.imageEditorApi;
+  const listEdits = async () => {
+    if (deps.editor) return (await deps.editor.listAllTasks()).map(({ task, versions }) => ({ task: { ...task }, versions }));
     if (!deps.imageEditorApi) return [];
     const response = await deps.imageEditorApi.request("GET", "/api/image-editor/tasks");
     const data = dataOf(response);
-    if (response.status !== 200 || !Array.isArray(data)) return [];
-    const all = data as DeliveryEditChildLike[];
+    return response.status === 200 && Array.isArray(data) ? data as DeliveryEditChildLike[] : [];
+  };
+
+  const loadSuiteImageEditChildren = async (tasks: SuiteTask[]): Promise<DeliveryEditChildLike[]> => {
+    const all = await listEdits();
     const allowed = new Set(tasks.map((task) => task.id));
     let changed = true;
     while (changed) {
@@ -27,13 +32,13 @@ export function createTaskLineage(deps: StudioDependencies) {
   const clearReplicaCardFinalLocks = async (task: SuiteTask) => {
     if (!deps.taskRepository || task.originKind !== "replica") return;
     await deps.taskRepository.clearFinalVersion?.(task.id);
-    if (!deps.imageEditorApi?.clearFinalVersions) return;
+    if (!editor?.clearFinalVersions) return;
     const children = await loadSuiteImageEditChildren([task]);
     const childIds = children
       .map((child) => (typeof child.task?.id === "string" ? child.task.id : ""))
       .filter(Boolean);
     if (childIds.length) {
-      await deps.imageEditorApi.clearFinalVersions(childIds);
+      await editor.clearFinalVersions(childIds);
     }
   };
 
@@ -41,10 +46,7 @@ export function createTaskLineage(deps: StudioDependencies) {
     if (!deps.taskRepository || !sourceCardId) return null;
     const direct = await deps.taskRepository.getTask(sourceCardId);
     if (direct) return direct;
-    if (!deps.imageEditorApi) return null;
-    const response = await deps.imageEditorApi.request("GET", "/api/image-editor/tasks");
-    const data = dataOf(response);
-    if (response.status !== 200 || !Array.isArray(data)) return null;
+    const data = await listEdits();
     const childById = new Map<string, string>();
     for (const entry of data as DeliveryEditChildLike[]) {
       const id = typeof entry.task?.id === "string" ? entry.task.id : "";
@@ -64,7 +66,7 @@ export function createTaskLineage(deps: StudioDependencies) {
     return null;
   };
 
-  deps.imageEditorApi?.setOnVersionCompleted?.(async (childTask, generated) => {
+  editor?.setOnVersionCompleted?.(async (childTask, generated) => {
     const rootTask = await resolveRootTaskForEditCard(childTask.sourceCardId);
     if (rootTask?.originKind === "replica") {
       await clearReplicaCardFinalLocks(rootTask);

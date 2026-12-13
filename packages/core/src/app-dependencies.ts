@@ -5,7 +5,7 @@ import type { ListingRepository } from "./listing-copy.js";
 import type { ModelSettings } from "./model-settings.js";
 import type { ProductOnboardingRepository } from "./product-onboarding/index.js";
 import type { AppResponse } from "./api-response.js";
-import type { ImageEditVersion, ImageEditVersionCompletedListener } from "./image-editor.js";
+import type { ImageEditorService, ImageEditVersion, ImageEditVersionCompletedListener } from "./image-editor.js";
 import type {
   CategoryPromptRepository,
   ImageProvider,
@@ -50,8 +50,10 @@ export interface StudioDependencies {
   llmClient?: LlmClient;
   libraryRepository?: LibraryRepository;
   reverseRepository?: ReverseRepository;
+  editor?: ImageEditorService;
   imageEditorApi?: {
     request(method: string, path: string, options?: { headers?: RequestHeaders; body?: unknown }): Promise<AppResponse>;
+    bindQueue?(queue: QueueRuntime, consume: boolean): void;
     setRootAccess?(check: (cardId: string, versionId?: string) => Promise<boolean>): void;
     clearFinalVersions?(childTaskIds: string[]): Promise<void>;
     setOnVersionCompleted?(listener: ImageEditVersionCompletedListener): void;

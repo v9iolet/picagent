@@ -44,6 +44,7 @@ function createMetrics() {
 }
 
 const requestIds = new AsyncLocalStorage<string>();
+export function runWithRequestId<T>(id: string, run: () => T) { return requestIds.run(id, run); }
 export function currentRequestId() { return requestIds.getStore(); }
 
 export function runWithRequestTrace(id: string, headers: Record<string, unknown>, run: (end: () => void) => void) {

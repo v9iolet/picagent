@@ -77,7 +77,7 @@ export function createListingCopyApi(deps: ListingGenerationDependencies & {
 }) {
   const queue = deps.queue ?? new InlineTestQueueAdapter();
   const { saveListingJob, loadListingRules, register } = listingOperations(deps);
-  register(queue);
+  if (queue instanceof InlineTestQueueAdapter) register(queue);
 
   async function startListingGeneration(job: ListingJob, old: ListingJob | null) {
     if (!job.inputImages.length) throw new ListingError("INPUT_IMAGES_REQUIRED");

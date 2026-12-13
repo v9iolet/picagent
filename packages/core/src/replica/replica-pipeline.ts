@@ -1,13 +1,13 @@
-import { runAsWorkspaceOwner } from "../auth/request-actor.js";
+import type { StudioJobs } from "../queue/studio-jobs.js";
+import { isTransientError } from "../queue/runtime.js";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { matchNearestAspectRatio, type ImageOptions } from "@picagent/shared/model-settings";
 import { readProductCardSnapshot, type ProductCardSnapshot } from "@picagent/shared/product-card";
 import { errorMessages, fail } from "../api-errors.js";
-import { asRecord, dataOf, now, ok, type AppResponse } from "../api-response.js";
+import { asRecord, now, ok, type AppResponse } from "../api-response.js";
 import { processImage, type ProcessedImage } from "../image.js";
 import { resolvePublishedProductCardSnapshot } from "../product-cards-api.js";
-import { pendingImageGeneration, waitUntil } from "../suite-pipeline.js";
 import type {
   LibraryRepository,
   LlmClient,
@@ -156,12 +156,6 @@ function stageError(fallback: string, code: unknown, message: unknown) {
   );
 }
 
-function checkResponse(response: AppResponse, fallback: string) {
-  if (response.status < 400) return;
-  const error = "error" in response.body ? response.body.error : null;
-  throw stageError(fallback, error?.code, error?.message);
-}
-
 async function toThumbnailBytes(bytes: Buffer, fallbackMimeType: string): Promise<{ bytes: Buffer; mimeType: string }> {
   try {
     const thumb = await sharp(bytes)
@@ -187,11 +181,8 @@ export interface ReplicaPipelineDependencies {
   libraryRepository?: LibraryRepository;
   resolveVision(): Promise<LlmClient | undefined>;
   resolveImageOptions(): Promise<ImageOptions>;
-  request(
-    method: string,
-    path: string,
-    options?: { headers?: Record<string, string>; body?: unknown },
-  ): Promise<AppResponse>;
+  jobs: StudioJobs;
+  generateImages(run: SuitePipelineRun, tasks: SuiteTask[], key: string): Promise<void>;
 }
 
 type RetainedProcessedImage = Omit<ProcessedImage, "generationInput">;
@@ -211,9 +202,9 @@ interface ValidatedProductInput {
 }
 
 export function createReplicaPipeline(deps: ReplicaPipelineDependencies) {
-  const { pipelineRepository, replicaRepository, request } = deps;
+  const { pipelineRepository, replicaRepository, jobs } = deps;
 
-  const executePipeline = async (run: SuitePipelineRun) => {
+  const enqueue = jobs.pipeline("replica-plan", async (run, last) => {
     const { suiteId } = run;
     const config = run.config as unknown as ReplicaBatchConfig;
     let activePhase = run.currentPhase;
@@ -365,62 +356,13 @@ export function createReplicaPipeline(deps: ReplicaPipelineDependencies) {
 
       if (!taskRows.length) throw new ReplicaPipelineError("TASK_MATERIALIZATION_FAILED");
 
-      let batchId: string | undefined;
-      if (run.currentPhase !== "done") {
-        activePhase = "image_generating";
-        await pipelineRepository.updateRun(run.id, {
-          currentPhase: "image_generating",
-          updatedAt: now(),
-        });
-        const { pendingTasks, waitForActive } = await pendingImageGeneration(taskRepository, taskRows);
-        if (pendingTasks.length) {
-          const generationResponse = await request("POST", `/api/suites/${suiteId}/generation`, {
-            headers: { "idempotency-key": `${executionKey}:images` },
-            body: { taskIds: pendingTasks.map((task) => task.id) },
-          });
-          checkResponse(generationResponse, "IMAGE_GENERATION_FAILED");
-          const data = dataOf(generationResponse);
-          if (!data || typeof data !== "object" || !("batchId" in data) || typeof data.batchId !== "string") {
-            throw new ReplicaPipelineError("IMAGE_GENERATION_FAILED");
-          }
-          batchId = data.batchId;
-          await waitUntil(
-            () => taskRepository.getBatch(batchId!),
-            (batch) => batch !== null && batch.status !== "running",
-            600_000,
-          );
-        }
-        await waitForActive();
-      }
-
-      const histories = await Promise.all(taskRows.map((task) => taskRepository.listTaskVersions(task.id)));
-      const missing = histories.filter((history) => !history.versions.some((version) => version.isCurrent));
-      const generated = taskRows.length - missing.length;
-      const status = generated === taskRows.length ? "completed" : generated > 0 ? "partial_failed" : "failed";
-      let failure: ReplicaPipelineError | undefined;
-      if (missing.length) {
-        const batchSlots = batchId
-          ? new Set((await taskRepository.listSlots(suiteId)).filter((slot) => slot.batchId === batchId).map((slot) => slot.id))
-          : null;
-        const failed = missing
-          .map(({ attempts }) =>
-            attempts
-              .filter((attempt) => attempt.status === "failed" && (!batchSlots || batchSlots.has(attempt.slotId)))
-              .at(-1),
-          )
-          .find(Boolean);
-        failure = stageError("IMAGE_GENERATION_FAILED", failed?.errorCode, failed?.errorMessage);
-      }
-      const completedAt = now();
-      await pipelineRepository.updateRun(run.id, {
-        status,
-        currentPhase: "done",
-        errorCode: failure?.code ?? null,
-        errorMessage: failure?.message ?? null,
-        updatedAt: completedAt,
-        completedAt,
+      activePhase = "image_generating";
+      const current = await pipelineRepository.updateRun(run.id, {
+        currentPhase: activePhase, taskIds: taskRows.map(t => t.id), updatedAt: now(),
       });
+      if (current) await deps.generateImages(current, taskRows, executionKey + ":images");
     } catch (error) {
+      if (!last && isTransientError(error) && !(error instanceof Error && error.message === "LLM_TIMEOUT")) throw error;
       let failure: ReplicaPipelineError;
       if (error instanceof ReplicaPromptError) {
         failure = new ReplicaPipelineError(error.code, error.message);
@@ -440,7 +382,7 @@ export function createReplicaPipeline(deps: ReplicaPipelineDependencies) {
         completedAt: now(),
       });
     }
-  };
+  });
 
   async function createReplica(idempotencyKey: string | undefined, payload: unknown): Promise<AppResponse> {
     if (!idempotencyKey?.trim()) return fail("MISSING_IDEMPOTENCY_KEY", 400);
@@ -707,7 +649,7 @@ export function createReplicaPipeline(deps: ReplicaPipelineDependencies) {
         updatedAt: createdAt,
         completedAt: null,
       });
-      if (!duplicate) void runAsWorkspaceOwner(() => executePipeline(run));
+      if (!duplicate) await enqueue(run);
       return ok({ suiteId: suite.id, runId: run.id }, duplicate ? 200 : 201);
     } catch (error) {
       if (error instanceof Error && error.message === "PIPELINE_ALREADY_RUNNING") {
@@ -757,7 +699,7 @@ export function createReplicaPipeline(deps: ReplicaPipelineDependencies) {
       }
       return fail("PIPELINE_ACTION_NOT_ALLOWED", 409);
     }
-    void runAsWorkspaceOwner(() => executePipeline(updated));
+    await enqueue(updated);
     return ok({ suiteId: suite.id, runId: updated.id, pipeline: updated }, 202);
   }
 

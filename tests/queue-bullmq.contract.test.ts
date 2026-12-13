@@ -1,53 +1,39 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import { trace } from "@opentelemetry/api";
 import { initializeObservability, shutdownObservability } from "@picagent/core/observability";
-import { Redis } from "ioredis";
 import sharp from "sharp";
 import { createSuiteStudioApp } from "@picagent/api/app";
 import { workspaceOwnerId } from "@picagent/core/auth/request-actor";
-import { loadQueueConfig } from "@picagent/core/config";
 import { MemoryListingRepository } from "@picagent/core/listing-copy";
 import { listingGenerationKey, listingOperations } from "@picagent/core/listing-copy-generation";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 import { BullMQQueueAdapter } from "@picagent/core/queue/bullmq";
-import { queueJobId, type QueueName } from "@picagent/core/queue/runtime";
 import { MemoryPlatformRepository } from "@picagent/core/repositories/memory-platform-repository";
 import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
-import { checkMetrics, payload, until } from "./queue-fixture.js";
+import { redisFixture as fixture, checkMetrics, payload, until } from "./queue-fixture.js";
 import { createRoleSessions } from "./role-sessions-fixture.js";
 
-const skip = process.env.REDIS_CONTRACT_TEST !== "1";
-async function fixture(t: TestContext) {
-  const config = {
-    ...loadQueueConfig(), prefix: "contract-" + randomUUID(), backoffMs: 75,
-    enforceWorkspaceContext: true, imageLimiter: { max: 1, duration: 100 },
-  };
-  assert.ok(config.redisUrl);
-  const redis = new Redis(config.redisUrl);
-  const producer = await BullMQQueueAdapter.connect(config);
-  const worker = await BullMQQueueAdapter.connect(config);
-  t.after(async () => {
-    await worker.close();
-    await producer.close();
-    try {
-      let cursor = "0";
-      do {
-        const [next, keys] = await redis.scan(cursor, "MATCH", config.prefix + ":*", "COUNT", 200);
-        if (keys.length) await redis.del(...keys);
-        cursor = next;
-      } while (cursor !== "0");
-    } finally { redis.disconnect(); }
-  });
-  const jobKey = (queue: QueueName, key: string) => config.prefix + ":" + queue + ":" + queueJobId(key);
-  const job = (queue: QueueName, key: string) => redis.hgetall(jobKey(queue, key));
-  return { producer, worker, job, redis, jobKey };
-}
+import { resolveRequestActor, runWithRequestActor } from "@picagent/core/auth/request-actor";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemoryCategoryPromptRepository } from "@picagent/core/repositories/memory-category-prompt-repository";
+import { MemoryReverseRepository } from "@picagent/core/repositories/memory-reverse-repository";
+import { MemoryReplicaRepository } from "@picagent/core/repositories/memory-replica-repository";
+import { MemoryImageEditorRepository, ImageEditorService } from "@picagent/core/image-editor";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { createStudioServices } from "@picagent/core/services/studio-services";
+import { GptImageProvider } from "@picagent/core/providers/gpt-image-provider";
+import { ModelSettings } from "@picagent/core/model-settings";
+import type { StudioDependencies } from "@picagent/core/app-dependencies";
+import { verifyGenerationConcurrency } from "./image-generation-concurrency.js";
 
+const skip = process.env.REDIS_CONTRACT_TEST !== "1";
 test("listing-copy goes from authenticated API through Redis to a separate Worker with W3C trace and metadata only", { skip }, async t => {
   const enabled = process.env.OBSERVABILITY_ENABLED;
   process.env.OBSERVABILITY_ENABLED = "false";
@@ -230,4 +216,229 @@ test("BullMQ delayed polls and rate-limited Flow children converge even on a fai
   assert.ok(started[1] - started[0] >= 95);
   assert.equal(events.at(-1), "joined");
   assert.equal((await producer.getQueueMetrics())["image-gen"].failed, 1);
+});
+
+test("A+ confirmation, base refinement and editor retries run in a separate Redis worker", { skip }, async t => {
+  const queues = await fixture(t, false);
+  await verifyGenerationConcurrency(new MemorySuiteRepository(), new MemoryTaskRepository(), new MemoryPipelineRepository(),
+    new MemoryPromptRepository(), new MemoryImageEditorRepository(), queues);
+  await until(async () => (await queues.producer.getQueueMetrics())["image-gen"].completed === 7);
+});
+
+test("two workers share an image limit of two across three accounts and survive API restart", { skip }, async t => {
+  const { worker, producer, config } = await fixture(t, true, true);
+  const second = await BullMQQueueAdapter.connect(config);
+  const sessions = await createRoleSessions();
+  const repository = new MemorySuiteRepository(), storage = new MemoryStorage(), taskRepository = new MemoryTaskRepository();
+  const modelSettings = new ModelSettings({
+    async read() {
+      const id = workspaceOwnerId()!;
+      return { channels: [{ id, name: id, baseUrl: "https://offline.invalid", apiKey: id, models: [{ id, capabilities: ["image"] }] }],
+        preferences: { image: { channelId: id, modelId: id }, vision: null, video: null } };
+    },
+    async update() { throw new Error("read only"); },
+  });
+  const deps = { repository, storage, taskRepository, modelSettings, authService: sessions.service };
+  const makeApi = () => createSuiteStudioApp({ ...deps, queue: producer });
+  let app = makeApi();
+  const release = Promise.withResolvers<void>();
+  const assets = new Map<string, Buffer>();
+  let inFlight = 0, peak = 0, calls = 0;
+  t.mock.method(GptImageProvider.prototype, "edit", async request => {
+    const owner = workspaceOwnerId()!;
+    assert.equal(request.model, owner);
+    assert.deepEqual(request.image, assets.get(owner));
+    peak = Math.max(peak, ++inFlight);
+    calls++;
+    await release.promise;
+    await new Promise(resolve => setTimeout(resolve, 25));
+    inFlight--;
+    return { bytes: request.image, mimeType: "image/png" };
+  });
+  try {
+    const users = [sessions.reader, sessions.admin, await sessions.addReader("third")];
+    const suites = await Promise.all(users.map(async (headers, i) => {
+      const actor = await resolveRequestActor(sessions.service, headers);
+      assert.ok(actor.kind === "user");
+      const bytes = await sharp({ create: { width: 32, height: 32, channels: 3, background: ["red","green","blue"][i] } }).png().toBuffer();
+      assets.set(actor.userId, bytes);
+      const suite = await runWithRequestActor(actor, () => repository.createSuite("workspace"));
+      const result = await app.upload(suite.id, { bytes, filename: "source.png", mimeType: "image/png" }, headers);
+      assert.equal(result.status, 201);
+      for (let n = 0; n < 2; n++) await taskRepository.createCustomTask({
+        suiteId: suite.id, title: "card", purpose: "test", promptDraft: "paint", imageType: "main",
+        planSnapshotId: null, sourceInputImageId: result.body.data.id, generationParams: {},
+      });
+      return suite;
+    }));
+    for (const queue of [worker, second]) {
+      createStudioServices({ ...deps, queue }, "worker");
+      await queue.startWorkers();
+    }
+    const receipts = await Promise.all(suites.map((suite, i) => app.request("POST", "/api/suites/" + suite.id + "/generation", {
+      headers: { ...users[i], "idempotency-key": "same" }, body: {},
+    })));
+    for (const response of receipts) assert.equal(response.status, 202, JSON.stringify(response.body));
+    await until(async () => inFlight >= 2);
+    await app.dispose();
+    app = makeApi();
+    assert.equal((await app.request("GET", "/api/suites/" + suites[0].id + "/workbench", { headers: users[1] })).status, 404);
+    assert.equal((await producer.getQueueMetrics())["image-gen"].active, 2);
+    release.resolve();
+    await until(async () => (await producer.getQueueMetrics())["image-gen"].completed === 6);
+    assert.equal(peak, 2);
+    assert.equal(calls, 6);
+    for (const receipt of receipts) assert.equal((await taskRepository.getBatch(receipt.body.data.batchId))?.status, "completed");
+  } finally {
+    release.resolve();
+    await second.close();
+    await app.dispose();
+  }
+});
+
+test("one-click suite, replica, masked editor and historical reverse use ID-only jobs and converge", { skip }, async t => {
+  const { worker, producer, redis, config } = await fixture(t);
+  const { service, reader } = await createRoleSessions();
+  const actor = await resolveRequestActor(service, reader);
+  assert.ok(actor.kind === "user");
+  const repository = new MemorySuiteRepository(), storage = new MemoryStorage(), prompts = new MemoryPromptRepository();
+  const pipelines = new MemoryPipelineRepository(), tasks = new MemoryTaskRepository();
+  const reverse = new MemoryReverseRepository(), edits = new MemoryImageEditorRepository();
+  for (const name of ["general-structure-plan-groups", "general-category-prompt-groups", "replica-high"]) {
+    const [version] = await prompts.importRecords([parseNormalizedPromptMarkdown(
+      await readFile("prompt/normalized/" + name + ".md", "utf8"), name,
+    )]);
+    await prompts.publishVersion(version.templateVersionId);
+  }
+  const bytes = await sharp({ create: { width: 64, height: 64, channels: 3, background: "navy" } }).png().toBuffer();
+  const image = { bytes, mimeType: "image/png", width: 64, height: 64 };
+  let rendered = 0;
+  const deps: StudioDependencies = {
+    repository, storage, authService: service, taskRepository: tasks, pipelineRepository: pipelines, promptRepository: prompts,
+    planRepository: new MemoryPlanRepository(), categoryPromptRepository: new MemoryCategoryPromptRepository(),
+    replicaRepository: new MemoryReplicaRepository(), reverseRepository: reverse,
+    provider: { async edit() {
+      assert.equal(workspaceOwnerId(), actor.userId);
+      rendered++;
+      if (rendered === 2) throw new Error("INVALID_PROVIDER_RESPONSE");
+      return image;
+    } },
+    llmClient: {
+      provider: "test", model: "offline", isFake: true,
+      async generatePlan(input) {
+        assert.equal(workspaceOwnerId(), actor.userId);
+        const [id] = input.inputImageIds;
+        if (input.dynamicInput.referenceImageId) return { schemaVersion: "reverse-prompt-v1", referenceImageId: id, prompt: "反推结果" };
+        return {
+          schemaVersion: "suite-structure-plan-v2", status: "READY_FOR_REVIEW", detailImageCount: 0,
+          mainAllocation: { category: "main", count: 2, reason: "主图", sourceImageIds: [id], factRefs: [], missingFacts: [] },
+          categoryAllocations: JSON.parse(String(input.dynamicInput.selected_detail_categories)).map((category: string) =>
+            ({ category, requirement: "optional", count: 0, reason: "", sourceImageIds: [id], factRefs: [], missingFacts: [] })),
+          globalStyleCard: { promptPrefix: "统一" },
+        };
+      },
+      async generateCategoryPrompt(input) {
+        assert.equal(workspaceOwnerId(), actor.userId);
+        return { schemaVersion: "suite-category-prompt-v1", category: "main", items: [1, 2].map(n => ({
+          stableId: "main-" + n, category: "main", title: "主图", purpose: "展示商品", referenceImageIds: input.inputImageIds,
+          factRefs: [], prompt: "生成", allowsTextOverlay: "no", textContent: [], aspectRatio: "1:1", suggestedParams: {},
+        })) };
+      },
+      async generateReplicaPrompts(input) {
+        assert.equal(workspaceOwnerId(), actor.userId);
+        return { schemaVersion: "replica-prompt-v1", taskName: "杯子", sharedStyle: null,
+          items: input.references.map(ref => ({ referenceId: ref.referenceId, prompt: "杯子棚拍",
+            visualStructure: { composition: "居中", lighting: "柔光", palette: "银灰", layout: "上文下图", textBlocks: [] }, copy: [] })) };
+      },
+    },
+  };
+  let mask: Buffer | undefined;
+  let editCalls = 0;
+  const makeEditor = () => new ImageEditorService(edits, {
+    name: "fake", version: "1", capabilitiesVersion: "1",
+    capabilities: () => ({ imageToImage: true, redraw: true, currentVersionInput: true }),
+    async edit(command) {
+      assert.equal(workspaceOwnerId(), actor.userId);
+      const storedMask = (await storage.get(command.operations[0].payload.mask.objectKey))?.bytes;
+      if (++editCalls === 1) {
+        mask = storedMask;
+        throw Object.assign(new Error("IMAGE_PROVIDER_FAILED"), { httpStatus: 429 });
+      }
+      assert.deepEqual(storedMask, mask);
+      return image;
+    },
+  }, storage, async () => image);
+  const editor = makeEditor();
+  const api = createSuiteStudioApp({ ...deps, queue: producer, imageEditorApi: createImageEditorApi(editor) });
+  t.after(() => api.dispose());
+  const workerServices = createStudioServices({ ...deps, queue: worker, editor: makeEditor() }, "worker");
+  await worker.startWorkers();
+  const suite = await runWithRequestActor(actor, () => repository.createSuite("杯子"));
+  const upload = await api.upload(suite.id, { bytes, mimeType: "image/png", filename: "source.png" }, reader);
+  assert.equal(upload.status, 201);
+  const post = (path: string, body: object) => api.request("POST", path, { headers: { ...reader, "idempotency-key": randomUUID() }, body });
+  const result = await post("/api/suites/one-click-generate", { suiteId: suite.id, config: {
+    mode: "custom", platform: "淘宝", counts: { main: 2, selling_points: 0, lifestyle: 0, other: 0 },
+  } });
+  assert.equal(result.status, 202, JSON.stringify(result.body));
+  const terminal = async (id: string) => {
+    await until(async () => (await pipelines.getLatestRun(id))?.status !== "running");
+    return pipelines.getLatestRun(id);
+  };
+  const run = await terminal(suite.id);
+  assert.equal(run?.status, "partial_failed", JSON.stringify(run));
+  assert.equal(run?.errorCode, "INVALID_GENERATED_IMAGE");
+  assert.equal(rendered, 2);
+
+  const replica = await post("/api/replicas", {
+    references: [{ filename: "ref.png", mimeType: "image/png", bytesBase64: bytes.toString("base64") }],
+    products: [], sceneType: "ecommerce_product", cloneLevel: "high", styleUnified: false, language: "zh", ratio: "1:1", size: "1K",
+  });
+  assert.equal(replica.status, 201, JSON.stringify(replica.body));
+  const replicaRun = await terminal(replica.body.data.suiteId);
+  assert.equal(replicaRun?.status, "completed", JSON.stringify(replicaRun));
+  const [card] = await tasks.listTasks(replicaRun.suiteId);
+  const [version] = (await tasks.listTaskVersions(card.id)).versions;
+  const submitted = await runWithRequestActor(actor, async () => {
+    const source = { sourceCardId: card.id, sourceVersionId: version.id };
+    await editor.upsertOperation({ sessionId: card.id, operation: { ...source, parentVersionId: version.id, type: "redraw",
+      operationId: "mask", order: 1, summary: "重绘", payload: { prompt: "局部重绘",
+        strokes: [{ points: [{ x: 0.1, y: 0.2 }, { x: 0.3, y: 0.4 }], width: 0.1 }] } } });
+    return editor.submit({ sessionId: card.id, idempotencyKey: "edit", ...source, tool: "redraw" });
+  });
+  await until(async () => (await edits.getAttempt(submitted.attempt.id))?.status === "succeeded");
+  assert.equal(editCalls, 2);
+  assert.equal((await edits.listVersions(submitted.childTask.id)).length, 1);
+  assert.ok(mask?.length);
+  const [sourceTemplate] = await prompts.listPublished("structure_plan");
+  const template = await prompts.getVersion(sourceTemplate.templateVersionId);
+  const templateVersionId = randomUUID(), refId = randomUUID(), createdAt = new Date().toISOString();
+  const getVersion = prompts.getVersion.bind(prompts);
+  t.mock.method(prompts, "getVersion", async id => id === templateVersionId
+    ? { ...template, templateVersionId, stage: "reverse_prompt", applicability: { targetType: "main" }, status: "retired" } : getVersion(id));
+  await runWithRequestActor(actor, async () => {
+    const { plan } = await reverse.createPlan();
+    const objectKey = "reference/" + refId;
+    await storage.put({ key: objectKey, bytes, contentType: image.mimeType });
+    await reverse.savePlan({ ...plan, references: [{ id: refId, planId: plan.id, ordinal: 1, filename: "ref.png",
+      mimeType: image.mimeType, sha256: "a".repeat(64), width: 64, height: 64, objectKey, thumbnailObjectKey: objectKey,
+      templateVersionId, promptVersions: [], effectivePromptVersionId: null, createdAt,
+      attempts: [{ id: randomUUID(), referenceId: refId, status: "running", retryOfAttemptId: null, templateVersionId, mode: "main",
+        baselineReferenceId: null, requestSummary: {}, rawOutput: null, errorCode: null, errorMessage: null, promptVersionId: null, createdAt, completedAt: null }] }] });
+    await workerServices.enqueueReverse(plan.id);
+    await until(async () => (await reverse.getPlan(plan.id))?.references[0].promptVersions.length === 1);
+  });
+  const names = new Set<string>();
+  for (const key of await redis.keys(config.prefix + ":*")) {
+    if (!/:[a-f0-9]{64}$/.test(key)) continue;
+    const stored = await redis.hgetall(key);
+    const data = JSON.parse(stored.data);
+    assert.equal(data.ownerUserId, actor.userId);
+    assert.ok(data.requestId && data.idempotencyKey && data.traceContext.traceparent);
+    if (data.suiteId === suite.id) assert.equal(data.requestId, result.body.requestId);
+    names.add(stored.name);
+    assert.doesNotMatch(JSON.stringify(stored), /base64|Buffer|objectKey|strokes|iVBORw0KGgo/);
+    assert.ok(!stored.data.includes(bytes.toString("base64")) && !stored.data.includes(mask.toString("base64")));
+  }
+  assert.deepEqual([...names].sort(), ["image-edit", "image-settle", "replica-plan", "reverse-prompt", "suite-categories", "suite-plan", "task-image"]);
 });

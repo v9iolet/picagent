@@ -171,7 +171,10 @@ export class GptImageProvider implements ImageProvider {
       failObservation(observation, normalized, { ...responseAttributes, ...fallback });
       recordImageFailure(flow, fallback?.provider ?? provider, request.model, Date.now() - startedAt, normalized.message, fallback && { ...GEMINI_404_FALLBACK, ...responseAttributes });
       logObservation("image.failed", { request_id: requestId, ...attributes, ...fallback, duration_ms: Date.now() - startedAt, status: "error", error_code: normalized.message, ...responseAttributes });
-      throw responseFormatUsed === "url" ? new ImageUrlDownloadError(normalized.message) : normalized;
+      if (responseFormatUsed === "url") throw new ImageUrlDownloadError(normalized.message);
+      // Keep upstream rejections classifiable for the queue without forwarding the response body.
+      if (httpStatus !== undefined && httpStatus >= 400) Object.assign(normalized, { httpStatus });
+      throw normalized;
     } finally {
       clearTimeout(timeout);
     }

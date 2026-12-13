@@ -4,10 +4,11 @@ import { randomUUID } from "node:crypto";
 import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { createSuiteStudioApp } from "@picagent/api/app";
+import { InlineTestQueueAdapter } from "@picagent/core/queue/inline";
 import type { AuthService } from "@picagent/core/auth/auth-service";
 import { getCurrentActor, runWithOwnerUserId, type RequestActor } from "@picagent/core/auth/request-actor";
 import { createRoleSessions } from "./role-sessions-fixture.js";
-import { waitUntil } from "@picagent/core/suite-pipeline";
+import { waitUntil } from "./wait-until.js";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
 import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
@@ -547,6 +548,26 @@ test("max group can generate fewer images and studio state reports missing reaso
   assert.ok((state.body as any).data.planning.notGeneratedReasons.some((item: any) => item.category === "comparison" && item.reasons.includes("缺少对比事实")));
 });
 
+test("failed refinement Flow submission releases every reservation and allows resume", async t => {
+  const fixture = await pipelineFixture({ imageCount: 2 });
+  const { app, suite, repository, imageIds } = fixture;
+  await seedLegacyRefinePause(fixture, "Amazon");
+  const submission = t.mock.method(InlineTestQueueAdapter.prototype, "enqueueFlow", async () => {
+    throw new Error("queue unavailable");
+  });
+  assert.equal((await resume(app, suite.id, "retry_base_refine", "first")).status, 202);
+  assert.equal((await waitPipeline(app, suite.id, ["failed"])).errorCode, "PIPELINE_INTERRUPTED");
+  for (const id of imageIds) {
+    const [attempt] = await repository.listGenerationAttempts(suite.id, id);
+    assert.equal(attempt.status, "failed");
+    assert.equal(attempt.errorCode, "GENERATION_INTERRUPTED");
+  }
+  submission.mock.restore();
+  assert.equal((await resume(app, suite.id, "resume_after_interrupt", "second")).status, 202);
+  await waitPipeline(app, suite.id, ["completed"]);
+  await app.dispose();
+});
+
 test("legacy refinement pauses still allow retries and flexible platforms may skip", async () => {
   const amazon = await pipelineFixture();
   await seedLegacyRefinePause(amazon, "Amazon");
@@ -613,9 +634,8 @@ test("category_prompting restart reuses the confirmed snapshot after an in-fligh
   const fixture = await pipelineFixture({ beforeCategory: async (call) => { if (call === 1) await stopped(); } });
   const { app, suite, categoryPromptRepository } = fixture;
   const readRequests = categoryPromptRepository.listRequests.bind(categoryPromptRepository);
-  const oldPoll = t.mock.method(categoryPromptRepository, "listRequests", stopped);
   assert.equal((await start(app, suite.id, "category-interrupt")).status, 202);
-  await eventually(async () => fixture.categoryPromptCallCount() === 1 && oldPoll.mock.callCount() > 0);
+  await eventually(async () => fixture.categoryPromptCallCount() === 1);
   const run = await markInterrupted(fixture, "category_prompting");
   assert.ok(run.structureSnapshotId);
   assert.equal((await fixture.planRepository.getSnapshot(run.structureSnapshotId))?.confirmationStatus, "confirmed");
@@ -623,7 +643,6 @@ test("category_prompting restart reuses the confirmed snapshot after an in-fligh
   const [pending] = await readRequests(run.structureSnapshotId);
   assert.equal(pending.status, "running");
   await categoryPromptRepository.failRequest(pending.id, "GENERATION_INTERRUPTED", "模拟重启");
-  oldPoll.mock.restore();
   const plans = fixture.planCallCount();
   assert.equal(plans, 1);
   const restarted = fixture.newApp();
@@ -642,11 +661,10 @@ test("image_generating restart completes a partial batch by rendering only the m
     if (call === 2) await secondImage.promise;
   } });
   const { app, suite, taskRepository } = fixture;
-  const oldPoll = t.mock.method(taskRepository, "getBatch", stopped);
   assert.equal((await start(app, suite.id, "image-interrupt", twoCards)).status, 202);
   await eventually(async () => {
     const rows = await taskRepository.listTasks(suite.id);
-    return oldPoll.mock.callCount() > 0 && fixture.providerCallCount() === 2 &&
+    return fixture.providerCallCount() === 2 &&
       rows.length === 2 && rows[0].status === "generated" && rows[1].status === "generating";
   });
   const run = await markInterrupted(fixture, "image_generating");
@@ -659,7 +677,6 @@ test("image_generating restart completes a partial batch by rendering only the m
   assert.deepEqual((await taskRepository.listTaskVersions(second.id)).versions, []);
   secondImage.reject(new Error("provider disconnected"));
   await eventually(async () => (await taskRepository.listBatches(suite.id))[0].status === "partial");
-  oldPoll.mock.restore();
   const plans = fixture.planCallCount(), categories = fixture.categoryPromptCallCount(), images = fixture.providerCallCount();
   assert.equal(plans, 1);
   assert.equal(categories, 2);

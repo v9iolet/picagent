@@ -33,6 +33,4 @@ CREATE UNIQUE INDEX IF NOT EXISTS plan_category_requests_active_unique
   ON suite_workbench.plan_category_requests(suite_id, plan_snapshot_id, category_code)
   WHERE status IN ('running', 'succeeded');
 
-UPDATE suite_workbench.plan_category_requests
-SET status='failed', error_code='GENERATION_INTERRUPTED', error_message='类别提示词生成服务中断，请重试', completed_at=now()
-WHERE status='running' AND created_at < now() - interval '10 minutes';
+-- Recovery is queue-aware and runs separately from replayable DDL in migrations.ts.

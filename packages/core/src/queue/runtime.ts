@@ -1,7 +1,8 @@
-import { createHash } from "node:crypto";
-import { context, propagation, ROOT_CONTEXT, SpanKind, trace } from "@opentelemetry/api";
+import { createHash, randomBytes } from "node:crypto";
+import { context, propagation, ROOT_CONTEXT, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { UnrecoverableError } from "bullmq";
 import { isWorkspaceContextEnforced, runWithOwnerUserId, runWithRequestActor } from "../auth/request-actor.js";
+import { runWithRequestId } from "../observability.js";
 import { AuthError } from "../errors/auth.js";
 
 export const queueNames = ["llm-plan", "image-gen", "video-submit", "video-poll"] as const;
@@ -19,6 +20,7 @@ export interface BaseQueueJobPayload {
 
 export interface QueueJobPayload extends BaseQueueJobPayload {
   jobId?: string;
+  suiteId?: string;
   versionId?: string;
 }
 
@@ -62,12 +64,12 @@ function identifier(value: unknown): value is string {
 }
 
 // An allowlist also rejects nested buffers, Buffer.toJSON(), and unexpected model input.
-const fields = new Set(["jobId", "versionId", "requestId", "idempotencyKey", "ownerUserId", "traceContext"]);
+const fields = new Set(["suiteId", "jobId", "versionId", "requestId", "idempotencyKey", "ownerUserId", "traceContext"]);
 function validate({ name, queue, data }: QueueJob) {
   if (!queueNames.includes(queue) || !identifier(name) || !identifier(data?.idempotencyKey) || !identifier(data.requestId) ||
       (data.ownerUserId !== null && !identifier(data.ownerUserId)) ||
       Object.entries(data).some(([key, value]) =>
-        !fields.has(key) || (key !== "traceContext" && key !== "ownerUserId" && !identifier(value)))) {
+        !fields.has(key) || (value !== undefined && key !== "traceContext" && key !== "ownerUserId" && !identifier(value)))) {
     throw new UnrecoverableError("Queue payload must contain only lightweight identifiers");
   }
   if (data.traceContext !== undefined) {
@@ -90,6 +92,9 @@ export function prepare(job: QueueJob): QueueJob {
     data.traceContext = { traceparent: carrier.traceparent };
     if (identifier(carrier.tracestate)) data.traceContext.tracestate = carrier.tracestate;
   }
+  // Offline and library callers may have no SDK installed. Supply a valid
+  // W3C root so every persisted job still has explicit trace metadata.
+  data.traceContext ??= { traceparent: `00-${randomBytes(16).toString("hex")}-${randomBytes(8).toString("hex")}-00` };
   validate({ ...job, data });
   return { ...job, data };
 }
@@ -129,10 +134,16 @@ export class QueueExecutor {
       attributes: { "request.id": data.requestId, "messaging.destination.name": queue, "job.name": name, "job.attempt": number },
     }, async span => {
       try { await handler(data, { number, last: number >= limit }); }
-      finally { span.end(); }
+      catch (error) {
+        // Provider errors may include the full response (including image data).
+        const message = isTransientError(error) ? "TRANSIENT_QUEUE_ERROR" : "QUEUE_JOB_FAILED";
+        span.recordException({ name: "QueueError", message });
+        span.setStatus({ code: SpanStatusCode.ERROR, message });
+        throw error;
+      } finally { span.end(); }
     }));
     try {
-      await (data.ownerUserId ? runWithOwnerUserId(data.ownerUserId, run) : runWithRequestActor({ kind: "offline_test" }, run));
+      await runWithRequestId(data.requestId, () => data.ownerUserId ? runWithOwnerUserId(data.ownerUserId, run) : runWithRequestActor({ kind: "offline_test" }, run));
     } catch (error) {
       // BullMQ persists failedReason and stacktrace, even for retried attempts.
       // Keep machine-readable codes but never copy arbitrary provider responses into Redis.

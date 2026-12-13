@@ -1,58 +1,16 @@
-import { runAsWorkspaceOwner } from "@picagent/core/auth/request-actor";
+import { attemptView, versionView } from "@picagent/core/services/base-generation";
 import { canvasExcludedBatch } from "@picagent/shared/canvas-origin";
 import { previewStorageObject } from "@picagent/core/http/binary-response";
 import { taskVersionView } from "@picagent/core/suite-views";
-import { fail, errorMessages } from "@picagent/core/api-errors";
+import { fail } from "@picagent/core/api-errors";
 import { ok, asRecord, type AppResponse } from "@picagent/core/api-response";
 import { randomUUID } from "node:crypto";
-import { processGeneratedImage, processImage } from "@picagent/core/image";
-import { renderPromptTemplate, validateDynamicInput } from "@picagent/core/prompt-library";
-import type { BaseImageVersion, GenerationAttempt, InputImage, SuiteAggregate, SuiteRepository, UploadFile } from "@picagent/core/types";
-import { observedPromptLoad } from "@picagent/core/services/prompt-load";
+import { processImage } from "@picagent/core/image";
+import type { InputImage, SuiteAggregate, UploadFile } from "@picagent/core/types";
 import type { FastifyInstance } from "fastify";
 import { input, keyed, respondKeyed, respond } from "../http/creation.js";
 import * as schemas from "@picagent/shared/creation-schemas";
 import type { StudioServices } from "@picagent/core/services/studio-services";
-
-function versionView(version: BaseImageVersion) {
-  return {
-    id: version.id,
-    attemptId: version.attemptId,
-    versionNumber: version.versionNumber,
-    width: version.width,
-    height: version.height,
-    mimeType: version.mimeType,
-    sha256: version.sha256,
-    createdAt: version.createdAt,
-    previewUrl: `/api/suites/${version.suiteId}/input-images/${version.inputImageId}/base-versions/${version.id}/preview`,
-  };
-}
-function attemptView(attempt: GenerationAttempt) {
-  return {
-    id: attempt.id,
-    versionNumber: attempt.versionNumber,
-    status: attempt.status,
-    model: attempt.model,
-    channel: attempt.channel,
-    templateVersionId: attempt.promptTemplateVersionId,
-    errorCode: attempt.errorCode,
-    errorMessage: attempt.errorMessage,
-    createdAt: attempt.createdAt,
-    completedAt: attempt.completedAt,
-  };
-}
-
-async function withTimeout<T>(promise: Promise<T>, milliseconds: number, code: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_, reject) => { timer = setTimeout(() => reject(new Error(code)), milliseconds); }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
 
 export function createSuiteUpload({ deps }: StudioServices) {
   const uploadIdempotency = new Map<string, InputImage>();
@@ -93,7 +51,7 @@ export function createSuiteUpload({ deps }: StudioServices) {
   return upload;
 }
 
-export function registerSuiteRoutes(app: FastifyInstance, { deps, pipeline, resolveImage, viralVideoRepository }: StudioServices) {
+export function registerSuiteRoutes(app: FastifyInstance, { deps, pipeline, baseGeneration, viralVideoRepository }: StudioServices) {
   const preview = async (suiteId: string, imageId: string, kind: "original" | "thumbnail") => {
     if (!await deps.repository.getSuite(suiteId)) return fail("INVALID_SUITE_ID", 404);
     const image = await deps.repository.getInputImage(suiteId, imageId);
@@ -202,135 +160,7 @@ export function registerSuiteRoutes(app: FastifyInstance, { deps, pipeline, reso
   }));
 
   app.post("/api/suites/:suiteId/input-images/:inputImageId/base-generation", keyed(schemas.templateInputSchema), respondKeyed(async ({ params, idempotencyKey, body: requestBody }) => {
-    const { suiteId, inputImageId } = params;
-    if (!deps.promptRepository) return fail("PROMPT_REPOSITORY_NOT_CONFIGURED", 503);
-    const body = asRecord(requestBody);
-    const templateVersionId = typeof body.templateVersionId === "string" ? body.templateVersionId : "";
-    if (!templateVersionId) return fail("PROMPT_TEMPLATE_REQUIRED");
-    const template = await observedPromptLoad(deps.promptRepository, templateVersionId, "base_refine");
-    if (!template) return fail("PROMPT_TEMPLATE_NOT_FOUND", 404);
-    const validatedInput = validateDynamicInput(template.inputSchema, body.dynamicInput);
-    if (!validatedInput.ok) return fail("PROMPT_INPUT_INVALID", 400, validatedInput.message);
-    const prompt = renderPromptTemplate(template, validatedInput.value);
-    const image = await deps.repository.getInputImage(suiteId, inputImageId);
-    if (!image) return fail("INVALID_INPUT_IMAGE", 404);
-    const { provider, model, channel } = await resolveImage();
-    if (deps.modelSettings && !provider) {
-      const previous = (await deps.repository.listGenerationAttempts(suiteId, inputImageId)).find((attempt) => attempt.idempotencyKey === idempotencyKey);
-      if (!previous) return fail("IMAGE_PROVIDER_NOT_CONFIGURED", 503);
-      const version = await deps.repository.getBaseImageVersion(suiteId, inputImageId, previous.baseVersionId);
-      return ok({ attempt: attemptView(previous), version: version ? versionView(version) : null }, previous.status === "running" ? 202 : 200);
-    }
-    const createdAt = new Date().toISOString();
-    let reservation: Awaited<ReturnType<SuiteRepository["beginBaseGeneration"]>>;
-    try {
-      reservation = await deps.repository.beginBaseGeneration({
-        id: randomUUID(),
-        suiteId,
-        inputImageId,
-        baseVersionId: randomUUID(),
-        idempotencyKey,
-        model,
-        channel,
-        endpoint: "/v1/images/edits",
-        prompt,
-        promptTemplateVersionId: templateVersionId,
-        dynamicInput: validatedInput.value,
-        size: "1K",
-        quality: "medium",
-        n: 1,
-        responseFormat: "b64_json",
-        createdAt,
-      });
-    } catch (error) {
-      if (error instanceof Error && error.message === "BASE_GENERATION_IN_PROGRESS") return fail(error.message, 409);
-      throw error;
-    }
-    if (reservation.duplicate) {
-      return ok({ attempt: attemptView(reservation.attempt), version: reservation.existingVersion ? versionView(reservation.existingVersion) : null }, reservation.attempt.status === "running" ? 202 : 200);
-    }
-    if (!provider) {
-      await deps.repository.failBaseGeneration(reservation.attempt.id, "IMAGE_PROVIDER_NOT_CONFIGURED", errorMessages.IMAGE_PROVIDER_NOT_CONFIGURED, new Date().toISOString());
-      return fail("IMAGE_PROVIDER_NOT_CONFIGURED", 503);
-    }
-    const executeGeneration = async () => {
-      let source;
-      try {
-        const generationInputKey = `suites/${suiteId}/inputs/${inputImageId}/generation-input.jpg`;
-        source = await withTimeout(deps.storage.get(generationInputKey), 60_000, "OBJECT_READ_TIMEOUT");
-        if (!source) source = await withTimeout(deps.storage.get(image.originalObjectKey), 60_000, "OBJECT_READ_TIMEOUT");
-      } catch (error) {
-        if (error instanceof Error && error.message === "OBJECT_NOT_FOUND") {
-          try { source = await withTimeout(deps.storage.get(image.originalObjectKey), 60_000, "OBJECT_READ_TIMEOUT"); }
-          catch (fallbackError) {
-            const code = fallbackError instanceof Error && fallbackError.message === "OBJECT_NOT_FOUND" ? "INPUT_OBJECT_NOT_FOUND" : "INPUT_OBJECT_READ_FAILED";
-            await deps.repository.failBaseGeneration(reservation.attempt.id, code, errorMessages[code], new Date().toISOString());
-            return;
-          }
-        } else {
-          const code = "INPUT_OBJECT_READ_FAILED";
-          await deps.repository.failBaseGeneration(reservation.attempt.id, code, errorMessages[code], new Date().toISOString());
-          return;
-        }
-      }
-      if (!source) {
-        await deps.repository.failBaseGeneration(reservation.attempt.id, "INPUT_OBJECT_NOT_FOUND", errorMessages.INPUT_OBJECT_NOT_FOUND, new Date().toISOString());
-        return;
-      }
-      let generated;
-      try {
-        generated = await provider.edit({
-          requestId: reservation.attempt.id,
-          flow: "base-image-refinement",
-          endpoint: "/v1/images/edits",
-          image: source.bytes,
-          imageMimeType: source.contentType,
-          imageFilename: source.key.endsWith("generation-input.jpg") ? "generation-input.jpg" : image.originalFilename,
-          model: reservation.attempt.model,
-          prompt,
-          size: "1K",
-          quality: "medium",
-          n: 1,
-          responseFormat: "b64_json",
-        });
-      } catch (error) {
-        const code = error instanceof Error && error.message === "IMAGE_PROVIDER_TIMEOUT" ? "IMAGE_PROVIDER_TIMEOUT" : "IMAGE_PROVIDER_FAILED";
-        await deps.repository.failBaseGeneration(reservation.attempt.id, code, errorMessages[code], new Date().toISOString());
-        return;
-      }
-      let processed;
-      try {
-        processed = await processGeneratedImage(generated.bytes);
-      } catch {
-        await deps.repository.failBaseGeneration(reservation.attempt.id, "INVALID_GENERATED_IMAGE", errorMessages.INVALID_GENERATED_IMAGE, new Date().toISOString());
-        return;
-      }
-      const objectKey = `suites/${suiteId}/inputs/${inputImageId}/base/${reservation.attempt.baseVersionId}/final.png`;
-      try {
-        await deps.storage.put({ key: objectKey, bytes: processed.bytes, contentType: processed.mimeType });
-      } catch {
-        await deps.repository.failBaseGeneration(reservation.attempt.id, "STORAGE_WRITE_FAILED", errorMessages.STORAGE_WRITE_FAILED, new Date().toISOString());
-        return;
-      }
-      try {
-        await deps.repository.completeBaseGeneration({
-          attemptId: reservation.attempt.id,
-          objectKey,
-          sha256: processed.sha256,
-          width: processed.width,
-          height: processed.height,
-          mimeType: processed.mimeType,
-          completedAt: new Date().toISOString(),
-        });
-      } catch {
-        await deps.storage.delete(objectKey).catch(() => undefined);
-        await deps.repository.failBaseGeneration(reservation.attempt.id, "GENERATION_PERSIST_FAILED", errorMessages.GENERATION_PERSIST_FAILED, new Date().toISOString()).catch(() => undefined);
-      }
-    };
-    void runAsWorkspaceOwner(() => executeGeneration().catch(async () => {
-      await deps.repository.failBaseGeneration(reservation.attempt.id, "GENERATION_PERSIST_FAILED", errorMessages.GENERATION_PERSIST_FAILED, new Date().toISOString()).catch(() => undefined);
-    }));
-    return ok({ attempt: attemptView(reservation.attempt), version: null }, 202);
+    return baseGeneration({ suiteId: params.suiteId, inputImageId: params.inputImageId }, idempotencyKey, requestBody);
   }));
 
   app.get("/api/suites/:suiteId/input-images/:inputImageId/base-versions", respond(async ({ params }) => {

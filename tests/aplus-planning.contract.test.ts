@@ -18,7 +18,7 @@ import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-
 import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
-import { waitUntil } from "@picagent/core/suite-pipeline";
+import { waitUntil } from "./wait-until.js";
 import type { AplusAiWriteLlmInput, PlanLlmInput } from "@picagent/core/types";
 
 const headers = { "Idempotency-Key": "aplus-create" };
