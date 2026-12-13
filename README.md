@@ -55,7 +55,9 @@ pnpm test:e2e
 
 `packages/shared` 是浏览器与服务端共用的契约和工具。`apps/web` 和 `packages/core` 都只依赖这个工作区包。`apps/api`、`apps/worker` 还依赖 `packages/core`。跨包导入使用 `@picagent/shared/model-settings` 这样的子路径。开发和离线测试加载源码，生产使用各包的 `dist/`。单独跑源码测试时可执行 `pnpm exec tsx --conditions=development --test tests/auth-service.unit.test.ts`。
 
-`pnpm test` 执行全部 Node 测试文件，真实 PostgreSQL 用例默认跳过，由 `pnpm test:pg` 启用。单票测试仍可使用 `pnpm test:ticket02` 和 `pnpm test:ticket05`。提示词与数据脚本保留 `pnpm import-prompts --dry-run`、`pnpm seed:demo` 和 `pnpm seed:validation-rag`，相对路径以仓库根目录为准。
+`pnpm test` 执行全部 Node 测试文件，真实 PostgreSQL 用例默认跳过，由 `pnpm test:pg` 启用。单票测试仍可使用 `pnpm test:ticket02` 和 `pnpm test:ticket05`。
+
+提示词与数据脚本的相对路径以仓库根目录为准。`pnpm import-prompts --dry-run` 可预览导入结果。`pnpm seed:validation-rag` 写入验证资料。`pnpm seed:demo` 会向配置的 PostgreSQL 和 MinIO 写入演示数据，优先复用已有的模板版本，缺少的模板以草稿导入，重复执行会复用已有演示套图。
 
 ## 生产部署
 

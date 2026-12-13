@@ -10,6 +10,8 @@ import { loadServerConfig } from "./config.js";
 import { processGeneratedImage, processImage } from "./image.js";
 import { ImageEditorService, type ImageEditorRepository } from "./image-editor.js";
 import { runMigrations } from "./migrations.js";
+import { parseNormalizedPromptMarkdown } from "./prompt-library.js";
+import { PostgresPromptRepository } from "./repositories/postgres-prompt-repository.js";
 import { PostgresImageEditorRepository } from "./repositories/postgres-image-editor-repository.js";
 import { PostgresPlanRepository } from "./repositories/postgres-plan-repository.js";
 import { PostgresReverseRepository } from "./repositories/postgres-reverse-repository.js";
@@ -26,6 +28,7 @@ export interface DemoSeedDeps {
   imageEditorRepository: ImageEditorRepository;
   storage: StorageAdapter;
   assetsDir?: string;
+  loadTemplateVersions?: () => Promise<{ base: string; structure: string; reverse: string }>;
 }
 
 export interface DemoSeedResult {
@@ -69,6 +72,11 @@ export async function seedDemoShowcase(deps: DemoSeedDeps): Promise<DemoSeedResu
     };
   }
 
+  const templates = await deps.loadTemplateVersions?.() ?? {
+    base: "demo-base-v1",
+    structure: "demo-structure-v1",
+    reverse: "demo-reverse-main-v1",
+  };
   const productMainBytes = await readAssetOrPlaceholder(path.join(assetsDir, "gan65-product.jpg"), { r: 245, g: 247, b: 250 });
   const productTightBytes = await readAssetOrPlaceholder(path.join(assetsDir, "gan65-product-tight.jpg"), { r: 235, g: 240, b: 248 });
   const sceneDeskBytes = await readAssetOrPlaceholder(path.join(assetsDir, "tokyo-desk-v3.jpg"), { r: 42, g: 64, b: 102 });
@@ -104,7 +112,7 @@ export async function seedDemoShowcase(deps: DemoSeedDeps): Promise<DemoSeedResu
 
     const baseProcessed = await processGeneratedImage(item.bytes);
     const baseVersionId = randomUUID();
-    const baseObjectKey = `suites/${suite.id}/inputs/${created.id}/base/${baseVersionId}.png`;
+    const baseObjectKey = `suites/${suite.id}/inputs/${created.id}/base/${baseVersionId}/final.png`;
     await deps.storage.put({ key: baseObjectKey, bytes: baseProcessed.bytes, contentType: baseProcessed.mimeType });
     const reservation = await deps.repository.beginBaseGeneration({
       id: randomUUID(),
@@ -116,7 +124,7 @@ export async function seedDemoShowcase(deps: DemoSeedDeps): Promise<DemoSeedResu
       endpoint: "/v1/images/edits",
       prompt: "纯白棚拍底图精修，保持 65W 氮化镓充电器外观结构与接口真实一致。",
       size: "1K",
-      promptTemplateVersionId: "demo-base-v1",
+      promptTemplateVersionId: templates.base,
       dynamicInput: { source_image_ids: created.id },
       quality: "medium",
       n: 1,
@@ -196,7 +204,7 @@ export async function seedDemoShowcase(deps: DemoSeedDeps): Promise<DemoSeedResu
     revisionNumber: 1,
     revisionKind: "human",
     parentSnapshotId: null,
-    templateVersionId: "demo-structure-v1",
+    templateVersionId: templates.structure,
     dynamicInput: { platform: "amazon", output_language: "英文", product_name: "65W GaN 3-Port Charger" },
     humanInput: {},
     chunks: [{
@@ -442,14 +450,14 @@ export async function seedDemoShowcase(deps: DemoSeedDeps): Promise<DemoSeedResu
       width: refProcessed.width,
       height: refProcessed.height,
       sha256: refProcessed.sha256,
-      templateVersionId: "demo-reverse-main-v1",
+      templateVersionId: templates.reverse,
       effectivePromptVersionId: promptVersionId,
       attempts: [{
         id: attemptId,
         referenceId: refId,
         status: "succeeded",
         retryOfAttemptId: null,
-        templateVersionId: "demo-reverse-main-v1",
+        templateVersionId: templates.reverse,
         mode: "main",
         baselineReferenceId: null,
         requestSummary: { seeded: true },
@@ -466,7 +474,7 @@ export async function seedDemoShowcase(deps: DemoSeedDeps): Promise<DemoSeedResu
         kind: "model",
         prompt: "【构图与机位】45 度俯拍桌面场景，前景居中留出产品主体位，背景虚化展示轻薄笔记本与极简绿植。\n【光影与色彩】自然窗光从左侧 30 度切入，整体低饱和冷灰与原木暖色形成高级商业对比。\n【外观隔离声明】后续产品外观以绑定白底图为唯一真值，不迁移参考图中的任何品牌标识或参数文字。",
         rawOutput: { seeded: true },
-        templateVersionId: "demo-reverse-main-v1",
+        templateVersionId: templates.reverse,
         mode: "main",
         provider: { name: "demo-seed", model: "qwen-vl-max", isFake: true },
         createdAt: now,
@@ -485,6 +493,26 @@ export async function seedDemoShowcase(deps: DemoSeedDeps): Promise<DemoSeedResu
   };
 }
 
+// PostgreSQL enforces version foreign keys. Reuse existing versions or
+// import missing demo inputs as drafts without publishing over user settings.
+async function demoTemplateVersions(pool: Pool) {
+  const prompts = new PostgresPromptRepository(pool);
+  const versions = await prompts.listTemplates({ status: "all" });
+  async function version(name: string) {
+    const file = `prompt/normalized/${name}.md`;
+    const record = parseNormalizedPromptMarkdown(await fs.readFile(workspacePath(file), "utf8"), file);
+    const existing = versions.find(template => template.code === record.code);
+    if (existing) return existing.templateVersionId;
+    const [draft] = await prompts.importRecords([record]);
+    return draft.templateVersionId;
+  }
+  return {
+    base: await version("general-base-refine"),
+    structure: await version("general-structure-plan-groups"),
+    reverse: await version("general-plan-main-reverse"),
+  };
+}
+
 async function runCli() {
   const config = loadServerConfig();
   const pool = new Pool({ ...config.postgres, max: 4 });
@@ -500,6 +528,7 @@ async function runCli() {
     });
     const storage = new MinioStorage(minioClient, config.minio.bucket, undefined, config.minio.legacyBucket);
     const result = await seedDemoShowcase({
+      loadTemplateVersions: () => demoTemplateVersions(pool),
       repository: new PostgresSuiteRepository(pool),
       planRepository: new PostgresPlanRepository(pool),
       taskRepository: new PostgresTaskRepository(pool),
