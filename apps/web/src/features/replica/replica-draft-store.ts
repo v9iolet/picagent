@@ -1,3 +1,5 @@
+import { createWorkbenchStore } from "../../lib/workbench-store";
+import { scopedBlobs, scopedStorage, type DraftScope } from "../../lib/draft-scope";
 import { createWebStorageStore, type StorageLike } from "../../lib/draft-storage";
 import { sanitizeSelectedProductCardSummary } from "../../components/product-card-picker/types";
 import {
@@ -224,6 +226,7 @@ function reorderList<T>(items: readonly T[], fromIndex: number, toIndex: number)
 }
 
 export interface ReplicaDraftStoreDeps {
+  scope?: DraftScope;
   storage?: StorageLike | null;
   legacySessionStorage?: StorageLike | null;
   blobStorage?: ReplicaDraftBlobStorage | null;
@@ -232,8 +235,12 @@ export interface ReplicaDraftStoreDeps {
 }
 
 export interface ReplicaDraftStore {
-  subscribe(listener: () => void): () => void;
+  subscribe(listener: (state: ReplicaDraftSnapshot, previous: ReplicaDraftSnapshot) => void): () => void;
   getSnapshot(): ReplicaDraftSnapshot;
+  getInitialState(): ReplicaDraftSnapshot;
+  getState(): ReplicaDraftSnapshot;
+  trackDraft(): () => boolean;
+  releasePreviews(): void;
   waitForHydration(): Promise<void>;
   addReferences(files: File[]): void;
   removeReference(localId: string): void;
@@ -244,6 +251,13 @@ export interface ReplicaDraftStore {
   moveProduct(fromIndex: number, toIndex: number): void;
   updateConfig(patch: Partial<ReplicaConfigDraft>): void;
   clearDraft(): void;
+}
+
+export function createReplicaWorkspace(scope: DraftScope) {
+  const storage = scopedStorage(scope);
+  return createReplicaDraftStore({
+    scope, storage, legacySessionStorage: storage, blobStorage: scopedBlobs(scope, "replica-studio"),
+  });
 }
 
 export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): ReplicaDraftStore {
@@ -268,7 +282,6 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
   }
 
   const objectUrls = new Set<string>();
-  const listeners = new Set<() => void>();
   let draftGeneration = 0;
 
   // Map from draft localId -> IndexedDB blob key for upload items persisted to IDB.
@@ -312,23 +325,16 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
     }
   }
 
-  let snapshot: ReplicaDraftSnapshot = {
+  const store = createWorkbenchStore<ReplicaDraftSnapshot>(deps.scope ?? "offline", "replica-studio", () => ({
     references: initialReferences,
     products: initialProducts,
     config: initialPersisted?.config ?? legacyConfig.read() ?? { ...INITIAL_REPLICA_CONFIG },
     refNotice: "",
     productNotice: "",
-  };
-
-  function emit(): void {
-    for (const listener of listeners) listener();
-  }
+  }));
 
   function updateSnapshot(updater: (prev: ReplicaDraftSnapshot) => ReplicaDraftSnapshot): void {
-    const next = updater(snapshot);
-    if (next === snapshot) return;
-    snapshot = next;
-    emit();
+    store.setState(updater, true);
   }
 
   function trackObjectUrl(url: string): string {
@@ -350,6 +356,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
   }
 
   function persistDraftMetadata(): void {
+    const snapshot = store.getState();
     const references: PersistedReplicaReferenceMeta[] = [];
     for (const item of snapshot.references) {
       const blobKey = persistedBlobKeys.get(item.localId);
@@ -456,7 +463,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
 
     for (const [localId, blobKey] of hydratingRefBlobKeys.entries()) {
       const blob = blobs.get(blobKey);
-      const current = snapshot.references.find((item) => item.localId === localId);
+      const current = store.getState().references.find((item) => item.localId === localId);
       if (!blob || !current) continue;
       try {
         const decoded = await decodeBlob(blob, current.mimeType, current.sha256);
@@ -472,7 +479,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
 
     for (const [localId, blobKey] of hydratingProductBlobKeys.entries()) {
       const blob = blobs.get(blobKey);
-      const current = snapshot.products.find(
+      const current = store.getState().products.find(
         (item): item is Extract<ReplicaProductDraft, { sourceKind: "upload" }> =>
           item.sourceKind === "upload" && item.localId === localId,
       );
@@ -492,11 +499,11 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
     const usedUrls = new Set<string>();
     let droppedAny = false;
 
-    const currentRefIds = new Set(snapshot.references.map((item) => item.localId));
-    const currentProductIds = new Set(snapshot.products.map((item) => item.localId));
+    const currentRefIds = new Set(store.getState().references.map((item) => item.localId));
+    const currentProductIds = new Set(store.getState().products.map((item) => item.localId));
 
     const nextReferences: ReplicaReferenceDraft[] = [];
-    for (const item of snapshot.references) {
+    for (const item of store.getState().references) {
       if (!hydratingRefBlobKeys.has(item.localId)) {
         nextReferences.push(item);
         continue;
@@ -518,7 +525,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
     }
 
     const nextProducts: ReplicaProductDraft[] = [];
-    for (const item of snapshot.products) {
+    for (const item of store.getState().products) {
       if (item.sourceKind !== "upload" || !hydratingProductBlobKeys.has(item.localId)) {
         nextProducts.push(item);
         continue;
@@ -571,6 +578,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
 
   // Defer IndexedDB hydration & orphan pruning until ReplicaStudioPage subscribes (or waitForHydration is called)
   // so visiting unrelated routes (/assets, /templates, /create/suite) neither decodes blobs nor prunes shared IDB.
+  let observers = 0;
   let hydrationPromise: Promise<void> | null = null;
   function ensureHydrated(): Promise<void> {
     if (!hydrationPromise) {
@@ -582,16 +590,22 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
   }
 
   return {
-    subscribe(listener: () => void): () => void {
-      listeners.add(listener);
+    subscribe(listener: (state: ReplicaDraftSnapshot, previous: ReplicaDraftSnapshot) => void): () => void {
+      observers++;
+      const unsubscribe = store.subscribe(listener);
       void ensureHydrated();
-      return () => {
-        listeners.delete(listener);
-      };
+      return () => { observers--; unsubscribe(); };
     },
-
-    getSnapshot(): ReplicaDraftSnapshot {
-      return snapshot;
+    getInitialState: store.getInitialState,
+    getState: store.getState,
+    getSnapshot: store.getState,
+    trackDraft() {
+      const initial = store.getState();
+      const stored = JSON.stringify(metadata.read());
+      return () => store.getState() === initial && JSON.stringify(metadata.read()) === stored;
+    },
+    releasePreviews() {
+      void ensureHydrated().then(() => { if (!observers) revokeAllObjectUrls(); });
     },
 
     waitForHydration(): Promise<void> {
@@ -600,7 +614,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
 
     addReferences(files: File[]): void {
       if (!files.length) return;
-      const currentCount = snapshot.references.length;
+      const currentCount = store.getState().references.length;
       const remaining = REPLICA_MAX_REFERENCES - currentCount;
       if (remaining <= 0) {
         updateSnapshot((prev) => ({
@@ -675,7 +689,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
               releaseObjectUrl(pending.previewUrl);
               continue;
             }
-            const stillPresent = snapshot.references.some(
+            const stillPresent = store.getState().references.some(
               (item) => item.localId === pending.localId,
             );
             if (!stillPresent) {
@@ -684,7 +698,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
             }
             const isDuplicateNow = () =>
               batchHashes.has(sha256) ||
-              snapshot.references.some(
+              store.getState().references.some(
                 (item) =>
                   item.localId !== pending.localId &&
                   (item.status === "ready" || hydratingRefBlobKeys.has(item.localId)) &&
@@ -714,7 +728,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
               }
             }
 
-            const stillPresentAfterWrite = snapshot.references.some(
+            const stillPresentAfterWrite = store.getState().references.some(
               (item) => item.localId === pending.localId,
             );
             if (gen !== draftGeneration || !stillPresentAfterWrite) {
@@ -771,7 +785,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
     },
 
     removeReference(localId: string): void {
-      const target = snapshot.references.find((item) => item.localId === localId);
+      const target = store.getState().references.find((item) => item.localId === localId);
       if (target?.previewUrl) releaseObjectUrl(target.previewUrl);
       const blobKey = persistedBlobKeys.get(localId);
       hydratingRefBlobKeys.delete(localId);
@@ -807,7 +821,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
 
     addProductFiles(files: File[]): void {
       if (!files.length) return;
-      const remaining = REPLICA_MAX_PRODUCTS - snapshot.products.length;
+      const remaining = REPLICA_MAX_PRODUCTS - store.getState().products.length;
       if (remaining <= 0) {
         updateSnapshot((prev) => ({
           ...prev,
@@ -881,7 +895,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
               releaseObjectUrl(pending.previewUrl);
               continue;
             }
-            const stillPresent = snapshot.products.some(
+            const stillPresent = store.getState().products.some(
               (item) => item.localId === pending.localId,
             );
             if (!stillPresent) {
@@ -890,7 +904,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
             }
             const isDuplicateNow = () =>
               batchHashes.has(sha256) ||
-              snapshot.products.some(
+              store.getState().products.some(
                 (item) =>
                   item.sourceKind === "upload" &&
                   item.localId !== pending.localId &&
@@ -921,7 +935,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
               }
             }
 
-            const stillPresentAfterWrite = snapshot.products.some(
+            const stillPresentAfterWrite = store.getState().products.some(
               (item) => item.localId === pending.localId,
             );
             if (gen !== draftGeneration || !stillPresentAfterWrite) {
@@ -978,7 +992,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
     },
 
     removeProduct(localId: string): void {
-      const target = snapshot.products.find((item) => item.localId === localId);
+      const target = store.getState().products.find((item) => item.localId === localId);
       if (target?.previewUrl) {
         releaseObjectUrl(target.previewUrl);
       }
@@ -1005,7 +1019,7 @@ export function createReplicaDraftStore(deps: ReplicaDraftStoreDeps = {}): Repli
     },
 
     updateConfig(patch: Partial<ReplicaConfigDraft>): void {
-      const nextConfig: ReplicaConfigDraft = { ...snapshot.config, ...patch };
+      const nextConfig: ReplicaConfigDraft = { ...store.getState().config, ...patch };
       updateSnapshot((prev) => ({
         ...prev,
         config: nextConfig,

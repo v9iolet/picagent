@@ -35,25 +35,24 @@ const SHOWCASE_CASES = [
 
 export function ReplicaEmptyState() {
   return (
-    <div className="ss-empty rp-empty">
-      <div className="ss-eyebrow">PRODUCT REPLICA</div>
+    <div className="mx-auto grid max-w-[880px] gap-3 py-4 text-center [&_h2]:m-0 [&_h2]:text-xl [&_p]:mt-0 [&_p]:text-muted-foreground [&_small]:text-muted-foreground">
       <h2>爆品图复刻</h2>
       <p>上传参考爆品图与产品原图，一键复刻构图、光影与版式，快速生成同款商品图。</p>
-      <div className="rp-showcase-grid" aria-label="爆品图复刻前后对比案例">
+      <div role="region" className="grid gap-4 xl:grid-cols-2" aria-label="爆品图复刻前后对比案例">
         {SHOWCASE_CASES.map((item) => (
-          <article key={item.id} className="rp-showcase-card">
-            <div className="rp-showcase-pair">
+          <article key={item.id} className="min-w-0 rounded-xl border border-solid border-border bg-card shadow-sm grid gap-3 p-3">
+            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 [&_figure]:relative [&_figure]:m-0 [&_img]:block [&_img]:aspect-square [&_img]:w-full [&_img]:rounded-lg [&_img]:object-contain [&_figcaption]:absolute [&_figcaption]:bottom-2 [&_figcaption]:left-2 [&_figcaption]:rounded-md [&_figcaption]:bg-black/70 [&_figcaption]:px-2 [&_figcaption]:py-1 [&_figcaption]:text-xs [&_figcaption]:text-white">
               <figure>
                 <img src={item.before} alt={`${item.title} 参考图`} />
                 <figcaption>参考图</figcaption>
               </figure>
-              <span className="rp-showcase-arrow" aria-hidden="true">→</span>
+              <span className="text-muted-foreground" aria-hidden="true">→</span>
               <figure>
                 <img src={item.after} alt={`${item.title} 复刻效果`} />
                 <figcaption>复刻图</figcaption>
               </figure>
             </div>
-            <div className="rp-showcase-meta">
+            <div className="flex flex-wrap items-center justify-between gap-2 [&_span]:text-xs [&_span]:text-muted-foreground">
               <strong>{item.title}</strong>
               <span>{item.scene} · {item.level}</span>
             </div>

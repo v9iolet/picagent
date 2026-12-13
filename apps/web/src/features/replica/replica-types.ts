@@ -1,7 +1,7 @@
 import type { ImageOptions } from "@picagent/shared/model-settings";
 import type { ProductCardSnapshot } from "@picagent/shared/product-card";
 import type { ResolvedDeliverySlot } from "@picagent/shared/workbench-delivery";
-import { createGenerationActions, createIdempotencyKey, fetchApiResponse, postGeneration, type ApiImage, type ApiLibraryResource, type ApiSuite, type ApiTaskStatus } from "../../api/client";
+import { createIdempotencyKey, fetchApiResponse, postGeneration, type ApiImage, type ApiLibraryResource, type ApiSuite, type ApiTaskStatus } from "../../api/client";
 import type { SelectedProductCardSummary } from "../../components/product-card-picker/types";
 
 export type ReplicaSceneType =
@@ -387,18 +387,15 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   return payload.data;
 }
 
-const submitGeneration = createGenerationActions();
-
 export const replicaApi = {
-  create(payload: ReplicaCreatePayload) {
-    return submitGeneration("create", payload, (key) => postGeneration<{ suiteId: string; runId: string }>("/api/replicas", payload, key));
+  create(payload: ReplicaCreatePayload, key: string) {
+    return postGeneration<{ suiteId: string; runId: string }>("/api/replicas", payload, key);
   },
   state(suiteId: string, signal?: AbortSignal) {
     return fetchJson<ReplicaStudioState>(`/api/suites/${encodeURIComponent(suiteId)}/studio-state`, { signal });
   },
-  resume(suiteId: string) {
-    return submitGeneration(suiteId, "resume", (key) =>
-      postGeneration<{ suiteId: string; runId: string }>(`/api/replicas/${encodeURIComponent(suiteId)}/resume`, {}, key));
+  resume(suiteId: string, key: string) {
+    return postGeneration<{ suiteId: string; runId: string }>(`/api/replicas/${encodeURIComponent(suiteId)}/resume`, {}, key);
   },
   saveReverseAsset(suiteId: string, taskId: string, title?: string) {
     return fetchJson<ApiLibraryResource>(
