@@ -1,3 +1,5 @@
+import { Button } from "../../components/shadcn/button";
+import { Input } from "../../components/shadcn/input";
 import { useEffect, useState } from "react";
 import { createIdempotencyKey } from "../../api/http";
 import { IMAGE_UPLOAD_ACCEPT, prepareImageUpload } from "../../hooks/useImageUpload";
@@ -67,7 +69,7 @@ function Thumbnail({ image }: { image: Images[number] }) {
       if (url) URL.revokeObjectURL(url);
     };
   }, [image.id]);
-  return <img draggable={false} src={url || undefined} alt={image.filename} />;
+  return <img className="size-full rounded-lg object-cover" draggable={false} src={url || undefined} alt={image.filename} />;
 }
 
 export function ProductOriginals({
@@ -85,7 +87,7 @@ export function ProductOriginals({
   const [dragged, setDragged] = useState("");
   return (
     <section>
-      <div className="ss-selling-points-heading">
+      <div className="flex items-center gap-2 [&_small]:ml-auto">
         <h2>商品实拍原图</h2>
         <InfoTip
           label="多角度拍摄说明"
@@ -94,7 +96,8 @@ export function ProductOriginals({
         <small>{images.length} / 5</small>
       </div>
       <div
-        className="ss-upload"
+        role="group" aria-label="商品原图列表"
+        className="flex flex-wrap gap-2"
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
@@ -104,7 +107,8 @@ export function ProductOriginals({
         {images.map((image, i) => (
           <div
             key={image.id}
-            className="ss-thumb"
+            role="group" aria-label={image.filename}
+            className="relative size-[60px] cursor-grab"
             draggable={!busy}
             onDragStart={(e) => {
               setDragged(image.id);
@@ -125,7 +129,7 @@ export function ProductOriginals({
             }}
           >
             <Thumbnail image={image} />
-            <button
+            <Button size="icon" className="absolute -top-1 -right-1 size-5 rounded-full"
               type="button"
               aria-label={"移除 " + image.filename}
               onClick={() => {
@@ -134,13 +138,13 @@ export function ProductOriginals({
               }}
             >
               ×
-            </button>
+            </Button>
           </div>
         ))}
         {images.length < 5 && (
-          <label className="ss-add">
+          <label className="relative grid h-[60px] min-w-[60px] cursor-pointer place-content-center rounded-lg border border-dashed border-input bg-muted text-center text-xs hover:border-primary only:w-full">
             <b>＋</b>上传原图
-            <input
+            <Input className="absolute inset-0 h-full cursor-pointer opacity-0"
               type="file"
               multiple
               accept={IMAGE_UPLOAD_ACCEPT}

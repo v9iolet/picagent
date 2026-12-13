@@ -7,7 +7,7 @@ import { creatorFixture } from "./viral-video-creator-fixture.js";
 
 test("Chromium 出镜达人选择、跨市场置顶、生成、上传和管理预设", async t => {
   const { app, portrait, calls } = await creatorFixture();
-  const vite = await createServer({ configFile: false, cacheDir: "node_modules/.vite-test-creators",
+  const vite = await createServer({ configFile: false, resolve: { dedupe: ["@tanstack/react-query"] }, cacheDir: "node_modules/.vite-test-creators",
     server: { host: "127.0.0.1", port: 0, hmr: false, ws: false }, optimizeDeps: { include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime"] } });
   await vite.listen();
   t.after(() => vite.close());
@@ -33,7 +33,7 @@ test("Chromium 出镜达人选择、跨市场置顶、生成、上传和管理�
   const button = name => page.getByRole("button", { name, exact: true });
   const clear = button("清除选中");
   for (const name of ["林青", "苏晴", "陈默", "许安然"]) await button(name).waitFor();
-  assert.ok(await page.locator(".creator-card").count() >= 4);
+  assert.ok(await page.getByRole("article").count() >= 4);
   for (const tab of ["达人库", "系统推荐"]) {
     assert.deepEqual(await button(tab).evaluate(el => {
       const style = getComputedStyle(el);
@@ -49,7 +49,7 @@ test("Chromium 出镜达人选择、跨市场置顶、生成、上传和管理�
   await selected.click();
   await page.getByLabel("目标市场").selectOption("japan");
   await button("葵").waitFor();
-  assert.equal(await page.locator(".creator-grid button").first().getAttribute("aria-label"), "陈默");
+  assert.equal(await page.getByRole("group", { name: "出镜达人列表" }).getByRole("button").first().getAttribute("aria-label"), "陈默");
   assert.equal(await selected.getAttribute("aria-pressed"), "true");
   await selected.click();
   await selected.waitFor({ state: "hidden" });
@@ -68,14 +68,14 @@ test("Chromium 出镜达人选择、跨市场置顶、生成、上传和管理�
   await generated.waitFor();
   assert.equal(await generated.getAttribute("aria-pressed"), "true");
   await generated.hover();
-  assert.equal(await page.locator(".creator-preview").evaluate(img => img.getBoundingClientRect().width), 280);
+  assert.equal(await page.getByAltText("圆眼镜达人肖像预览").evaluate(img => img.getBoundingClientRect().width), 280);
   await button("删除圆眼镜达人").click();
   await clear.waitFor({ state: "hidden" });
   const file = { name: "   .png", mimeType: "image/png", buffer: portrait };
   await page.getByLabel("+ 上传达人").setInputFiles(file);
   await button("上传达人").click();
   await clear.waitFor();
-  const gridNames = () => page.locator(".creator-grid article > button:first-child").evaluateAll(
+  const gridNames = () => page.getByLabel("出镜达人列表").locator("button[aria-pressed]").evaluateAll(
     buttons => buttons.map(button => button.getAttribute("aria-label")));
   assert.deepEqual(await gridNames(), ["上传达人"]);
   await page.getByLabel("+ 上传达人").setInputFiles({ ...file, buffer: Buffer.from("invalid image") });

@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { VIRAL_HOOK_CATEGORIES } from "@picagent/shared/viral-video";
 import { formatHookDuration } from "@picagent/shared/viral-video-hooks";
-import type { HookFilter, HookPage, HookView } from "@picagent/shared/viral-video-hooks";
-import { hookApi } from "../../../api/viral-video-hooks";
+import type { HookFilter, HookView } from "@picagent/shared/viral-video-hooks";
+import { Badge } from "../../../components/shadcn/badge";
+import { Button } from "../../../components/shadcn/button";
+import { Card } from "../../../components/shadcn/card";
+import { Switch } from "../../../components/shadcn/switch";
+import { useHookPages } from "../viral-video-queries";
 import { HookManageModal } from "./HookManageModal";
 import { HookPreviewModal } from "./HookPreviewModal";
-import "./hooks.css";
+
 
 function HookCard({
   hook,
@@ -30,13 +34,13 @@ function HookCard({
     if (active && (autoplay || hover)) void player.play().catch(() => {});
     else {
       player.pause();
-      player.currentTime = 0;
+      if (player.currentTime > 0) player.currentTime = 0;
     }
     return () => player.pause();
   }, [active, autoplay, hover, hook.videoPreviewUrl]);
   return (
-    <article className="hook-card" data-selected={selected ? "true" : undefined} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
-      <button type="button" className="hook-cover" aria-label={`预览${hook.name}`} onClick={onPreview}>
+    <Card role="article" className="flex min-w-0 flex-col gap-0 overflow-hidden py-0 transition-shadow hover:shadow-md data-[selected=true]:border-primary data-[selected=true]:ring-1" data-selected={selected ? "true" : undefined} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+      <button type="button" className="relative block aspect-[9/16] w-full cursor-pointer overflow-hidden border-0 bg-muted p-0 [&_img]:absolute [&_img]:inset-0 [&_img]:size-full [&_img]:object-cover [&_video]:absolute [&_video]:inset-0 [&_video]:size-full [&_video]:object-cover" aria-label={`预览${hook.name}`} onClick={onPreview}>
         {hook.videoPreviewUrl ? (
           <video
             ref={video}
@@ -50,20 +54,20 @@ function HookCard({
         ) : (
           hook.coverPreviewUrl && <img src={hook.coverPreviewUrl} alt="" loading="lazy" />
         )}
-        <span>{formatHookDuration(hook.durationSeconds)}</span>
-        {selected && <b>已引用</b>}
+        <Badge className="absolute top-2 right-2 bg-black/70 text-white">{formatHookDuration(hook.durationSeconds)}</Badge>
+        {selected && <Badge className="absolute top-2 left-2 bg-emerald-800 text-white">已引用</Badge>}
       </button>
-      <div className="hook-card-info">
-        <strong>{hook.name}</strong>
-        <p>{hook.intro}</p>
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5 p-2.5">
+        <strong className="truncate text-sm">{hook.name}</strong>
+        <p className="m-0 line-clamp-2 text-xs text-secondary-foreground">{hook.intro}</p>
         {!hook.canPassVideoReference && (
-          <small>{hook.videoPreviewUrl ? "未配置公网存储" : "仅参考镜头手法"}</small>
+          <small className="text-xs text-muted-foreground">{hook.videoPreviewUrl ? "未配置公网存储" : "仅参考镜头手法"}</small>
         )}
-        <button type="button" aria-pressed={selected} onClick={onSelect}>
+        <Button size="sm" variant={selected ? "default" : "outline"} className="mt-auto" type="button" aria-pressed={selected} onClick={onSelect}>
           使用此开头
-        </button>
+        </Button>
       </div>
-    </article>
+    </Card>
   );
 }
 
@@ -77,11 +81,7 @@ export function HookLibraryPanel({
   visible?: boolean;
 }) {
   const [category, setCategory] = useState<HookFilter>("all");
-  const [cursor, setCursor] = useState<string>();
-  const [revision, setRevision] = useState(0);
-  const [page, setPage] = useState<HookPage>();
-  const [busy, setBusy] = useState(true);
-  const [error, setError] = useState("");
+  const page = useHookPages(category, visible);
   const [autoplay, setAutoplay] = useState(false);
   const [preview, setPreview] = useState("");
   const [manage, setManage] = useState(false);
@@ -92,13 +92,13 @@ export function HookLibraryPanel({
   useEffect(() => {
     const syncFocus = () => setFocused(document.hasFocus() && !document.hidden);
     const blur = () => setFocused(false);
-    const syncDialog = () => setDialogOpen(Boolean(document.querySelector("dialog[open]")));
+    const syncDialog = () => setDialogOpen(Boolean(document.querySelector('dialog[open], [role="dialog"][data-state="open"]')));
     const dialogs = new MutationObserver(syncDialog);
     dialogs.observe(document.body, {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ["open"],
+      attributeFilter: ["open", "data-state"],
     });
     syncDialog();
     const observer = new IntersectionObserver(([entry]) => setInView(entry.isIntersecting));
@@ -114,67 +114,31 @@ export function HookLibraryPanel({
       document.removeEventListener("visibilitychange", syncFocus);
     };
   }, []);
-  useEffect(() => {
-    const controller = new AbortController();
-    setBusy(true);
-    setError("");
-    hookApi
-      .list(category, cursor, controller.signal)
-      .then((result) => {
-        if (!controller.signal.aborted)
-          setPage((previous) => ({
-            ...result,
-            items: cursor ? [...previous!.items, ...result.items] : result.items,
-          }));
-      })
-      .catch((e) => {
-        if (!controller.signal.aborted) setError(e.message);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setBusy(false);
-      });
-    return () => controller.abort();
-  }, [category, cursor, revision]);
-  function reload(filter: HookFilter) {
-    setCategory(filter);
-    setCursor(undefined);
-    setPage(undefined);
-    setBusy(true);
-    setRevision((n) => n + 1);
-  }
-  const items = page?.items ?? [];
+  const items = page.data?.pages.flatMap(p => p.items) ?? [];
   return (
-    <section className="hook-library" ref={panel} hidden={!visible} aria-label="开头钩子库">
-      <header>
-        <h2>开头钩子库</h2>
-        <div className="hook-library-actions">
-          <label>
-            <input
-              type="checkbox"
-              role="switch"
-              checked={autoplay}
-              onChange={(e) => setAutoplay(e.target.checked)}
-            />{" "}
-            自动播放
+    <section ref={panel} hidden={!visible} aria-label="开头钩子库">
+      <header className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="m-0 text-lg">开头钩子库</h2>
+        <div className="flex items-center gap-3">
+          <label className="flex items-center gap-2 text-sm">
+            <Switch checked={autoplay} onCheckedChange={setAutoplay} />自动播放
           </label>
-          <button type="button" onClick={() => setManage(true)}>
-            ＋ 管理/新增钩子
-          </button>
+          <Button type="button" onClick={() => setManage(true)}>＋ 管理/新增钩子</Button>
         </div>
       </header>
-      <div className="hook-filters" role="group" aria-label="钩子分类">
+      <div className="my-3 flex flex-wrap gap-2" role="group" aria-label="钩子分类">
         {Object.entries({ all: "全部", ...VIRAL_HOOK_CATEGORIES }).map(([code, name]) => (
-          <button
+          <Button variant="outline" className="rounded-full aria-pressed:bg-[#18181b] aria-pressed:text-white! aria-pressed:hover:bg-[#18181b]"
             type="button"
             key={code}
             aria-pressed={category === code}
-            onClick={() => reload(code as HookFilter)}
+            onClick={() => setCategory(code as HookFilter)}
           >
             {name}
-          </button>
+          </Button>
         ))}
       </div>
-      <div className="hook-grid">
+      <div role="group" aria-label="钩子列表" className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,158px),1fr))] gap-3">
         {items.map((hook) => (
           <HookCard
             key={hook.id}
@@ -187,28 +151,12 @@ export function HookLibraryPanel({
           />
         ))}
       </div>
-      {error && (
-        <p role="alert">
-          {error}{" "}
-          <button type="button" onClick={() => setRevision((n) => n + 1)}>
-            重试
-          </button>
-        </p>
-      )}
-      {busy ? (
-        <p role="status">正在加载钩子…</p>
-      ) : (
-        !error &&
-        (items.length === 0 ? (
-          <p>当前分类暂无钩子</p>
-        ) : (
-          page?.nextCursor && (
-            <button type="button" onClick={() => setCursor(page.nextCursor!)}>
-              加载更多
-            </button>
-          )
-        ))
-      )}
+      {page.error && <p role="alert">{page.error.message}{" "}
+        <Button variant="outline" onClick={() => page.isFetchNextPageError ? void page.fetchNextPage() : void page.refetch()}>重试</Button>
+      </p>}
+      {page.isFetching ? <p role="status">正在加载钩子…</p> :
+        !page.error && (items.length === 0 ? <p>当前分类暂无钩子</p> :
+          page.hasNextPage && <Button variant="outline" className="mt-3" onClick={() => void page.fetchNextPage()}>加载更多</Button>)}
       {preview && (
         <HookPreviewModal
           hooks={items}
@@ -223,12 +171,11 @@ export function HookLibraryPanel({
           onSaved={(hook) => {
             if (value?.id === hook.id) onChange(hook);
             setManage(false);
-            reload(category === "all" ? "all" : hook.categoryCode);
+            setCategory(category === "all" ? "all" : hook.categoryCode);
           }}
           onDeleted={(id) => {
             if (value?.id === id) onChange(null);
             setManage(false);
-            reload(category);
           }}
         />
       )}

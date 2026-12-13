@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import test, { type TestContext } from "node:test";
+import type { ViralBatchState, ViralVersion } from "@picagent/web/api/viral-video.ts";
+import { createVideoDraftStore } from "@picagent/web/features/viral-video/viral-video-draft-store.ts";
+import { videoInterval, videoKeys } from "@picagent/web/features/viral-video/viral-video-queries.ts";
+import { createQueryClient, switchQueryScope } from "@picagent/web/lib/query.ts";
+
+test("爆款视频编剧、排队或渲染时轮询，所有版本结束后停止", () => {
+  const interval = (status: string, ...versions: ViralVersion["status"][]) => videoInterval({
+    run: { status }, tasks: [{ versions: versions.map(status => ({ status })) }],
+  } as ViralBatchState);
+  assert.equal(videoInterval(), false);
+  assert.ok(interval("running"));
+  assert.ok(interval("completed", "completed", "pending"));
+  assert.ok(interval("partial_failed", "running", "failed"));
+  assert.equal(interval("completed", "completed", "completed"), false);
+  assert.equal(interval("partial_failed", "failed", "completed"), false);
+  assert.equal(interval("failed"), false);
+});
+
+test("个人达人变动只刷新本账号的个人列表，切换账号清空视频缓存", async () => {
+  const client = createQueryClient();
+  const mine = videoKeys.creators("user:a", "mine");
+  const others = [
+    videoKeys.creators("user:b", "mine"), videoKeys.creators("user:a", "system"),
+    videoKeys.creators("guest", "system"), videoKeys.batch("user:a", "batch"), videoKeys.hooks("user:a"),
+  ];
+  for (const key of [mine, ...others]) client.setQueryData([...key, "detail"], {});
+  await client.invalidateQueries({ queryKey: mine });
+  assert.equal(client.getQueryState([...mine, "detail"])?.isInvalidated, true);
+  for (const key of others) assert.equal(client.getQueryState([...key, "detail"])?.isInvalidated, false);
+  switchQueryScope(client, "user:a", "user:b");
+  assert.equal(client.getQueryCache().getAll().length, 0);
+});
+
+function storage(t: TestContext) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => data.set(key, value),
+    removeItem: (key: string) => data.delete(key),
+  } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+  return data;
+}
+
+test("爆款视频草稿分区恢复，清空的访客输入不会覆盖登录草稿", t => {
+  const data = storage(t);
+  const guest = createVideoDraftStore("guest");
+  guest.patch({ sellingPoints: "草稿", viralTypes: { demo: 1 } });
+  assert.equal(createVideoDraftStore("guest").readDraft().sellingPoints, "草稿");
+  guest.patch({ sellingPoints: "", viralTypes: { demo: 0 } });
+  assert.equal(data.size, 0);
+  const user = createVideoDraftStore("user:a");
+  user.patch({
+    images: [{ id: "group/img", filename: "杯子.jpg" }],
+    card: { cardId: "card", revision: 3, name: "杯子", coverThumbnailUrl: null },
+    creationMode: "custom_script", customScript: "拧开杯盖", customScriptCount: 5, needPostCopy: false,
+    market: "japan", language: "ja", platformRatio: "taobao-1:1", resolution: "1080p", durationSeconds: 8,
+  });
+  assert.deepEqual(createVideoDraftStore("user:a").readDraft(), user.readDraft());
+  assert.equal(createVideoDraftStore("user:b").readDraft().images.length, 0);
+  assert.equal(createVideoDraftStore("guest").readDraft().card, null);
+  user.patch({ sellingPoints: "data:image/jpeg;base64,YQ==" });
+  assert.doesNotMatch([...data.values()].join(""), /base64/);
+});
+
+test("离开页面后提交与删除的迟到响应只更新原批次指针，保留新草稿", t => {
+  storage(t);
+  const first = createVideoDraftStore("user:a");
+  first.patch({ sellingPoints: "原稿" });
+  const submitted = first.readDraft();
+  first.rememberSubmittedBatch(submitted, "old");
+  const next = createVideoDraftStore("user:a");
+  assert.equal(next.readDraft().suiteId, "old");
+  next.patch({ sellingPoints: "新稿" });
+  first.clearDraftSuiteId("old");
+  assert.equal(createVideoDraftStore("user:a").readDraft().sellingPoints, "新稿");
+  assert.equal(createVideoDraftStore("user:a").readDraft().suiteId, undefined);
+  next.patch({ suiteId: "new" });
+  first.rememberSubmittedBatch(submitted, "old");
+  first.clearDraftSuiteId("old");
+  assert.equal(createVideoDraftStore("user:a").readDraft().suiteId, "new");
+});

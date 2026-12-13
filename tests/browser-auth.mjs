@@ -590,10 +590,10 @@ test("访客从空态和写操作进入对应认证页，爆款视频辅助操�
     await page.evaluate(() => { window.beforeGuestAction = true; });
     if (action === "上传达人") {
       await button("我的达人").click();
-      await page.locator(".creator-upload").click();
+      await button("上传达人").click();
     } else if (action === "AI 生成达人") {
       await button(action).click();
-      await page.locator(".creator-section > button").filter({ hasText: action }).click();
+      await page.getByRole("form", { name: "生成出镜达人" }).getByRole("button", { name: action }).click();
     } else {
       if (action === "管理/新增钩子") await page.getByText("开头钩子库", { exact: true }).click();
       await button(action).click();

@@ -1,3 +1,4 @@
+import { Button } from "../../../components/shadcn/button";
 import { useState } from "react";
 import { formatHookDuration } from "@picagent/shared/viral-video-hooks";
 import type { HookView } from "@picagent/shared/viral-video-hooks";
@@ -14,28 +15,28 @@ export function HookReferenceField({
 }) {
   const [preview, setPreview] = useState(false);
   return (
-    <section className="hook-reference" aria-label="参考开头钩子">
-      <h3>
+    <section className="flex! flex-wrap items-center gap-2" aria-label="参考开头钩子">
+      <h3 className="m-0 w-full text-sm">
         参考开头钩子 <small>选填</small>
       </h3>
       {value ? (
         <>
-          <button
+          <Button variant="outline"
             type="button"
-            className="hook-thumb"
+            className="size-12 overflow-hidden p-0"
             aria-label={"预览" + value.name}
             onClick={() => setPreview(true)}
           >
-            {value.coverPreviewUrl ? <img src={value.coverPreviewUrl} alt="" /> : "▶"}
-          </button>
-          <strong>{value.name}</strong>
+            {value.coverPreviewUrl ? <img className="size-full object-cover" src={value.coverPreviewUrl} alt="" /> : "▶"}
+          </Button>
+          <strong className="min-w-0 truncate">{value.name}</strong>
           <small>{formatHookDuration(value.durationSeconds)}</small>
-          <button type="button" onClick={onOpenLibrary}>
+          <Button variant="outline" type="button" onClick={onOpenLibrary}>
             替换
-          </button>
-          <button type="button" onClick={() => onChange(null)}>
+          </Button>
+          <Button variant="outline" type="button" onClick={() => onChange(null)}>
             移除
-          </button>
+          </Button>
           {preview && (
             <HookPreviewModal
               hooks={[value]}
@@ -47,10 +48,10 @@ export function HookReferenceField({
         </>
       ) : (
         <>
-          <p>从右侧钩子库选择本批视频的开场手法。</p>
-          <button type="button" onClick={onOpenLibrary}>
+          <p className="m-0 text-xs text-muted-foreground">从右侧钩子库选择本批视频的开场手法。</p>
+          <Button variant="outline" type="button" onClick={onOpenLibrary}>
             选择开头钩子
-          </button>
+          </Button>
         </>
       )}
     </section>
