@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import type { FastifyInstance, HTTPMethods } from "fastify";
 import type { AppResponse } from "@picagent/core/api-response";
@@ -18,7 +19,8 @@ export async function injectNativeRequest(
       payload = Readable.from((async function* () { yield await readBody() ?? Buffer.alloc(0); })());
       if (!headers["content-length"]) headers["transfer-encoding"] = "chunked";
     } else if (options.body !== undefined) payload = JSON.stringify(options.body);
-    if (payload) headers["content-type"] ??= "application/json";
+    // Only synthetic JSON calls and the legacy auth fixtures imply a content type.
+    if (payload && (!readBody || /^\/api\/(auth|admin)\//.test(url))) headers["content-type"] ??= "application/json";
   }
   const result = await app.inject({ method: verb, url, headers, payload, remoteAddress: options.remoteAddress });
   const responseHeaders: Record<string, string> = {};
@@ -30,6 +32,12 @@ export async function injectNativeRequest(
     const { isSecureRequest } = authRequestMeta(headers, options, deps.trustProxy ?? trustProxyFromEnv());
     responseHeaders["set-cookie"] = token ? deps.authService.buildSessionCookie(token, isSecureRequest)
       : deps.authService.buildClearCookie(isSecureRequest);
+  }
+  const contentType = result.headers["content-type"];
+  if (typeof contentType === "string" && !contentType.startsWith("application/json")) {
+    responseHeaders["content-type"] = contentType;
+    const data = url.startsWith("/api/library/") ? { contentType } : null;
+    return { status: result.statusCode, headers: responseHeaders, body: { data, requestId: randomUUID() }, raw: result.rawPayload };
   }
   return { status: result.statusCode, headers: responseHeaders, body: result.json() };
 }

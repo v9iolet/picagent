@@ -6,7 +6,6 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { waitUntil } from "@picagent/core/suite-pipeline";
 import { createSuiteStudioApp } from "@picagent/api/app";
-import { dispatchJsonRequest } from "@picagent/api/http/json-request";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import { ModelSettings, type ModelSettingsState } from "@picagent/core/model-settings";
@@ -33,19 +32,20 @@ function setup(state: ModelSettingsState = { channels: [], preferences: { image:
 // 此文件的模型网关是本地 HTTP 测试桩。
 process.env.MODEL_ALLOW_PRIVATE_BASE_URL = "true";
 
-test("HTTP settings writes require JSON and disable caching for both errors and success", async () => {
+test("HTTP settings writes require JSON and disable caching for both errors and success", async t => {
   const { api } = setup();
-  const url = new URL(path + "/channels", "http://localhost");
-  const body = Buffer.from(JSON.stringify(channel));
+  t.after(() => api.dispose());
+  const url = path + "/channels";
+  const payload = Buffer.from(JSON.stringify(channel));
   for (const headers of [{}, { "content-type": "text/plain" }]) {
-    const result = await dispatchJsonRequest(api.request, "POST", url, headers, body);
-    assert.equal(result.status, 415);
-    assert.equal(result.body.error.code, "UNSUPPORTED_MEDIA_TYPE");
-    assert.equal(result.headers?.["cache-control"], "no-store");
+    const result = await api.fastify.inject({ method: "POST", url, headers, payload });
+    assert.equal(result.statusCode, 415);
+    assert.equal(result.json().error.code, "UNSUPPORTED_MEDIA_TYPE");
+    assert.equal(result.headers["cache-control"], "no-store");
   }
-  const result = await dispatchJsonRequest(api.request, "POST", url, { "content-type": "application/json; charset=utf-8" }, body);
-  assert.equal(result.status, 201);
-  assert.equal(result.headers?.["cache-control"], "no-store");
+  const result = await api.fastify.inject({ method: "POST", url, headers: { "content-type": "application/json; charset=utf-8" }, payload });
+  assert.equal(result.statusCode, 201);
+  assert.equal(result.headers["cache-control"], "no-store");
 });
 
 test("maintains shared channels and keeps saved credentials out of responses", async () => {

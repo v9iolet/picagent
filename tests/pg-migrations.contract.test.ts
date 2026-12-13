@@ -14,7 +14,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { Client, Pool, escapeIdentifier, type PoolClient, type QueryResultRow } from "pg";
 import sharp from "sharp";
-import { defaultImageOptions } from "@picagent/shared/model-settings";
+import { defaultImageOptions, type ModelChannelInput } from "@picagent/shared/model-settings";
 import { createSuiteStudioApp } from "@picagent/api/app";
 import { loadPostgresConfig } from "@picagent/core/config";
 import { ImageEditorService } from "@picagent/core/image-editor";
@@ -1256,19 +1256,18 @@ test("053 fills the missing video preference and preserves configured defaults o
   await withMigratedSchemas(({ pool }) => runWithRequestActor({ kind: "offline_test" }, async () => {
     const repository = new PostgresModelSettingsRepository(pool);
     const settings = new ModelSettings(repository, createModelChannelNetwork({ allowPrivateBaseUrl: true }));
-    const path = "/api/model-settings";
-    const created = await settings.request("POST", path + "/channels", {
+    const created = await settings.saveChannel({
       name: "商品视频", protocol: "openai-compatible", baseUrl: "https://channel.test", apiKey: "offline",
       models: [{ id: "multimedia", capabilities: ["image", "video"] }],
     });
-    assert.equal(created.status, 201);
+    assert.equal(created.channels[0].hasApiKey, true);
     const ref = { channelId: (await repository.read()).channels[0].id, modelId: "multimedia" };
-    await settings.request("PATCH", path + "/preferences", { image: ref });
+    await settings.updatePreferences({ image: ref });
     await pool.query("UPDATE suite_workbench.model_settings SET state = state #- '{preferences,video}'");
     const migration = await readFile(workspacePath("db/migrations/053_aplus_ai_write_tighten.sql"), "utf8");
     await pool.query(migration);
     assert.deepEqual((await repository.read()).preferences, { image: ref, vision: null, video: null });
-    assert.equal((await settings.request("PATCH", path + "/preferences", { video: ref })).status, 200);
+    assert.deepEqual((await settings.updatePreferences({ video: ref })).preferences.video, ref);
     await pool.query(migration);
     assert.deepEqual((await repository.read()).preferences, { image: ref, vision: null, video: ref });
     assert.equal((await settings.resolve("video"))?.model, "multimedia");
@@ -4057,12 +4056,12 @@ test("重启按两个在途批次的所属账号恢复轮询与取片", { skip }
       const userId = randomUUID();
       await pool.query("INSERT INTO suite_workbench.auth_users(id,username,password_hash,role) VALUES($1,$2,'unused','user')", [userId, username]);
       await runWithOwnerUserId(userId, async () => {
-        const channel = { name: username, protocol: "openai-compatible", apiKey: "key-" + username,
+        const channel: ModelChannelInput = { name: username, protocol: "openai-compatible", apiKey: "key-" + username,
           baseUrl: "https://1.1.1.1", models: [{ id: "movie", capabilities: ["video"] }] };
         // Two simultaneous first writes must keep both channels.
         const replies = await Promise.all([channel, { ...channel, name: "备用" }].map(
-          input => settings.request("POST", "/api/model-settings/channels", input)));
-        assert.ok(replies.every(reply => reply.status === 201));
+          input => settings.saveChannel(input)));
+        assert.ok(replies.every(reply => reply.channels.some(c => c.hasApiKey)));
         const saved = await new PostgresModelSettingsRepository(pool).read();
         assert.equal(saved.channels.length, 2);
         const primary = saved.channels.find(c => c.name === username)!;

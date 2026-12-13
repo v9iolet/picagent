@@ -24,22 +24,26 @@ export const VIRAL_HOOK_UPLOAD_BODY_MAX_BYTES = 61 * 1024 ** 2;
 export const VIRAL_BATCH_BODY_MAX_BYTES = VIRAL_AI_WRITE_BODY_MAX_BYTES;
 
 // The legacy reader and Fastify registration share one route matrix.
-export const largeBodyRoutes = [
+export const bridgedLargeBodyRoutes = [
   ["POST", "/api/viral-video", VIRAL_BATCH_BODY_MAX_BYTES],
   ["POST", "/api/viral-video/creators/upload", VIRAL_CREATOR_UPLOAD_BODY_MAX_BYTES],
   ["POST", "/api/viral-video/creators/system", VIRAL_CREATOR_UPLOAD_BODY_MAX_BYTES],
   ["POST", "/api/viral-video/ai-write", VIRAL_AI_WRITE_BODY_MAX_BYTES],
   ["POST", "/api/viral-video/hooks/upload", VIRAL_HOOK_UPLOAD_BODY_MAX_BYTES],
   ["POST", "/api/replicas", REPLICA_REQUEST_BODY_MAX_BYTES],
+  ["POST", "/api/suites/:suiteId/input-images", SINGLE_IMAGE_UPLOAD_BODY_MAX_BYTES],
+  ["POST", "/api/listing-copies/:jobId/input-images", SINGLE_IMAGE_UPLOAD_BODY_MAX_BYTES],
+  ["POST", "/api/image-editor/sessions/:sessionId/versions/:versionId/restore-inputs", SINGLE_IMAGE_UPLOAD_BODY_MAX_BYTES],
+  ["POST", "/api/image-editor/sessions/:sessionId/operations", IMAGE_EDITOR_OPERATION_BODY_MAX_BYTES],
+] as const;
+
+export const largeBodyRoutes = [
+  ...bridgedLargeBodyRoutes,
   ["POST", "/api/product-cards", PRODUCT_CARD_WRITE_BODY_MAX_BYTES],
   ["PATCH", "/api/product-cards/:id", PRODUCT_CARD_WRITE_BODY_MAX_BYTES],
   ["POST", "/api/product-onboarding/sessions", PRODUCT_CARD_WRITE_BODY_MAX_BYTES],
   ["POST", "/api/product-onboarding/sessions/:id/messages", PRODUCT_CARD_WRITE_BODY_MAX_BYTES],
   ["PATCH", "/api/product-onboarding/sessions/:id/draft", PRODUCT_CARD_WRITE_BODY_MAX_BYTES],
-  ["POST", "/api/suites/:suiteId/input-images", SINGLE_IMAGE_UPLOAD_BODY_MAX_BYTES],
-  ["POST", "/api/listing-copies/:jobId/input-images", SINGLE_IMAGE_UPLOAD_BODY_MAX_BYTES],
-  ["POST", "/api/image-editor/sessions/:sessionId/versions/:versionId/restore-inputs", SINGLE_IMAGE_UPLOAD_BODY_MAX_BYTES],
-  ["POST", "/api/image-editor/sessions/:sessionId/operations", IMAGE_EDITOR_OPERATION_BODY_MAX_BYTES],
 ] as const;
 
 const patterns = largeBodyRoutes.map(([method, url, limit]) => ({

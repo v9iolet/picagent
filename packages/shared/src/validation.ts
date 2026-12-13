@@ -1,3 +1,4 @@
+import { resourceErrorMessages } from "./resource-errors.js";
 import * as z from "zod";
 import { authErrorMessages } from "./auth-errors.js";
 
@@ -26,12 +27,11 @@ export const paginationQuerySchema = pageQuerySchema.extend({
 });
 
 const messages = {
+  ...resourceErrorMessages,
   ...authErrorMessages,
   INVALID_REQUEST_BODY: "请求体格式不正确",
   INVALID_PAGINATION: "分页参数无效",
   INVALID_SUITE_ID: "方案不存在",
-  PRODUCT_CARD_REQUIRED_FIELDS_MISSING: "请补齐必填商品信息",
-  PRODUCT_CARD_VALIDATION_FAILED: "商品信息卡字段不符合格式或长度要求",
 };
 type ValidationCode = keyof typeof messages;
 type Issue = Pick<z.core.$ZodIssue, "path" | "message">;
