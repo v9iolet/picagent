@@ -1,3 +1,11 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useDraftScope } from "../../context/DraftBoundary";
+import { queryKeys } from "../../lib/query";
+import { Badge } from "../../components/shadcn/badge";
+import { Button } from "../../components/shadcn/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../components/shadcn/dropdown-menu";
+import { Input } from "../../components/shadcn/input";
+import { Textarea } from "../../components/shadcn/textarea";
 import { useNavigate } from "@tanstack/react-router";
 import { ModelSettingsMessage } from "../../pages/shared";
 import { useEffect, useState } from "react";
@@ -136,12 +144,12 @@ export function ReplicaBatchPreview({
     : (STATUS_LABELS[effectiveStatus ?? ""] ?? "历史批次");
 
   const [submitGeneration] = useState(createGenerationActions);
-  const [busy, setBusy] = useState(false);
+  const scope = useDraftScope();
+  const client = useQueryClient();
   const [notice, setNotice] = useState<BatchNotice | null>(null);
   const [preview, setPreview] = useState<{ url: string; title: string } | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState(state.suite.name);
-  const [openMenuTaskId, setOpenMenuTaskId] = useState<string | null>(null);
 
   const [promptCard, setPromptCard] = useState<ReplicaResultCard | null>(null);
   const [promptDraftInput, setPromptDraftInput] = useState("");
@@ -156,23 +164,6 @@ export function ReplicaBatchPreview({
   useEffect(() => {
     setNameDraft(state.suite.name);
   }, [state.suite.name]);
-
-  useEffect(() => {
-    if (!openMenuTaskId) return;
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (!target?.closest("[data-card-menu]")) setOpenMenuTaskId(null);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpenMenuTaskId(null);
-    };
-    window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [openMenuTaskId]);
 
   const setNoticeText = (text: string) => setNotice(text ? { text } : null);
 
@@ -204,107 +195,78 @@ export function ReplicaBatchPreview({
     "图片编辑生成失败，请重试。",
   );
 
-  const act = async (fn: () => Promise<void>) => {
-    if (busy) return;
-    setBusy(true);
-    setOpenMenuTaskId(null);
-    setNotice(null);
-    try {
-      await fn();
-    } catch (error) {
-      setNotice({ text: message(error) });
-    } finally {
-      setBusy(false);
-    }
+  const callbacks = {
+    onMutate: () => setNotice(null),
+    onError: (error: Error) => setNoticeText(message(error)),
   };
-
-  const handleRenameSubmit = () => {
-    const trimmed = nameDraft.trim();
-    if (!trimmed) {
-      setNotice({ text: "任务名不能为空。" });
-      return;
-    }
-    if (trimmed === state.suite.name) {
-      setRenaming(false);
-      return;
-    }
-    void act(async () => {
-      await suiteApi.rename(id, trimmed);
+  const rename = useMutation({
+    ...callbacks,
+    mutationFn: (name: string) => suiteApi.rename(id, name),
+    async onSuccess() {
       await refresh(id);
       setRenaming(false);
-      setNotice({ text: "任务名已更新。" });
-    });
-  };
-
-  const handleResumeBatch = () =>
-    void act(async () => {
-      await replicaApi.resume(id);
+      setNoticeText("任务名已更新。");
+    },
+  });
+  function handleRenameSubmit() {
+    const name = nameDraft.trim();
+    if (!name) return setNoticeText("任务名不能为空。");
+    if (name === state.suite.name) return setRenaming(false);
+    rename.mutate(name);
+  }
+  const resume = useMutation({
+    ...callbacks,
+    mutationFn: () => submitGeneration(id, "resume", key => replicaApi.resume(id, key)),
+    async onSuccess() {
       await refresh(id);
-      setNotice({ text: "已重新启动复刻流程。" });
-    });
-
-  const handleDownloadZip = () =>
-    void act(async () => {
-      const taskIds = ready.map((card) => card.parentTaskId);
-      if (!taskIds.length) return;
-      await download(studioApi.exportUrl(id, taskIds), `${state.suite.name}.zip`);
-    });
-
-  const handleConfirmDeleteBatch = () =>
-    void act(async () => {
-      await suiteApi.delete(id);
-      setConfirmDeleteBatch(false);
-      onDelete(id);
-    });
-
-  const handleRegenerateCard = (card: ReplicaResultCard, nextPrompt: string) =>
-    void act(async () => {
-      const result = await submitGeneration(card.parentTaskId, nextPrompt, (key) => suiteApi.generateTask(card.parentTaskId, nextPrompt, key));
+      setNoticeText("已重新启动复刻流程。");
+    },
+  });
+  const delivery = useMutation({
+    ...callbacks,
+    mutationFn: (card?: ReplicaResultCard) => card
+      ? download(card.previewUrl!, card.exportFilename ?? `${card.title}.png`)
+      : download(studioApi.exportUrl(id, ready.map(item => item.parentTaskId)), `${state.suite.name}.zip`),
+  });
+  const deletion = useMutation({
+    ...callbacks,
+    mutationFn: () => suiteApi.delete(id),
+  });
+  const regenerate = useMutation({
+    ...callbacks,
+    mutationFn: ({ card, prompt }: { card: ReplicaResultCard; prompt: string }) =>
+      submitGeneration(card.parentTaskId, prompt, key => suiteApi.generateTask(card.parentTaskId, prompt, key)),
+    onSuccess(result, { card }) {
       setPromptCard(null);
       setRetryingTaskId(card.parentTaskId);
       setRetryJob(result.batchId);
-      setNotice({
-        text: "已提交新提示词重新生成…",
-      });
-    });
-
-  const handleOpenPromptDialog = (card: ReplicaResultCard) => {
-    setOpenMenuTaskId(null);
+      setNoticeText("已提交新提示词重新生成…");
+    },
+  });
+  function handleOpenPromptDialog(card: ReplicaResultCard) {
     setPromptCard(card);
     setPromptDraftInput(card.promptDraft ?? card.promptText ?? "");
-  };
+  }
 
-  const handleSaveToLibrary = (card: ReplicaResultCard) =>
-    void act(async () => {
-      if (!card.versionId) return;
-      if (card.editChildTaskId) {
-        await suiteApi.selectImageEditVersion(card.editChildTaskId, card.versionId, "final");
-        await refresh(id);
-        setNotice({
-          text: "已将当前编辑版本设为终版并确认归档到图片资源库（AI 生成结果 · 编辑生成）。",
-          linkLabel: "前往图片库",
-          linkTo: "/assets",
-        });
-      } else {
-        await suiteApi.selectTaskVersion(card.parentTaskId, card.versionId, "final");
-        await refresh(id);
-        setNotice({
-          text: "已设为终版并确认归档到图片资源库（AI 生成结果）。",
-          linkLabel: "前往图片库",
-          linkTo: "/assets",
-        });
-      }
-    });
-
-  const handleSaveReverseAsset = (card: ReplicaResultCard) =>
-    void act(async () => {
-      await replicaApi.saveReverseAsset(id, card.parentTaskId);
+  const archive = useMutation({
+    ...callbacks,
+    mutationFn: async ({ card, reverse }: { card: ReplicaResultCard; reverse: boolean }) => {
+      if (reverse) await replicaApi.saveReverseAsset(id, card.parentTaskId);
+      else if (card.editChildTaskId) await suiteApi.selectImageEditVersion(card.editChildTaskId, card.versionId!, "final");
+      else await suiteApi.selectTaskVersion(card.parentTaskId, card.versionId!, "final");
+    },
+    async onSuccess(_, { card, reverse }) {
+      await client.invalidateQueries({ queryKey: queryKeys.assets(scope) });
+      if (!reverse) await refresh(id);
       setNotice({
-        text: "已存为爆品图反推资产（草稿），可在图片资源库查看和发布。",
-        linkLabel: "前往图片库",
-        linkTo: "/assets",
+        text: reverse ? "已存为爆品图反推资产（草稿），可在图片资源库查看和发布。"
+          : card.editChildTaskId ? "已将当前编辑版本设为终版并确认归档到图片资源库（AI 生成结果 · 编辑生成）。"
+          : "已设为终版并确认归档到图片资源库（AI 生成结果）。",
+        linkLabel: "前往图片库", linkTo: "/assets",
       });
-    });
+    },
+  });
+  const busy = [rename, resume, delivery, deletion, regenerate, archive].some(action => action.isPending);
 
   const canResume =
     !running &&
@@ -321,18 +283,18 @@ export function ReplicaBatchPreview({
   const snapshotCopy = promptCard ? readSnapshotCopy(promptSnapshot) : [];
 
   return (
-    <section className="ss-batch rp-batch" role="region" aria-label="复刻批次">
-      <header className="ss-batch-head rp-batch-head">
-        <div className="ss-batch-title">
+    <section className="grid gap-4" role="region" aria-label="复刻批次">
+      <header className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-card p-4 shadow-sm">
+        <div className="min-w-0 [&_small]:text-xs [&_small]:text-muted-foreground">
           {renaming ? (
             <form
-              className="rp-rename-form"
+              className="flex items-center gap-2 [&_button]:shrink-0"
               onSubmit={(event) => {
                 event.preventDefault();
                 handleRenameSubmit();
               }}
             >
-              <input
+              <Input
                 type="text"
                 aria-label="任务名称"
                 value={nameDraft}
@@ -345,10 +307,10 @@ export function ReplicaBatchPreview({
                 }}
                 autoFocus
               />
-              <button type="submit" disabled={busy || !nameDraft.trim()}>
+              <Button variant="outline" type="submit" disabled={busy || !nameDraft.trim()}>
                 保存
-              </button>
-              <button
+              </Button>
+              <Button variant="outline"
                 type="button"
                 disabled={busy}
                 onClick={() => {
@@ -357,14 +319,14 @@ export function ReplicaBatchPreview({
                 }}
               >
                 取消
-              </button>
+              </Button>
             </form>
           ) : (
-            <div className="rp-batch-name-row">
+            <div className="flex flex-wrap items-center gap-2 [&_h3]:m-0 [&_h3]:text-base [&_h3]:wrap-anywhere">
               <h3>{state.suite.name}</h3>
-              <button
+              <Button variant="outline"
                 type="button"
-                className="rp-rename-trigger"
+                className="h-7 px-2 text-xs"
                 aria-label="重命名任务"
                 disabled={busy}
                 onClick={() => {
@@ -373,7 +335,7 @@ export function ReplicaBatchPreview({
                 }}
               >
                 重命名
-              </button>
+              </Button>
             </div>
           )}
           <small>
@@ -382,27 +344,26 @@ export function ReplicaBatchPreview({
           </small>
         </div>
 
-        <div className="rp-batch-controls">
-          {isStyleSketch && <span className="rp-sketch-pill">风格示意</span>}
-          <span data-status={effectiveStatus ?? "historical"} className="ss-status">
-            {running && <span className="ss-status-dot" aria-hidden="true" />}
+        <div role="group" aria-label="批次操作" className="flex flex-wrap items-center gap-2">
+          {isStyleSketch && <Badge variant="warning">风格示意</Badge>}
+          <Badge data-status={effectiveStatus ?? "historical"} variant={running ? "secondary" : effectiveStatus === "completed" ? "success" : "warning"}>
             {statusText}
-          </span>
-          <button
+          </Badge>
+          <Button variant="outline"
             type="button"
             disabled={!ready.length || busy}
-            onClick={handleDownloadZip}
+            onClick={() => delivery.mutate(undefined)}
           >
             ZIP 下载（{ready.length}）
-          </button>
-          <button
+          </Button>
+          <Button variant="outline"
             type="button"
-            className="rp-danger-btn"
+            className="text-destructive"
             disabled={running || busy}
             onClick={() => setConfirmDeleteBatch(true)}
           >
             删除批次
-          </button>
+          </Button>
         </div>
       </header>
 
@@ -424,32 +385,32 @@ export function ReplicaBatchPreview({
       )}
 
       {canResume && (
-        <div className="ss-pause rp-resume-bar" role="alert">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3 rounded-lg bg-amber-50 p-3 text-amber-900" role="alert">
           <span><ModelSettingsMessage code={run?.errorCode ?? undefined} message={run?.errorMessage || "复刻批次未完成，可继续执行。"} /></span>
-          <button type="button" disabled={busy} onClick={handleResumeBatch}>
+          <Button variant="outline" type="button" disabled={busy} onClick={() => resume.mutate()}>
             {resumeLabel}
-          </button>
+          </Button>
         </div>
       )}
 
       {notice && (
-        <div className="ss-note rp-batch-notice" role="status">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3 rounded-lg bg-accent px-3 py-2 text-accent-foreground" role="status">
           <span>{notice.text}</span>
-          <div className="rp-batch-notice-actions">
+          <div className="flex flex-wrap items-center gap-2">
             {notice.linkLabel && notice.linkTo && (
-              <button type="button" onClick={() => void navigate({ to: notice.linkTo! })}>
+              <Button variant="outline" type="button" onClick={() => void navigate({ to: notice.linkTo! })}>
                 {notice.linkLabel}
-              </button>
+              </Button>
             )}
-            <button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">
+            <Button variant="outline" type="button" onClick={() => setNotice(null)} aria-label="关闭提示">
               ×
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
       {cards.length > 0 ? (
-        <div className="ss-grid rp-result-grid">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] items-start gap-4">
           {cards.map((card, index) => {
             const cardSketch = Boolean(card.styleSketch ?? isStyleSketch);
             const cardGenerating =
@@ -459,50 +420,49 @@ export function ReplicaBatchPreview({
               editingTaskId === card.parentTaskId;
             const cardFailed = !cardGenerating && (!card.previewUrl || card.taskStatus === "failed");
             const isFinal = card.sourceRole === "parent_final" || card.sourceRole === "edit_final";
-            const menuOpen = openMenuTaskId === card.parentTaskId;
 
             return (
               <article
                 key={card.parentTaskId}
-                className="ss-card rp-result-card"
+                className="min-w-0 rounded-xl border border-solid border-border bg-card shadow-sm"
                 data-replica-card
                 data-task-id={card.parentTaskId}
               >
-                <div className={`ss-photo${!card.previewUrl && cardGenerating ? " is-pending" : ""}`}>
+                <div role="group" aria-label="复刻图片对比" className="relative grid aspect-square place-items-center overflow-hidden rounded-t-xl bg-muted data-[pending=true]:animate-pulse" data-pending={!card.previewUrl && cardGenerating}>
                   {card.previewUrl ? (
-                    <button
+                    <Button variant="ghost" className="size-full rounded-none p-0 [&_img]:size-full [&_img]:object-contain"
                       type="button"
                       aria-label={`放大查看 ${card.title}`}
                       onClick={() => setPreview({ url: card.previewUrl!, title: card.title })}
                     >
                       <img src={card.previewUrl} alt={card.title} />
-                    </button>
+                    </Button>
                   ) : cardGenerating ? (
-                    <span className="ss-skeleton-label">
+                    <span className="text-sm text-muted-foreground">
                       生成中 · {String(index + 1).padStart(2, "0")}
                     </span>
                   ) : (
-                    <div className="rp-card-failed">
+                    <div className="p-4 text-center text-destructive">
                       <strong>生成失败</strong>
                       <p>{card.errorMessage || "图片生成失败，请重试"}</p>
                     </div>
                   )}
                   {card.replicaReferenceThumbnailUrl && (
-                    <div className="rp-ref-overlay" title="对应参考图">
+                    <div className="pointer-events-none absolute top-2 left-2 box-border size-11 overflow-hidden rounded-md border-2 border-solid border-white bg-white shadow-md [&_img]:size-full [&_img]:object-contain" title="对应参考图">
                       <img src={card.replicaReferenceThumbnailUrl} alt={`${card.title} 参考图`} />
                     </div>
                   )}
-                  {cardSketch && <div className="rp-card-sketch-tag">风格示意</div>}
+                  {cardSketch && <Badge className="absolute top-2 right-2 bg-amber-100 text-amber-950 shadow-sm" variant="warning">风格示意</Badge>}
                   {card.previewUrl && cardGenerating && (
-                    <div className="rp-card-busy-tag">生成中…</div>
+                    <div className="absolute right-2 bottom-2 rounded-md bg-black/70 px-2 py-1 text-xs text-white">生成中…</div>
                   )}
                 </div>
 
-                <div className="rp-card-footer">
-                  <span className="rp-card-title" title={card.title}>
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 pt-3">
+                  <span className="min-w-0 truncate font-medium" title={card.title}>
                     {card.title}
                   </span>
-                  <small className="rp-card-state" data-card-state={cardGenerating ? "generating" : cardFailed ? "failed" : "succeeded"}>
+                  <small className="text-xs text-muted-foreground data-[card-state=failed]:text-destructive" data-card-state={cardGenerating ? "generating" : cardFailed ? "failed" : "succeeded"}>
                     {cardGenerating
                       ? "生成中"
                       : cardFailed
@@ -518,7 +478,7 @@ export function ReplicaBatchPreview({
                 </div>
 
                 {cardFailed && card.previewUrl && card.errorMessage && (
-                  <p className="rp-card-error-inline" role="alert">
+                  <p className="px-3 text-xs text-destructive" role="alert">
                     {card.errorMessage}
                   </p>
                 )}
@@ -526,7 +486,7 @@ export function ReplicaBatchPreview({
                 <ResultCardActions
                   card={card}
                   disabled={busy || running || cardGenerating || Boolean(retryJob || editJob)}
-                  onDownload={card.previewUrl ? () => void act(() => download(card.previewUrl!, card.exportFilename ?? `${card.title}.png`)) : undefined}
+                  onDownload={card.previewUrl ? () => delivery.mutate(card) : undefined}
                   onEdit={setEditor}
                   submitGeneration={submitGeneration}
                   onRedrawStarted={(batchId) => {
@@ -539,64 +499,43 @@ export function ReplicaBatchPreview({
                     setNotice({ text: `已删除「${card.title}」。` });
                   }}
                 >
-                  <div className="ss-menu rp-card-menu" data-card-menu>
-                    <button
-                      type="button"
-                      aria-label={`更多操作 ${card.title}`}
-                      aria-expanded={menuOpen}
-                      disabled={busy}
-                      onClick={() => setOpenMenuTaskId(menuOpen ? null : card.parentTaskId)}
-                    >
-                      ···
-                    </button>
-                    {menuOpen && (
-                      <div className="ss-menu-list rp-card-menu-list" role="menu">
-                        <button type="button" role="menuitem" disabled={busy || cardGenerating} onClick={() => handleOpenPromptDialog(card)}>
-                          查看/编辑提示词
-                        </button>
-                        <button type="button" role="menuitem" disabled={busy || !card.versionId} onClick={() => handleSaveToLibrary(card)}>
-                          保存到图片资源库
-                        </button>
-                        <button type="button" role="menuitem" disabled={busy || !card.previewUrl} onClick={() => handleSaveReverseAsset(card)}>
-                          存为爆品图反推资产
-                        </button>
-                      </div>
-                    )}
-                  </div>
+                  <CardMenu card={card} busy={busy} generating={cardGenerating}
+                    onEdit={() => handleOpenPromptDialog(card)}
+                    onSave={reverse => archive.mutate({ card, reverse })} />
                 </ResultCardActions>
               </article>
             );
           })}
         </div>
       ) : running || total > 0 ? (
-        <div className="ss-grid rp-result-grid">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] items-start gap-4">
           {Array.from({ length: Math.max(total, 1) }, (_, index) => {
             const ref = references[index];
             return (
               <div
                 key={ref?.id ?? index}
-                className="ss-placeholder is-loading rp-skeleton-card"
+                className="relative grid aspect-square animate-pulse place-items-center rounded-xl bg-muted"
                 data-replica-skeleton
               >
                 {ref?.thumbnailPreviewUrl && (
-                  <div className="rp-ref-overlay" title="对应参考图">
+                  <div className="pointer-events-none absolute top-2 left-2 box-border size-11 overflow-hidden rounded-md border-2 border-solid border-white bg-white shadow-md [&_img]:size-full [&_img]:object-contain" title="对应参考图">
                     <img src={ref.thumbnailPreviewUrl} alt={ref.filename} />
                   </div>
                 )}
-                <span className="ss-skeleton-label">
+                <span className="text-sm text-muted-foreground">
                   {running
                     ? currentPhase === "replica_analyzing"
                       ? `分析中 · ${String(index + 1).padStart(2, "0")}`
                       : `生成中 · ${String(index + 1).padStart(2, "0")}`
                     : "暂无结果"}
                 </span>
-                <small className="ss-placeholder-num">{String(index + 1).padStart(2, "0")}</small>
+                <small className="absolute right-3 bottom-3 text-muted-foreground">{String(index + 1).padStart(2, "0")}</small>
               </div>
             );
           })}
         </div>
       ) : (
-        <div className="rp-batch-empty" role="status">
+        <div className="p-6 text-center text-muted-foreground" role="status">
           当前批次结果卡片已全部删除。
         </div>
       )}
@@ -605,17 +544,17 @@ export function ReplicaBatchPreview({
         <StudioDialog
           title={`提示词 · ${promptCard.title}`}
           close={() => setPromptCard(null)}
-          className="ss-dialog rp-prompt-dialog"
+          className="wrap-anywhere"
         >
-          <div className="rp-prompt-meta">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span>提示词修订 v{promptCard.promptRevision ?? 1}</span>
             {promptCard.versionNumber && <span>当前图片 v{promptCard.versionNumber}</span>}
             {promptCard.templateVersionId && <span>模板 {promptCard.templateVersionId.slice(0, 8)}</span>}
           </div>
 
-          <label className="rp-prompt-editor-label">
+          <label className="grid gap-2">
             <span>生图提示词（修改后重新生成会创建新图片版本，历史快照保持冻结）</span>
-            <textarea
+            <Textarea
               aria-label="复刻提示词"
               rows={6}
               value={promptDraftInput}
@@ -624,9 +563,9 @@ export function ReplicaBatchPreview({
           </label>
 
           {(snapshotSharedStyle || snapshotVisualStructure || snapshotCopy.length > 0) && (
-            <details className="rp-prompt-snapshot-details">
+            <details className="rounded-md bg-muted p-3 [&_summary]:cursor-pointer">
               <summary>查看分析快照信息（只读）</summary>
-              <div className="rp-prompt-snapshot-body">
+              <div className="mt-3 grid gap-3 text-xs leading-relaxed">
                 {snapshotSharedStyle && (
                   <div>
                     <strong>共享风格</strong>
@@ -650,7 +589,7 @@ export function ReplicaBatchPreview({
                 {snapshotVisualStructure && Object.keys(snapshotVisualStructure).length > 0 && (
                   <div>
                     <strong>视觉结构</strong>
-                    <dl className="rp-structure-kv">
+                    <dl className="grid gap-2 [&_dt]:font-medium [&_dd]:m-0">
                       {Object.entries(snapshotVisualStructure).map(([key, value]) => (
                         <div key={key}>
                           <dt>{key}</dt>
@@ -664,8 +603,8 @@ export function ReplicaBatchPreview({
             </details>
           )}
 
-          <div className="rp-dialog-actions">
-            <button
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button variant="outline"
               type="button"
               onClick={() => {
                 navigator.clipboard?.writeText(promptDraftInput).catch(() => undefined);
@@ -673,19 +612,17 @@ export function ReplicaBatchPreview({
               }}
             >
               复制提示词
-            </button>
-            <div className="rp-dialog-actions-right">
-              <button type="button" onClick={() => setPromptCard(null)}>
+            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" type="button" onClick={() => setPromptCard(null)}>
                 取消
-              </button>
-              <button
-                type="button"
-                className="ss-primary"
+              </Button>
+              <Button type="button"
                 disabled={busy || !!retryJob || running || !promptDraftInput.trim()}
-                onClick={() => handleRegenerateCard(promptCard, promptDraftInput.trim())}
+                onClick={() => regenerate.mutate({ card: promptCard, prompt: promptDraftInput.trim() })}
               >
                 保存并重新生成
-              </button>
+              </Button>
             </div>
           </div>
         </StudioDialog>
@@ -707,34 +644,54 @@ export function ReplicaBatchPreview({
       />
 
       {confirmDeleteBatch && (
-        <StudioDialog className="ss-dialog" title="删除复刻批次" close={() => setConfirmDeleteBatch(false)}>
+        <StudioDialog title="删除复刻批次" close={() => setConfirmDeleteBatch(false)}>
           <p>确定删除批次「{state.suite.name}」吗？删除后将从生成记录中移除。</p>
-          <div className="rp-dialog-actions">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span />
-            <div className="rp-dialog-actions-right">
-              <button type="button" onClick={() => setConfirmDeleteBatch(false)}>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" type="button" onClick={() => setConfirmDeleteBatch(false)}>
                 取消
-              </button>
-              <button
-                type="button"
-                className="rp-danger-solid-btn"
+              </Button>
+              <Button variant="destructive" type="button"
                 disabled={busy}
-                onClick={handleConfirmDeleteBatch}
+                onClick={() => deletion.mutate(undefined, { onSuccess: () => onDelete(id) })}
               >
                 确认删除
-              </button>
+              </Button>
             </div>
           </div>
         </StudioDialog>
       )}
 
       {preview && (
-        <StudioDialog className="ss-dialog" title={preview.title} close={() => setPreview(null)}>
-          <img className="ss-zoom" src={preview.url} alt={preview.title} />
+        <StudioDialog title={preview.title} close={() => setPreview(null)}>
+          <img className="block" src={preview.url} alt={preview.title} />
         </StudioDialog>
       )}
     </section>
   );
+}
+
+function CardMenu({ card, busy, generating, onEdit, onSave }: {
+  card: ReplicaResultCard;
+  busy: boolean;
+  generating: boolean;
+  onEdit: () => void;
+  onSave: (reverse: boolean) => void;
+}) {
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
+  return <div className="col-span-3" ref={setContainer}>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="secondary" className="w-full" size="sm" aria-label={`更多操作 ${card.title}`} disabled={busy}>更多操作</Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent container={container} align="end">
+        <DropdownMenuItem disabled={busy || generating} onSelect={onEdit}>查看/编辑提示词</DropdownMenuItem>
+        <DropdownMenuItem disabled={busy || !card.versionId} onSelect={() => onSave(false)}>保存到图片资源库</DropdownMenuItem>
+        <DropdownMenuItem disabled={busy || !card.previewUrl} onSelect={() => onSave(true)}>存为爆品图反推资产</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  </div>;
 }
 
 export { ReplicaBatchPreview as ReplicaBatchResults };

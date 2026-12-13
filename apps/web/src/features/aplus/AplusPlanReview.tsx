@@ -1,3 +1,5 @@
+import { Button } from "../../components/shadcn/button";
+import { Textarea } from "../../components/shadcn/textarea";
 import { useState } from "react";
 import { APLUS_MODULES, type AplusModuleCode } from "@picagent/shared/aplus";
 import { Icon } from "../../pages/shared";
@@ -30,36 +32,37 @@ export function AplusPlanReview({
   }
 
   return (
-    <section className="aplus-review" aria-label="方案确认">
-      <div className="aplus-review-toolbar">
+    <section className="grid gap-4 [&_small]:text-muted-foreground" aria-label="方案确认">
+      <div className="flex flex-wrap items-center justify-between gap-2 sticky top-0 z-10 rounded-lg bg-card p-3 shadow-sm [&_h3]:m-0">
         <div>
           <h3>方案确认</h3>
           <small>{modules.length} 个模块</small>
         </div>
-        <div className="aplus-review-actions">
+        <div className="flex flex-wrap items-center gap-2">
           {stale ? (
-            <button className="ss-primary" type="button" disabled={busy || blocked} onClick={onReplan}>方案已失效，重新规划</button>
+            <Button type="button" disabled={busy || blocked} onClick={onReplan}>方案已失效，重新规划</Button>
           ) : (
             <>
-              {edited && <button type="button" disabled={busy} onClick={onSave}>保存方案</button>}
-              <button className="ss-primary" type="button" disabled={busy} onClick={onConfirm}>确认出图</button>
+              {edited && <Button variant="outline" type="button" disabled={busy} onClick={onSave}>保存方案</Button>}
+              <Button type="button" disabled={busy} onClick={onConfirm}>确认出图</Button>
             </>
           )}
         </div>
       </div>
       {globalPlan && (
-        <details className="aplus-global-plan" open>
+        <details className="rounded-lg bg-muted p-4 [&_summary]:cursor-pointer [&_summary]:font-semibold [&_p]:mb-0 [&_p]:whitespace-pre-wrap [&_p]:wrap-anywhere" open>
           <summary>策划思路</summary>
           <p>{globalPlan}</p>
         </details>
       )}
-      <ol className="aplus-plan-list">
+      <ol className="m-0 grid list-none gap-3 p-0">
         {modules.map(({ moduleCode, copyRequirements }, index) => {
           const name = APLUS_MODULES.find(({ code }) => code === moduleCode)?.name ?? moduleCode;
           return (
             <li
               key={moduleCode}
-              className={dragged === moduleCode ? "is-dragging" : ""}
+              className="min-w-0 rounded-xl border border-solid border-border bg-card shadow-sm grid gap-3 p-4 data-[dragging=true]:opacity-50 [&_label]:grid [&_label]:gap-2 [&_label]:text-xs"
+              data-dragging={dragged === moduleCode}
               onDragOver={(event) => {
                 if (dragged && !busy && !stale) event.preventDefault();
               }}
@@ -70,12 +73,12 @@ export function AplusPlanReview({
                 setDragged(null);
               }}
             >
-              <div className="aplus-section-heading">
-                <strong className="aplus-plan-module-name">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <strong className="flex flex-wrap items-center gap-2">
                   <span
                     role="img"
                     aria-label={`拖动排序 ${name}`}
-                    className="aplus-drag-handle"
+                    className="inline-flex cursor-grab text-muted-foreground [&_svg]:size-4"
                     draggable={!busy && !stale}
                     onDragStart={(event) => {
                       event.dataTransfer.effectAllowed = "move";
@@ -86,22 +89,22 @@ export function AplusPlanReview({
                   ><Icon name="move" /></span>
                   {name}
                 </strong>
-                <div className="aplus-plan-actions">
-                  <button type="button" aria-label={`上移 ${name}`} disabled={busy || stale || index === 0} onClick={() => move(moduleCode, index - 1)}>↑</button>
-                  <button type="button" aria-label={`下移 ${name}`} disabled={busy || stale || index === modules.length - 1} onClick={() => move(moduleCode, index + 1)}>↓</button>
-                  <button
+                <div className="flex gap-1">
+                  <Button variant="ghost" size="icon" type="button" aria-label={`上移 ${name}`} disabled={busy || stale || index === 0} onClick={() => move(moduleCode, index - 1)}>↑</Button>
+                  <Button variant="ghost" size="icon" type="button" aria-label={`下移 ${name}`} disabled={busy || stale || index === modules.length - 1} onClick={() => move(moduleCode, index + 1)}>↓</Button>
+                  <Button variant="ghost" size="icon"
                     type="button"
                     aria-label={`删除 ${name}`}
                     disabled={busy || stale || modules.length <= 1}
                     title={modules.length <= 1 ? "至少保留 1 个模块" : undefined}
                     onClick={() => onChange(modules.filter((item) => item.moduleCode !== moduleCode))}
-                  ><Icon name="trash" /></button>
+                  ><Icon name="trash" /></Button>
                 </div>
               </div>
               {language === "none" ? <small>不加文字</small> : (
                 <label>
                   文案要求
-                  <textarea
+                  <Textarea className="min-h-16"
                     aria-label={`${name}文案要求`}
                     rows={2}
                     value={copyRequirements}

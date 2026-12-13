@@ -1,13 +1,17 @@
-import { useNavigate, useRouter } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
+import { createGenerationActions } from "../api/client";
 import { useGuestPreview } from "../components/GuestPreviewEmptyState";
 import { createTextStorageStore } from "../lib/draft-storage";
-import { scopedStorage, scopedBlobs } from "../lib/draft-scope";
-import { useDraftScope, useStudioStore } from "../context/DraftBoundary";
+import { scopedStorage } from "../lib/draft-scope";
+import { useDraftScope } from "../context/DraftBoundary";
 import { ModelSettingsMessage } from "./shared";
-import { usePolling } from "../hooks/usePolling";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
+import { useStore } from "zustand";
+import { useMutation } from "@tanstack/react-query";
+import { Button } from "../components/shadcn/button";
+import { useProduct } from "../features/products/product-queries";
+import { useReplicaCache, useReplicaState } from "../features/replica/replica-queries";
 import { defaultImageOptions } from "@picagent/shared/model-settings";
-import { productCardsApi } from "../api/client";
 import { useModelSettings } from "../context/AppConfigContext";
 import { AppShell } from "../components/AppShell";
 import {
@@ -21,7 +25,7 @@ import { ReplicaBatchPreview } from "../features/replica/ReplicaBatchPreview";
 import { ReplicaConfigPanel } from "../features/replica/ReplicaConfigPanel";
 import { ReplicaEmptyState } from "../features/replica/ReplicaEmptyState";
 import {
-  createReplicaDraftStore, REPLICA_LAST_SUITE_STORAGE_KEY,
+  createReplicaWorkspace, REPLICA_LAST_SUITE_STORAGE_KEY,
 } from "../features/replica/replica-draft-store";
 import {
   allowedReplicaSizes,
@@ -34,12 +38,7 @@ import {
   type ReplicaCloneLevel,
   type ReplicaConfigDraft,
   type ReplicaSceneType,
-  type ReplicaStudioState,
 } from "../features/replica/replica-types";
-import "../components/suite-studio/studio.css";
-import "../features/replica/replica-studio.css";
-
-const POLL_INTERVAL_MS = 2500;
 
 export function ReplicaStudioPage({
   suiteId,
@@ -49,53 +48,70 @@ export function ReplicaStudioPage({
   initialProductCardId?: string;
 }) {
   const navigate = useNavigate();
-  const router = useRouter();
   const scope = useDraftScope();
-  const { allowAction } = useGuestPreview();
-  const [storage] = useState(() => scopedStorage(scope));
-  const replicaDraftStore = useStudioStore("replica-studio", () => createReplicaDraftStore({
-    storage, legacySessionStorage: storage, blobStorage: scopedBlobs(scope, "replica-studio"),
+  const { allowAction, guest } = useGuestPreview();
+  const [workspace] = useState(() => createReplicaWorkspace(scope));
+  const [submitGeneration] = useState(createGenerationActions);
+  const [lastSuite] = useState(() => createTextStorageStore({
+    storage: scopedStorage(scope), key: REPLICA_LAST_SUITE_STORAGE_KEY,
   }));
-  const [lastSuite] = useState(() => createTextStorageStore({ storage, key: REPLICA_LAST_SUITE_STORAGE_KEY }));
-  const draft = useSyncExternalStore(replicaDraftStore.subscribe, replicaDraftStore.getSnapshot);
+  const draft = useStore(workspace);
   const { references, products, config, refNotice, productNotice } = draft;
 
   const { modelSettings, error: settingsError } = useModelSettings();
   const imageOptions = modelSettings?.preferences.image ? currentImageOptions(modelSettings) : defaultImageOptions("", { preview: scope !== "offline" });
-  const [submitting, setSubmitting] = useState(false);
   const [pageNotice, setPageNotice] = useState("");
-
-  const [currentState, setCurrentState] = useState<ReplicaStudioState | null>(null);
-  const [loadingBatch, setLoadingBatch] = useState(() =>
-    Boolean(suiteId || (!initialProductCardId && lastSuite.read())),
-  );
-  const [batchError, setBatchError] = useState("");
-  const [reloadTick, setReloadTick] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
-
-  const requestSeqRef = useRef(0);
-  const appliedSeqRef = useRef(0);
-  const cardLoadSeqRef = useRef(0);
-  const loadedSuiteIdRef = useRef<string | undefined>(undefined);
-  const lastReloadTickRef = useRef(reloadTick);
-  const currentSuiteIdRef = useRef<string | undefined>(suiteId);
-  const mountedRef = useRef(true);
-
-  currentSuiteIdRef.current = suiteId;
+  const [restoreId, setRestoreId] = useState(() => suiteId || initialProductCardId ? null : lastSuite.read());
+  const id = guest ? undefined : suiteId ?? (initialProductCardId ? undefined : restoreId ?? undefined);
+  const cache = useReplicaCache(scope);
+  const batch = useReplicaState(scope, id);
+  const currentState = batch.data;
+  const loadingBatch = !!id && batch.isPending;
+  const batchError = suiteId && batch.error ? message(batch.error) : "";
 
   useEffect(() => {
-    mountedRef.current = true;
     const previous = document.title;
     document.title = "爆品图复刻 · PicAgent";
     return () => {
-      mountedRef.current = false;
       document.title = previous;
+      workspace.releasePreviews();
     };
-  }, []);
+  }, [workspace]);
 
   useEffect(() => {
-    if (settingsError) setPageNotice(message(settingsError));
-  }, [settingsError]);
+    if (!id) return;
+    if (currentState?.suite.origin === "replica") {
+      lastSuite.write(id);
+      if (!suiteId) void navigate({ to: "/create/replica", search: { suite: id }, replace: true });
+      else setRestoreId(null);
+    } else if (batch.error || currentState) {
+      if (lastSuite.read() === id) lastSuite.remove();
+      setRestoreId(null);
+    }
+  }, [batch.error, currentState, id, lastSuite, navigate, suiteId]);
+
+  // Only bind a deep link when entering it. A later manual picker choice wins.
+  useLayoutEffect(() => {
+    if (!initialProductCardId || suiteId) return;
+    workspace.updateConfig({ productCardId: initialProductCardId, productCardSummary: null });
+    setPageNotice("");
+  }, [workspace, initialProductCardId, suiteId]);
+
+  const cardId = config.productCardSummary ? undefined : config.productCardId ?? undefined;
+  const card = useProduct(cardId);
+  useEffect(() => {
+    if (!cardId || card.isFetching || (!card.data && !card.error)) return;
+    if (workspace.getState().config.productCardId !== cardId) return;
+    if (card.data?.status === "published" && !card.error) {
+      workspace.updateConfig({ productCardSummary: toSelectedProductCardSummary(card.data) });
+    } else {
+      workspace.updateConfig({ productCardId: null, productCardSummary: null });
+      setPageNotice(card.data?.status === "archived"
+        ? `商品信息卡「${card.data.name}」已归档，无法用于新建复刻，请重新选择或手动填写。`
+        : "未找到指定的商品信息卡，请重新选择或手动填写。");
+    }
+  }, [cardId, card.data, card.error, card.isFetching, workspace]);
 
   const sizes = allowedReplicaSizes(imageOptions);
   const effectiveConfig: ReplicaConfigDraft = {
@@ -107,287 +123,36 @@ export function ReplicaStudioPage({
         : "reference",
   };
 
-  const applyState = useCallback((state: ReplicaStudioState | null, seq?: number) => {
-    if (state === null) {
-      const nextSeq = ++requestSeqRef.current;
-      appliedSeqRef.current = nextSeq;
-      setCurrentState(null);
-      return;
-    }
-    const nextSeq = seq ?? ++requestSeqRef.current;
-    if (nextSeq < appliedSeqRef.current) return;
-    appliedSeqRef.current = nextSeq;
-    setCurrentState(state);
-  }, []);
-
-  // Hydrate missing productCardSummary if localStorage only preserved productCardId.
-  useEffect(() => {
-    if (!config.productCardId || config.productCardSummary) return;
-    let live = true;
-    const targetCardId = config.productCardId;
-    const seq = ++cardLoadSeqRef.current;
-    void productCardsApi
-      .get(targetCardId)
-      .then((card) => {
-        if (!live || seq !== cardLoadSeqRef.current) return;
-        if (replicaDraftStore.getSnapshot().config.productCardId !== targetCardId) return;
-        if (card.status !== "published") {
-          replicaDraftStore.updateConfig({ productCardId: null, productCardSummary: null });
-          setPageNotice(
-            `已选商品信息卡「${card.name}」已归档，已自动清除绑定，请重新选择或手动填写。`,
-          );
-          return;
-        }
-        replicaDraftStore.updateConfig({
-          productCardId: card.id,
-          productCardSummary: toSelectedProductCardSummary(card),
-        });
-      })
-      .catch(() => {
-        if (!live || seq !== cardLoadSeqRef.current) return;
-        if (replicaDraftStore.getSnapshot().config.productCardId !== targetCardId) return;
-        replicaDraftStore.updateConfig({ productCardId: null, productCardSummary: null });
-      });
-    return () => {
-      live = false;
-    };
-  }, [config.productCardId, config.productCardSummary]);
-
-  useEffect(() => {
-    // URL ?productCardId=<id> opens a blank replica view pre-bound to the published product card.
-    if (!suiteId && initialProductCardId) {
-      let live = true;
-      const seq = ++cardLoadSeqRef.current;
-      loadedSuiteIdRef.current = undefined;
-      applyState(null);
-      setLoadingBatch(false);
-      setBatchError("");
-      setPageNotice("");
-
-      void productCardsApi
-        .get(initialProductCardId)
-        .then((card) => {
-          if (!live || seq !== cardLoadSeqRef.current) return;
-          if (card.status !== "published") {
-            if (replicaDraftStore.getSnapshot().config.productCardId === initialProductCardId) {
-              replicaDraftStore.updateConfig({ productCardId: null, productCardSummary: null });
-            }
-            setPageNotice(
-              `商品信息卡「${card.name}」已归档，无法用于新建复刻，请重新选择或手动填写。`,
-            );
-            return;
-          }
-          replicaDraftStore.updateConfig({
-            productCardId: card.id,
-            productCardSummary: toSelectedProductCardSummary(card),
-          });
-        })
-        .catch(() => {
-          if (!live || seq !== cardLoadSeqRef.current) return;
-          if (replicaDraftStore.getSnapshot().config.productCardId === initialProductCardId) {
-            replicaDraftStore.updateConfig({ productCardId: null, productCardSummary: null });
-          }
-          setPageNotice("未找到指定的商品信息卡，请重新选择或手动填写。");
-        });
-
-      return () => {
-        live = false;
-      };
-    }
-
-    const savedId = suiteId ? null : lastSuite.read();
-    const targetId = suiteId ?? savedId ?? undefined;
-    const isExplicitReload = reloadTick !== lastReloadTickRef.current;
-    lastReloadTickRef.current = reloadTick;
-
-    if (!targetId) {
-      loadedSuiteIdRef.current = undefined;
-      applyState(null);
-      setLoadingBatch(false);
-      setBatchError("");
-      return;
-    }
-
-    if (!isExplicitReload && targetId === loadedSuiteIdRef.current) {
-      if (!suiteId) {
-        void navigate({ to: "/create/replica", search: { suite: targetId }, replace: true });
-      }
-      setLoadingBatch(false);
-      return;
-    }
-
-    let live = true;
-    setLoadingBatch(true);
-    setBatchError("");
-    const seq = ++requestSeqRef.current;
-
-    void replicaApi
-      .state(targetId)
-      .then((state) => {
-        if (!live || seq < appliedSeqRef.current) return;
-        if (!suiteId && state.suite.origin !== "replica") {
-          lastSuite.remove();
-          loadedSuiteIdRef.current = undefined;
-          applyState(null);
-          return;
-        }
-        loadedSuiteIdRef.current = state.suite.id;
-        applyState(state, seq);
-        if (state.suite.origin === "replica") {
-          lastSuite.write(state.suite.id);
-        }
-        if (!suiteId) {
-          void navigate({ to: "/create/replica", search: { suite: state.suite.id }, replace: true });
-        }
-      })
-      .catch((error) => {
-        if (!live || seq < appliedSeqRef.current) return;
-        loadedSuiteIdRef.current = undefined;
-        applyState(null);
-        if (!suiteId) {
-          lastSuite.remove();
-          setBatchError("");
-        } else {
-          if (lastSuite.read() === suiteId) {
-            lastSuite.remove();
-          }
-          setBatchError(message(error));
-        }
-      })
-      .finally(() => {
-        if (live) setLoadingBatch(false);
-      });
-
-    return () => {
-      live = false;
-    };
-  }, [suiteId, initialProductCardId, reloadTick, navigate, applyState]);
-
-  const pollingSuiteId =
-    currentState &&
-    currentState.suite.id === suiteId &&
-    currentState.pipeline?.status === "running"
-      ? currentState.suite.id
-      : undefined;
-
-  usePolling(async signal => {
-    if (!pollingSuiteId) return;
-    const seq = ++requestSeqRef.current;
-    const next = await replicaApi.state(pollingSuiteId, signal);
-    if (signal.aborted || currentSuiteIdRef.current !== pollingSuiteId) return;
-    applyState(next, seq);
-  }, {
-    enabled: Boolean(pollingSuiteId),
-    intervalMs: POLL_INTERVAL_MS,
-    onError: error => {
-      if (currentSuiteIdRef.current === pollingSuiteId) setPageNotice(message(error));
-    },
-  }, [pollingSuiteId]);
-
-  const handleAddReferences = useCallback((files: File[]) => {
-    replicaDraftStore.addReferences(files);
-  }, []);
-
-  const handleRemoveReference = useCallback((localId: string) => {
-    replicaDraftStore.removeReference(localId);
-  }, []);
-
-  const handleMoveReference = useCallback((fromIndex: number, toIndex: number) => {
-    replicaDraftStore.moveReference(fromIndex, toIndex);
-  }, []);
-
-  const handleUpdateReferenceRemark = useCallback((localId: string, remark: string) => {
-    replicaDraftStore.updateReferenceRemark(localId, remark);
-  }, []);
-
-  const handleAddProductFiles = useCallback((files: File[]) => {
-    replicaDraftStore.addProductFiles(files);
-  }, []);
-
-  const handleRemoveProduct = useCallback((localId: string) => {
-    replicaDraftStore.removeProduct(localId);
-  }, []);
-
-  const handleMoveProduct = useCallback((fromIndex: number, toIndex: number) => {
-    replicaDraftStore.moveProduct(fromIndex, toIndex);
-  }, []);
-
-  const handleUpdateConfig = useCallback((patch: Partial<ReplicaConfigDraft>) => {
-    if ("productCardId" in patch) {
-      cardLoadSeqRef.current += 1;
-    }
-    replicaDraftStore.updateConfig(patch);
-  }, []);
-
-  const refresh = useCallback(
-    async (id: string, signal?: AbortSignal) => {
-      const seq = ++requestSeqRef.current;
-      const next = await replicaApi.state(id, signal);
-      if (signal?.aborted) return;
-      if (currentSuiteIdRef.current && currentSuiteIdRef.current !== id) return;
-      applyState(next, seq);
-    },
-    [applyState],
-  );
-
-  const handleStartNew = useCallback(() => {
+  function startNew() {
+    if (id) void cache.invalidate(id);
     lastSuite.remove();
-    cardLoadSeqRef.current += 1;
-    replicaDraftStore.clearDraft();
-    loadedSuiteIdRef.current = undefined;
-    applyState(null);
-    setBatchError("");
+    setRestoreId(null);
+    workspace.clearDraft();
     setPageNotice("");
-    setLoadingBatch(false);
-    if (suiteId || initialProductCardId || router.state.location.searchStr) {
-      void navigate({ to: "/create/replica" });
-    }
-  }, [applyState, initialProductCardId, navigate, router, suiteId]);
+    void navigate({ to: "/create/replica" });
+  }
 
-  const handleBatchDeleted = useCallback(
-    (deletedId: string) => {
-      if (lastSuite.read() === deletedId || suiteId === deletedId) {
-        lastSuite.remove();
-      }
-      loadedSuiteIdRef.current = undefined;
-      applyState(null);
-      setBatchError("");
-      setLoadingBatch(false);
-      setPageNotice("已删除复刻批次。");
-      if (suiteId === deletedId || router.state.location.searchStr) {
-        void navigate({ to: "/create/replica" });
-      }
-    },
-    [applyState, navigate, router, suiteId],
-  );
+  function handleBatchDeleted(deletedId: string) {
+    lastSuite.remove();
+    setRestoreId(null);
+    setPageNotice("已删除复刻批次。");
+    void navigate({ to: "/create/replica", replace: true }).then(() => cache.remove(deletedId));
+  }
 
-  const handleSelectHistory = useCallback(
-    (id: string) => {
-      setHistoryOpen(false);
-      setBatchError("");
-      lastSuite.write(id);
-      if (id === suiteId) {
-        setReloadTick((n) => n + 1);
-        return;
-      }
-      void navigate({ to: "/create/replica", search: { suite: id } });
-    },
-    [navigate, router, suiteId],
-  );
-
-  const handleSubmit = useCallback(async () => {
-    if (!allowAction()) return;
-    const submitState = getReplicaSubmitState(references, products, effectiveConfig, submitting);
-    if (!submitState.canSubmit) return;
-
-    const validRefs = references.filter((item) => item.status === "ready");
-    const readyProducts = products.filter((item) => item.status === "ready");
-
-    setSubmitting(true);
+  function handleSelectHistory(next: string) {
+    setHistoryOpen(false);
     setPageNotice("");
-    setBatchError("");
-    try {
-      const result = await replicaApi.create({
+    if (id && next !== id) void cache.invalidate(id);
+    void cache.refresh(next);
+    if (next !== suiteId) void navigate({ to: "/create/replica", search: { suite: next } });
+  }
+
+  const create = useMutation({
+    gcTime: 0,
+    mutationFn: async () => {
+      const validRefs = references.filter(item => item.status === "ready");
+      const readyProducts = products.filter(item => item.status === "ready");
+      const payload = {
         references: validRefs.map((item) => ({
           filename: item.filename,
           mimeType: item.mimeType,
@@ -408,29 +173,40 @@ export function ReplicaStudioPage({
         language: effectiveConfig.language,
         ratio: effectiveConfig.ratio,
         size: effectiveConfig.size,
-      });
-
-      replicaDraftStore.clearDraft();
-      lastSuite.write(result.suiteId);
-      loadedSuiteIdRef.current = undefined;
-
-      const stillOnReplicaPage =
-        mountedRef.current && router.matchRoute({ to: "/create/replica" });
-      if (!stillOnReplicaPage) return;
-
-      if (result.suiteId === suiteId) {
-        setReloadTick((n) => n + 1);
-      } else {
-        void navigate({ to: "/create/replica", search: { suite: result.suiteId } });
+      };
+      // Hashes identify the input files without retaining their base64 data after a failed request.
+      const signature = {
+        ...payload,
+        references: validRefs.map(({ sha256, remark, filename, mimeType }) => [sha256, remark.trim(), filename, mimeType]),
+        products: readyProducts.map(({ sha256, filename, mimeType }) => [sha256, filename, mimeType]),
+      };
+      return submitGeneration("create", signature, key => replicaApi.create(payload, key));
+    },
+    onMutate() {
+      setPageNotice("");
+      return workspace.trackDraft();
+    },
+    onError: error => setPageNotice(message(error)),
+    // Persist success even if the user switched tools. Navigation is observer-only.
+    onSuccess({ suiteId }, _, unchanged) {
+      if (unchanged()) {
+        workspace.clearDraft();
+        lastSuite.write(suiteId);
       }
-    } catch (error) {
-      if (mountedRef.current) setPageNotice(message(error));
-    } finally {
-      if (mountedRef.current) setSubmitting(false);
-    }
-  }, [references, products, effectiveConfig, submitting, suiteId, navigate]);
+      return cache.refresh(suiteId);
+    },
+  });
+  const submitting = create.isPending;
+  function handleSubmit() {
+    if (!allowAction() || !getReplicaSubmitState(references, products, effectiveConfig, submitting).canSubmit) return;
+    create.mutate(undefined, {
+      onSuccess: result => {
+        void navigate({ to: "/create/replica", search: { suite: result.suiteId } });
+      },
+    });
+  }
 
-  const renderHistoryMeta = useCallback((item: GenerationHistoryFeedItem) => {
+  function renderHistoryMeta(item: GenerationHistoryFeedItem) {
     const cfg = item.pipeline?.config;
     const sceneCode = typeof cfg?.sceneType === "string" ? cfg.sceneType : "";
     const levelCode = typeof cfg?.cloneLevel === "string" ? cfg.cloneLevel : "";
@@ -444,9 +220,9 @@ export function ReplicaStudioPage({
         : "";
     const text = [sceneLabel, levelLabel].filter(Boolean).join(" · ");
     return text ? <span>{text}</span> : null;
-  }, []);
+  }
 
-  const displayedSuiteId = currentState?.suite.id ?? suiteId;
+  const notice = pageNotice || (settingsError ? message(settingsError) : currentState && batchError);
   const isRunning = submitting || currentState?.pipeline?.status === "running";
   const configDirty =
     references.length > 0 ||
@@ -466,11 +242,10 @@ export function ReplicaStudioPage({
       activeNav="create"
       crumbs={[{ label: "创建", to: "/create/suite" }, { label: "爆品图复刻" }]}
       fullHeight
-      className="ss-shell"
       statusText={isRunning ? "复刻进行中" : "工作台就绪"}
       statusTone={isRunning ? "running" : "pass"}
     >
-      <div className="ss-layout">
+      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto text-sm lg:grid-cols-[68px_390px_minmax(0,1fr)] lg:overflow-hidden min-[700px]:max-lg:grid-cols-[265px_minmax(0,1fr)] min-[700px]:max-lg:grid-rows-[auto_minmax(0,1fr)] min-[700px]:max-lg:[&>nav]:col-span-2 min-[700px]:max-lg:[&_fieldset]:overflow-y-auto">
         <CreateToolsNav activeTool="replica" />
         <ReplicaConfigPanel
           references={references}
@@ -480,38 +255,38 @@ export function ReplicaStudioPage({
           submitting={submitting}
           refNotice={refNotice}
           productNotice={productNotice}
-          onAddReferences={handleAddReferences}
-          onRemoveReference={handleRemoveReference}
-          onMoveReference={handleMoveReference}
-          onUpdateReferenceRemark={handleUpdateReferenceRemark}
-          onAddProductFiles={handleAddProductFiles}
-          onRemoveProduct={handleRemoveProduct}
-          onMoveProduct={handleMoveProduct}
-          onUpdateConfig={handleUpdateConfig}
-          onSubmit={() => void handleSubmit()}
+          onAddReferences={workspace.addReferences}
+          onRemoveReference={workspace.removeReference}
+          onMoveReference={workspace.moveReference}
+          onUpdateReferenceRemark={workspace.updateReferenceRemark}
+          onAddProductFiles={workspace.addProductFiles}
+          onRemoveProduct={workspace.removeProduct}
+          onMoveProduct={workspace.moveProduct}
+          onUpdateConfig={workspace.updateConfig}
+          onSubmit={handleSubmit}
+          onError={setPageNotice}
         />
-        <main className="ss-results">
-          <div className="ss-results-head">
+        <main className="min-w-0 p-5 lg:overflow-y-auto min-[700px]:overflow-y-auto">
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="ss-eyebrow">WORKSPACE / REPLICA RESULTS</div>
-              <h2>复刻结果</h2>
+              <h2 className="m-0 text-lg">复刻结果</h2>
             </div>
-            <div className="ss-results-actions">
-              <GenerationHistoryButton onClick={() => setHistoryOpen(true)} />
+            <div className="flex flex-wrap items-center gap-2">
+              <GenerationHistoryButton disabled={submitting} onClick={() => setHistoryOpen(true)} />
               {(suiteId || currentState || configDirty) && (
-                <button type="button" disabled={submitting} onClick={handleStartNew}>
+                <Button variant="outline" type="button" disabled={submitting} onClick={startNew}>
                   ＋ 新建复刻
-                </button>
+                </Button>
               )}
             </div>
           </div>
 
-          {pageNotice && (
-            <div className="ss-note" role="alert">
-              <ModelSettingsMessage message={pageNotice} />
-              <button type="button" onClick={() => setPageNotice("")} aria-label="关闭提示">
+          {notice && (
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3 rounded-lg bg-amber-50 p-3 text-amber-900" role="alert">
+              <ModelSettingsMessage message={notice} />
+              <Button variant="outline" type="button" onClick={() => setPageNotice("")} aria-label="关闭提示">
                 ×
-              </button>
+              </Button>
             </div>
           )}
 
@@ -519,17 +294,14 @@ export function ReplicaStudioPage({
             (loadingBatch ? (
               <p role="status">正在读取复刻批次…</p>
             ) : batchError ? (
-              <div className="ss-batch-error" data-batch-error>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3 rounded-lg bg-amber-50 p-3 text-amber-900" data-batch-error>
                 <p>{batchError}</p>
-                <button
+                <Button variant="outline"
                   type="button"
-                  onClick={() => {
-                    setBatchError("");
-                    setReloadTick((n) => n + 1);
-                  }}
+                  onClick={() => void batch.refetch()}
                 >
                   重试加载
-                </button>
+                </Button>
               </div>
             ) : (
               <ReplicaEmptyState />
@@ -539,7 +311,7 @@ export function ReplicaStudioPage({
             <ReplicaBatchPreview
               key={currentState.suite.id}
               state={currentState}
-              refresh={refresh}
+              refresh={cache.refresh}
               onDelete={handleBatchDeleted}
             />
           )}
@@ -551,7 +323,7 @@ export function ReplicaStudioPage({
         open={historyOpen}
         onClose={() => setHistoryOpen(false)}
         onSelect={handleSelectHistory}
-        currentSuiteId={displayedSuiteId}
+        currentSuiteId={id}
         renderMeta={renderHistoryMeta}
       />
     </AppShell>

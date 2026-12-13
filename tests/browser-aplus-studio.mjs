@@ -1,3 +1,5 @@
+import { checkGuestDraft } from "./aplus-replica-guest.mjs";
+import { watchDesktop } from "./product-viewport.mjs";
 import { forwardApi } from "./offline-http.mjs";
 // pnpm exec tsx --conditions=development --test tests/browser-aplus-studio.mjs
 import assert from "node:assert/strict";
@@ -10,6 +12,7 @@ import { createServer } from "./offline-vite.mjs";
 import { createSuiteStudioApp } from "@picagent/api/app";
 import { createImageEditorApi } from "@picagent/api/image-editor-api";
 import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
+import { MemoryModelSettingsRepository, ModelSettings } from "@picagent/core/model-settings";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 import { requestImageEditorEdit } from "@picagent/core/providers/image-editor-provider";
 import { MemoryPlatformRepository } from "@picagent/core/repositories/memory-platform-repository";
@@ -86,6 +89,7 @@ async function startOfflineAplus(t, { planningGate, imageGate } = {}) {
   });
   const app = createSuiteStudioApp({
     repository: suites, storage, productCardRepository: cards,
+    modelSettings: new ModelSettings(new MemoryModelSettingsRepository()),
     imageEditorApi: createImageEditorApi(editor),
     promptRepository: prompts, taskRepository: studioTasks,
     platformRepository: new MemoryPlatformRepository([
@@ -166,7 +170,8 @@ test("A+ 选卡出图后可改字并更新交付图和长图，生成记录可�
   });
   const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1050 } });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const desktop = watchDesktop(page);
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error));
@@ -184,6 +189,18 @@ test("A+ 选卡出图后可改字并更新交付图和长图，生成记录可�
 
   await config.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await config.getByRole("group", { name: /^已选原图 / }).waitFor();
+  const modules = config.getByRole("region", { name: "包含模块" }).getByRole("checkbox");
+  assert.deepEqual(await modules.evaluateAll(items => items.map(item => item.getAttribute("aria-label"))),
+    APLUS_MODULES.map(({ name }) => name));
+  const language = config.getByLabel("输出语言");
+  await desktop.check("A+ 配置", config.getByLabel("平台", { exact: true }), language, button("生成策划方案"), button("生成记录"));
+  const clipped = await language.evaluate(select => {
+    const context = document.createElement("canvas").getContext("2d");
+    context.font = getComputedStyle(select).font;
+    const available = select.clientWidth - 32; // padding and native select arrow
+    return Array.from(select.options, option => option.label).filter(label => context.measureText(label).width > available);
+  });
+  assert.deepEqual(clipped, [], "语言选项必须在配置栏内完整显示");
   const extraModules = APLUS_MODULES.slice(6, 10).map(({ name }) => config.getByRole("checkbox", { name, exact: true }));
   for (const checkbox of extraModules) await checkbox.check();
   await config.getByRole("checkbox", { name: "工艺制作图", exact: true }).click();
@@ -199,14 +216,15 @@ test("A+ 选卡出图后可改字并更新交付图和长图，生成记录可�
   const progress = page.getByRole("progressbar", { name: "A+详情生成进度" });
   const steps = page.getByRole("list", { name: "A+详情阶段进度" }).getByRole("listitem");
   const stepStates = () => steps.evaluateAll((items) => items.map((item) => item.dataset.stepState));
-  await page.locator(".ss-status").filter({ hasText: "策划中…" }).waitFor();
+  await page.getByText("策划中…", { exact: true }).waitFor();
   assert.equal(await progress.getAttribute("aria-valuenow"), "25");
   assert.match(await progress.getAttribute("aria-valuetext"), /正在分析商品原图与卖点/);
   assert.deepEqual(await steps.allTextContents(), ["1策划方案", "2确认方案", "3生成图片 (0/6)"]);
   assert.deepEqual(await stepStates(), ["active", "pending", "pending"]);
   planningGate.resolve();
   await button("确认出图").waitFor();
-  await page.locator(".ss-status").filter({ hasText: "等待确认" }).waitFor();
+  await page.getByText("等待确认", { exact: true }).waitFor();
+  await desktop.check("A+ 方案确认", button("确认出图"), page.getByLabel("首屏主视觉文案要求"), button("查看方案"));
   const firstUrl = page.url();
 
   const style = config.getByLabel("视觉风格");
@@ -251,18 +269,20 @@ test("A+ 选卡出图后可改字并更新交付图和长图，生成记录可�
   await button("保存方案").waitFor({ state: "detached" });
 
   await button("确认出图").click();
-  await page.locator(".ss-status").filter({ hasText: "生成中 1/4" }).waitFor();
+  await page.getByText("生成中 1/4", { exact: true }).waitFor();
   assert.equal(await progress.getAttribute("aria-valuenow"), "53");
   assert.match(await progress.getAttribute("aria-valuetext"), /已完成 1\/4 张/);
   assert.deepEqual(await stepStates(), ["done", "done", "active"]);
   assert.match(await steps.last().textContent(), /生成图片 \(1\/4\)/);
-  await page.locator(".aplus-card-image.is-pending").first().waitFor();
+  await page.getByRole("article").getByText("生成中…", { exact: true }).first().waitFor();
   imageGate.resolve();
   await page.getByText("已完成 · 4 张", { exact: true }).waitFor();
-  const groups = page.locator(".aplus-results-group");
+  const groups = page.getByRole("region", { name: /详情图$/ });
   assert.equal(await groups.count(), 2);
   assert.equal(await groups.locator("article").getByRole("button", { name: /上移|下移/ }).count(), 0);
-  assert.deepEqual(await groups.first().locator(".aplus-card-body strong").allTextContents(), ["使用场景图", "首屏主视觉"]);
+  assert.deepEqual(await groups.first().getByRole("heading", { level: 4 }).allTextContents(), ["使用场景图", "首屏主视觉"]);
+  await desktop.check("A+ 生成结果", button("下载 ZIP"), groups.first().getByRole("button", { name: "预览详情长图" }),
+    groups.first().getByRole("button", { name: "商品还原" }).first(), groups.first().getByRole("button", { name: "AI 改字" }).first());
   assert.equal(confirmations[0].resolution, "1K");
   assert.equal(confirmations[0].productCardId, card.id);
   assert.equal(confirmations[0].productCardRevision, 1);
@@ -298,6 +318,8 @@ test("A+ 选卡出图后可改字并更新交付图和长图，生成记录可�
     const response = await imageResponse;
     assert.equal(response.status(), 200);
     const bytes = await response.body();
+    await dialog.getByRole("img", { name: "详情长图" }).evaluate(img => img.decode());
+    await desktop.check("A+ 长图预览", dialog.getByRole("button", { name: "关闭" }), dialog.getByRole("button", { name: "下载详情长图" }));
     await dialog.getByRole("button", { name: "关闭", exact: true }).click();
     return bytes;
   }
@@ -317,8 +339,8 @@ test("A+ 选卡出图后可改字并更新交付图和长图，生成记录可�
   assert.deepEqual(await firstPixel(await readLongPreview()), [255, 0, 0]);
   await web.getByRole("img", { name: "拖动排序 首屏主视觉" }).dragTo(web.locator("article").first());
   await web.locator("article").first().getByText("首屏主视觉", { exact: true }).waitFor();
-  assert.deepEqual(await web.locator(".aplus-card-body strong").allTextContents(), ["首屏主视觉", "使用场景图"]);
-  assert.deepEqual(await mobile.locator(".aplus-card-body strong").allTextContents(), ["首屏主视觉", "使用场景图"]);
+  assert.deepEqual(await web.getByRole("heading", { level: 4 }).allTextContents(), ["首屏主视觉", "使用场景图"]);
+  assert.deepEqual(await mobile.getByRole("heading", { level: 4 }).allTextContents(), ["首屏主视觉", "使用场景图"]);
   assert.deepEqual(await firstPixel(await readLongPreview()), [0, 0, 128]);
   const [longDownload] = await Promise.all([
     page.waitForEvent("download"), web.getByRole("button", { name: "下载详情长图" }).click(),
@@ -327,7 +349,7 @@ test("A+ 选卡出图后可改字并更新交付图和长图，生成记录可�
   assert.deepEqual([longMetadata.width, longMetadata.height], [1464, 1200]);
 
   const heroCard = web.locator("article").first();
-  const oldDeliveryUrl = await heroCard.locator(".aplus-card-image img").getAttribute("src");
+  const oldDeliveryUrl = await heroCard.getByRole("img", { name: "首屏主视觉", exact: true }).getAttribute("src");
   assert.ok(oldDeliveryUrl.endsWith("/preview/delivery"));
   const sourceUrl = oldDeliveryUrl.slice(0, -"/delivery".length);
   await heroCard.getByRole("button", { name: "AI 改字", exact: true }).click();
@@ -376,16 +398,17 @@ test("A+ 选卡出图后可改字并更新交付图和长图，生成记录可�
   assert.deepEqual(editorCalls[1].images.map(({ role }) => role), ["source", "product"]);
   assert.deepEqual(await firstPixel(await readLongPreview()), [0, 255, 0]);
 
+  desktop.stop();
   const [zipDownload] = await Promise.all([page.waitForEvent("download"), button("下载 ZIP").click()]);
   const zip = readZipEntries(await readFile(await zipDownload.path()));
   assert.equal(zip.size, 7);
   assert.deepEqual(await firstPixel(zip.get("aplus_premium_web/01_hero.png")), [0, 255, 0]);
   assert.deepEqual(await firstPixel(zip.get("aplus_premium_mobile/01_hero.png")), [0, 0, 128]);
 
-  await mobile.locator("article").last().locator(".aplus-card-body").dragTo(mobile.locator("article").first(), { sourcePosition: { x: 5, y: 5 } });
+  await mobile.locator("article").last().getByRole("group", { name: /详情$/ }).dragTo(mobile.locator("article").first(), { sourcePosition: { x: 5, y: 5 } });
   await mobile.locator("article").first().getByText("使用场景图", { exact: true }).waitFor();
   for (const group of [web, mobile]) {
-    assert.deepEqual(await group.locator(".aplus-card-body strong").allTextContents(), ["使用场景图", "首屏主视觉"]);
+    assert.deepEqual(await group.getByRole("heading", { level: 4 }).allTextContents(), ["使用场景图", "首屏主视觉"]);
   }
   assert.deepEqual(await firstPixel(await readLongPreview()), [255, 0, 0]);
 
@@ -560,3 +583,6 @@ test("A+ 卖点输入随选卡切换，帮写支持编辑与撤销，移除商�
   await page.getByRole("button", { name: "确认出图", exact: true }).waitFor();
   assert.notEqual(page.url(), startUrl);
 });
+
+test("A+ 访客提交跳转登录，认领本地文字与原图后等待手动提交", t =>
+  checkGuestDraft(t, "aplus", "商品卖点与生成要求", "上传商品原图", "生成策划方案"));

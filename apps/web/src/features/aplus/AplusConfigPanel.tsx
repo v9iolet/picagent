@@ -1,3 +1,7 @@
+import { aplusPlanSchema } from "@picagent/shared/creation-schemas";
+import { useZodForm } from "../../lib/form";
+import { Button } from "../../components/shadcn/button";
+import { Textarea } from "../../components/shadcn/textarea";
 import { useGuestPreview } from "../../components/GuestPreviewEmptyState";
 import { type OriginalPreview } from "../../hooks/usePendingOriginals";
 import { useId, useState } from "react";
@@ -43,6 +47,7 @@ export function AplusConfigPanel({
   onSubmit: () => void;
   onViewPlan: () => void;
 }) {
+  const form = useZodForm(aplusPlanSchema, { values: { ...config } });
   const { guest } = useGuestPreview();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [moduleNotice, setModuleNotice] = useState("");
@@ -63,14 +68,13 @@ export function AplusConfigPanel({
   ) as AplusConfig["sizePresets"] | undefined;
 
   return (
-    <aside className="ss-panel" aria-label="A+详情配置">
-      <fieldset className="ss-scroll" disabled={busy}>
-        <div className="ss-eyebrow">A+ STUDIO</div>
-        <h1>A+详情</h1>
+    <aside className="flex min-h-0 min-w-0 flex-col border-0 border-r border-solid border-border bg-card [&_h2]:m-0 [&_h2]:text-sm [&_section]:grid [&_section]:gap-2.5 [&_select]:h-9 [&_select]:w-full [&_select]:rounded-md [&_select]:border [&_select]:border-solid [&_select]:border-input [&_select]:bg-card [&_select]:px-2 [&_select]:text-sm [&_select]:text-foreground [&_small]:text-xs [&_small]:text-muted-foreground" aria-label="A+详情配置">
+      <fieldset className="m-0 flex min-h-0 min-w-0 flex-1 flex-col gap-5 border-0 p-5 lg:overflow-y-auto [&>section]:shrink-0" disabled={busy}>
+        <h1 className="m-0 text-lg">A+详情</h1>
         <StudioProductImageUpload reorder={reorder} images={images} busy={busy} canUpload upload={onUpload} onUploadError={onUploadError} remove={onRemove} />
         <section>
           <h2>生成设置</h2>
-          <div className="ss-fields">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-[minmax(0,1fr)_120px] [&_label]:grid [&_label]:min-w-0 [&_label]:gap-1.5 [&_label]:text-xs [&_label]:text-muted-foreground">
             <label>
               平台
               <select aria-label="平台" value={config.platform} onChange={(event) => {
@@ -87,14 +91,14 @@ export function AplusConfigPanel({
                 {Array.from(new Set([...markets, config.targetMarket])).map((market) => <option key={market}>{market}</option>)}
               </select>
             </label>
-            <label>
+            <label className="max-lg:col-span-2">
               输出语言
               <select aria-label="输出语言" value={config.language} onChange={(event) => onChange({ ...config, language: event.target.value })}>
                 {SUPPORTED_OUTPUT_LANGUAGES.map(({ code, label }) => <option key={code} value={code}>{label}</option>)}
                 <option value="none">不加文字</option>
               </select>
             </label>
-            <label>
+            <label className="max-lg:col-span-2">
               视觉风格
               <select aria-label="视觉风格" value={config.visualStyle ?? "auto"}
                 onChange={(event) => onChange({ ...config, visualStyle: resolveVisualStyle(event.target.value).id })}>
@@ -102,12 +106,12 @@ export function AplusConfigPanel({
               </select>
             </label>
           </div>
-          <fieldset className="aplus-size-options">
+          <fieldset className="m-0 grid gap-2 border-0 p-0 [&_legend]:mb-2 [&_legend]:font-medium [&_label]:flex [&_label]:cursor-pointer [&_label]:items-center [&_label]:gap-2 [&_input]:accent-primary">
             <legend>详情尺寸</legend>
             {sizeOptions?.map((key) => {
               const preset = APLUS_SIZE_PRESETS[key];
               return (
-                <label key={key} className={preset.deliverySize ? "aplus-pixel-size" : undefined}>
+                <label key={key} className="rounded-md border border-solid border-border p-2 has-checked:border-primary has-checked:bg-accent [&_small]:ml-auto">
                   <input
                     type="checkbox"
                     checked={config.sizePresets.includes(key)}
@@ -121,9 +125,9 @@ export function AplusConfigPanel({
               <small>高级 A+ 的 Web 端和移动端可同时选择。</small>
             )}
           </fieldset>
-          <details className="aplus-resolution">
+          <details className="grid gap-2 text-xs [&_summary]:cursor-pointer [&_summary]:text-muted-foreground">
             <summary>分辨率 · {config.resolution}</summary>
-            <div className="ss-fields">
+            <div className="grid grid-cols-2 gap-3 [&_label]:grid [&_label]:min-w-0 [&_label]:gap-1.5 [&_label]:text-xs [&_label]:text-muted-foreground">
               <label>
                 出图分辨率
                 <select aria-label="出图分辨率" value={config.resolution} onChange={(event) => onChange({ ...config, resolution: event.target.value === "1K" ? "1K" : "2K" })}>
@@ -146,7 +150,7 @@ export function AplusConfigPanel({
           ) : (
             <ProductCardTrigger disabled={busy} onClick={() => setPickerOpen(true)} />
           )}
-          <div className="ss-selling-points-heading">
+          <div className="mt-2 flex flex-wrap items-center gap-1">
             <h2><label htmlFor={infoId}>{config.productCard ? "补充卖点 & 本次生成要求（选填）" : "商品卖点 & 生成要求"}</label></h2>
             <InfoTip
               label="商品卖点填写说明"
@@ -156,19 +160,19 @@ export function AplusConfigPanel({
                 : "请填写已确认的商品事实，例如产品名称、核心卖点、适用人群、期望场景和具体参数。不确定的信息可留空。"}
             />
             {(config.productCard || guest) && (
-              <button
+              <Button variant="secondary" size="sm"
                 type="button"
-                className="aplus-ai-write"
+                className="ml-auto shrink-0"
                 disabled={busy || !guest && Boolean(aiWriteDisabledReason)}
                 aria-busy={aiWriting}
                 aria-describedby={aiWriteDisabledReason ? `${infoId}-ai-write-reason` : undefined}
                 onClick={onAiWrite}
               >
                 <Icon name="sparkles" />{aiWriting ? "AI 帮写中…" : "AI 帮写"}
-              </button>
+              </Button>
             )}
           </div>
-          <textarea
+          <Textarea
             id={infoId}
             aria-label="商品卖点与生成要求"
             aria-required={!config.productCard}
@@ -179,26 +183,26 @@ export function AplusConfigPanel({
             value={config.productInfo}
             onChange={(event) => onChange({ ...config, productInfo: Array.from(event.target.value).slice(0, infoLimit).join("") })}
           />
-          <div className="aplus-product-info-footer">
-            {config.productCard && aiWrite && <button type="button" onClick={onUndoAiWrite}>撤销帮写</button>}
-            <small className="aplus-char-count">{Array.from(config.productInfo).length} / {infoLimit}</small>
+          <div className="flex items-center gap-2">
+            {config.productCard && aiWrite && <Button variant="outline" type="button" onClick={onUndoAiWrite}>撤销帮写</Button>}
+            <small className="ml-auto tabular-nums">{Array.from(config.productInfo).length} / {infoLimit}</small>
           </div>
-          {config.productCard && aiWriteDisabledReason && <p className="ss-help" id={`${infoId}-ai-write-reason`}>{aiWriteDisabledReason}</p>}
-          {config.productCard && aiWrite?.truncated && <p className="ss-help" role="status">AI 帮写结果超过 {infoLimit} 字，已截断。</p>}
+          {config.productCard && aiWriteDisabledReason && <p className="m-0 text-xs leading-relaxed text-muted-foreground" id={`${infoId}-ai-write-reason`}>{aiWriteDisabledReason}</p>}
+          {config.productCard && aiWrite?.truncated && <p className="m-0 text-xs leading-relaxed text-muted-foreground" role="status">AI 帮写结果超过 {infoLimit} 字，已截断。</p>}
         </section>
-        <section>
-          <div className="aplus-section-heading">
+        <section aria-label="包含模块">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2>包含模块</h2>
             <small>{config.modules.length} / {APLUS_MODULE_LIMITS.max}</small>
           </div>
-          <div className="aplus-module-options">
+          <div className="grid grid-cols-2 gap-2">
             {APLUS_MODULES.map(({ code, name, description }) => {
               const checked = config.modules.includes(code);
               return (
-                <label key={code} className={checked ? "is-selected" : ""}>
+                <label key={code} className="flex cursor-pointer items-start gap-1.5 rounded-lg border border-solid border-border p-2 text-xs has-checked:border-primary has-checked:bg-accent [&_input]:m-0 [&_input]:mt-0.5 [&_input]:accent-primary [&_small]:mt-1 [&_small]:block [&_small]:leading-relaxed">
                   <input type="checkbox" checked={checked} aria-label={name} onChange={() => {
                     if (!checked && config.modules.length >= APLUS_MODULE_LIMITS.max) {
-                      setModuleNotice("最多可选 10 个模块，请先取消一个已选模块。");
+                      setModuleNotice(`最多可选 ${APLUS_MODULE_LIMITS.max} 个模块，请先取消一个已选模块。`);
                       return;
                     }
                     setModuleNotice("");
@@ -210,7 +214,7 @@ export function AplusConfigPanel({
               );
             })}
           </div>
-          {moduleNotice && <p className="ss-help" role="status">{moduleNotice}</p>}
+          {moduleNotice && <p className="m-0 text-xs leading-relaxed text-muted-foreground" role="status">{moduleNotice}</p>}
         </section>
       </fieldset>
       <ProductCardPickerModal
@@ -219,14 +223,14 @@ export function AplusConfigPanel({
         onClose={() => setPickerOpen(false)}
         onConfirm={(card) => onChange({ ...config, productCard: toSelectedProductCardSummary(card) })}
       />
-      <footer>
-        {disabledReason && <p className="aplus-submit-reason" role="status">{disabledReason}</p>}
+      <footer className="grid shrink-0 gap-2 border-0 border-t border-solid border-border p-4">
+        {disabledReason && <p className="m-0 text-xs leading-relaxed text-muted-foreground" role="status">{disabledReason}</p>}
         {awaitingConfirmation ? (
-          <button type="button" onClick={onViewPlan}>查看方案</button>
+          <Button variant="outline" type="button" onClick={onViewPlan}>查看方案</Button>
         ) : (
-          <button className="ss-primary" type="button" disabled={busy || !guest && Boolean(disabledReason)} onClick={onSubmit}>
+          <Button size="lg" type="button" disabled={busy || !guest && Boolean(disabledReason)} onClick={form.handleSubmit(onSubmit, () => onUploadError("请检查详情配置。"))}>
             {submitting ? "正在提交…" : submitText}
-          </button>
+          </Button>
         )}
       </footer>
     </aside>

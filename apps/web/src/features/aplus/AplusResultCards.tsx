@@ -1,3 +1,5 @@
+import { useMutation } from "@tanstack/react-query";
+import { Button } from "../../components/shadcn/button";
 import { useRef, useState } from "react";
 import { APLUS_MODULES, APLUS_SIZE_PRESETS, type AplusModuleCode, type AplusSizePresetKey } from "@picagent/shared/aplus";
 import { sanitizeDeliveryName } from "@picagent/shared/workbench-delivery";
@@ -33,7 +35,7 @@ export function AplusResultCards({
   disabled: boolean;
   job: Job;
   onJob: (job: Job) => void;
-  refresh: (signal?: AbortSignal) => Promise<void>;
+  refresh: () => Promise<void>;
   onNotice: (notice: string) => void;
 }) {
   const [submitGeneration] = useState(createGenerationActions);
@@ -45,8 +47,15 @@ export function AplusResultCards({
   const [previewError, setPreviewError] = useState(false);
   const [singlePreview, setSinglePreview] = useState<{ url: string; title: string } | null>(null);
   const draggedControl = useRef(false);
-  const [working, setWorking] = useState(false);
   const [dialogError, setDialogError] = useState("");
+  const { mutate: act, isPending: working } = useMutation({
+    mutationFn: (action: () => Promise<void>) => action(),
+    onMutate: () => setDialogError(""),
+    onError(error) {
+      if (preview) setDialogError(message(error));
+      else onNotice(message(error));
+    },
+  });
   const orderedCards = [...cards].sort((a, b) => a.sortOrder - b.sortOrder);
   const modules = [...new Set(orderedCards.map(({ moduleCode }) => moduleCode))];
   const canReorder = modules.length > 1 && !disabled && !working && !job;
@@ -57,28 +66,15 @@ export function AplusResultCards({
 
   useResultJob(
     job?.id ?? "", job?.kind === "edit" ? readImageEditJobStatus : readRetryJobStatus,
-    JOB_SUCCESS_STATUSES, suiteId, (_id, signal) => refresh(signal), () => onJob(null), onNotice,
+    JOB_SUCCESS_STATUSES, suiteId, refresh, () => onJob(null), onNotice,
   );
-
-  async function act(action: () => Promise<void>) {
-    setWorking(true);
-    setDialogError("");
-    try {
-      await action();
-    } catch (error) {
-      if (preview) setDialogError(message(error));
-      else onNotice(message(error));
-    } finally {
-      setWorking(false);
-    }
-  }
 
   function downloadCard(card: AplusResultCard) {
     const url = deliveryUrl(card);
     if (!url) return;
     const name = card.exportFilename ?? `${card.title}.png`;
     const cropped = APLUS_SIZE_PRESETS[card.sizePreset].deliverySize;
-    void act(() => download(url, cropped ? name.replace(/\.[^./]+$/, ".png") : name));
+    act(() => download(url, cropped ? name.replace(/\.[^./]+$/, ".png") : name));
   }
 
   function moveModule(from: AplusModuleCode, target: AplusModuleCode) {
@@ -86,7 +82,7 @@ export function AplusResultCards({
     const to = modules.indexOf(target);
     const next = modules.filter((code) => code !== from);
     next.splice(to, 0, from);
-    void act(async () => {
+    act(async () => {
       await aplusApi.reorder(suiteId, next);
       await refresh();
     });
@@ -99,28 +95,28 @@ export function AplusResultCards({
   }
 
   function downloadLongImage(preset: AplusSizePresetKey) {
-    void act(() => download(aplusApi.longImageUrl(suiteId, preset), `${filename}_${preset.replace(":", "x")}_详情长图.png`));
+    act(() => download(aplusApi.longImageUrl(suiteId, preset), `${filename}_${preset.replace(":", "x")}_详情长图.png`));
   }
 
   return (
     <>
-      <div className="aplus-export-actions">
-        <button type="button" disabled={working || !cards.some(canExport)} onClick={() => void act(() => download(aplusApi.zipUrl(suiteId), `${filename}.zip`))}>下载 ZIP</button>
+      <div className="flex flex-wrap items-center gap-2 justify-end">
+        <Button type="button" disabled={working || !cards.some(canExport)} onClick={() => act(() => download(aplusApi.zipUrl(suiteId), `${filename}.zip`))}>下载 ZIP</Button>
       </div>
       {sizes.map((key) => {
         const group = orderedCards.filter((card) => card.sizePreset === key);
         if (!group.length) return null;
         const size = APLUS_SIZE_PRESETS[key];
         return (
-          <section className="aplus-results-group" key={key}>
-            <div className="aplus-results-group-head">
+          <section aria-label={`${size.name}详情图`} className="mt-5 grid min-w-0 gap-3" key={key}>
+            <div className="flex flex-wrap items-center justify-between gap-2 [&_h3]:m-0 [&_h3]:text-base [&_small]:font-normal [&_small]:text-muted-foreground">
               <h3>{size.name} <small>{size.deliverySize ? `${size.deliverySize.width}×${size.deliverySize.height}` : ""}</small></h3>
-              <div className="aplus-export-actions">
-                <button type="button" disabled={working || !group.some(canExport)} onClick={() => { setDialogError(""); setPreviewError(false); setPreview(key); }}>预览详情长图</button>
-                <button type="button" disabled={working || !group.some(canExport)} onClick={() => downloadLongImage(key)}>下载详情长图</button>
+              <div className="flex flex-wrap items-center gap-2 justify-end">
+                <Button variant="outline" type="button" disabled={working || !group.some(canExport)} onClick={() => { setDialogError(""); setPreviewError(false); setPreview(key); }}>预览详情长图</Button>
+                <Button variant="outline" type="button" disabled={working || !group.some(canExport)} onClick={() => downloadLongImage(key)}>下载详情长图</Button>
               </div>
             </div>
-            <div className="aplus-result-grid">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,260px),1fr))] items-start gap-4">
               {group.map((card) => {
                 const title = APLUS_MODULES.find(({ code }) => code === card.moduleCode)?.name ?? card.title;
                 const pending = job?.taskId === card.parentTaskId || card.taskStatus === "generating";
@@ -130,7 +126,8 @@ export function AplusResultCards({
                 const isDropTarget = canReorder && dragged !== null && dragged !== card.moduleCode;
                 return (
                   <article
-                    className={`aplus-result-card${dragged === card.moduleCode ? " is-dragging" : ""}${dragOverId === card.parentTaskId ? " is-drag-over" : ""}`}
+                    className="min-w-0 rounded-xl border border-solid border-border bg-card shadow-sm overflow-hidden data-[dragging=true]:opacity-50 data-[over=true]:ring-2 data-[over=true]:ring-primary"
+                    data-dragging={dragged === card.moduleCode} data-over={dragOverId === card.parentTaskId}
                     key={card.parentTaskId}
                     draggable={canReorder}
                     onPointerDownCapture={(event) => {
@@ -163,11 +160,11 @@ export function AplusResultCards({
                     }}
                     onDragEnd={clearDrag}
                   >
-                    <div className={`aplus-card-image${pending && !url && !card.previewUrl ? " is-pending" : ""}`} style={{ aspectRatio: size.ratio.replace(":", " / ") }}>
+                    <div className="grid w-full place-items-center overflow-hidden bg-muted text-muted-foreground data-[pending=true]:animate-pulse" data-pending={pending && !previewUrl} style={{ aspectRatio: size.ratio.replace(":", " / ") }}>
                       {previewUrl ? (
                         <button
                           type="button"
-                          className="aplus-card-image-btn"
+                          className="block size-full cursor-zoom-in border-0 bg-transparent p-0 [&_img]:block [&_img]:size-full [&_img]:object-contain"
                           aria-label={`放大 ${title}`}
                           onClick={(event) => {
                             if (!draggedControl.current || event.detail === 0) setSinglePreview({ url: previewUrl, title });
@@ -177,14 +174,14 @@ export function AplusResultCards({
                         </button>
                       ) : <span>{pending ? "生成中…" : card.taskStatus === "failed" ? "生成失败" : "等待生成"}</span>}
                     </div>
-                    <div className="aplus-card-body">
-                      <div className="aplus-section-heading">
-                        <strong className="aplus-plan-module-name">
+                    <div role="group" aria-label={`${title}详情`} className="grid min-w-0 gap-1 p-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-2 pt-1 [&_small]:text-muted-foreground">
+                        <h4 className="m-0 flex flex-wrap items-center gap-2">
                           {modules.length > 1 && (
-                            <span role="img" aria-label={`拖动排序 ${title}`} className="aplus-drag-handle"><Icon name="move" /></span>
+                            <span role="img" aria-label={`拖动排序 ${title}`} className="inline-flex cursor-grab text-muted-foreground [&_svg]:size-4"><Icon name="move" /></span>
                           )}
-                          <span className="aplus-result-title" title={title}>{title}</span>
-                        </strong>
+                          <span className="truncate" title={title}>{title}</span>
+                        </h4>
                         {pending && card.previewUrl && <small>更新中…</small>}
                         {card.deliverySize && !pending && <small>{card.deliverySize.width}×{card.deliverySize.height}</small>}
                       </div>
@@ -208,9 +205,9 @@ export function AplusResultCards({
         );
       })}
       {preview && (
-        <StudioDialog title={`${APLUS_SIZE_PRESETS[preview].name}详情长图`} close={() => setPreview(null)} className="ss-dialog aplus-long-image">
-          <div className="aplus-action-form">
-            <button type="button" disabled={working} onClick={() => downloadLongImage(preview)}>下载详情长图</button>
+        <StudioDialog title={`${APLUS_SIZE_PRESETS[preview].name}详情长图`} close={() => setPreview(null)} wide>
+          <div className="grid min-w-0 gap-3 [&_img]:block [&_img]:w-full">
+            <Button variant="outline" type="button" disabled={working} onClick={() => downloadLongImage(preview)}>下载详情长图</Button>
             {dialogError && <p role="alert">{dialogError}</p>}
             {previewError
               ? <p role="alert">详情长图加载失败，请重新打开预览。</p>
@@ -219,8 +216,8 @@ export function AplusResultCards({
         </StudioDialog>
       )}
       {singlePreview && (
-        <StudioDialog className="ss-dialog" title={singlePreview.title} close={() => setSinglePreview(null)}>
-          <img className="ss-zoom" src={singlePreview.url} alt={singlePreview.title} />
+        <StudioDialog title={singlePreview.title} close={() => setSinglePreview(null)}>
+          <img className="block" src={singlePreview.url} alt={singlePreview.title} />
         </StudioDialog>
       )}
       <StudioImageEditorHost

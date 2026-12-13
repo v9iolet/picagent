@@ -1,7 +1,7 @@
-import { createWebStorageStore, type StorageLike } from "../../lib/draft-storage";
-import type { AplusDraft, AplusStudioState } from "./aplus-studio";
-
-const STORAGE_KEY = "picagent:aplus:workspace-v1";
+import { aplusPlanSchema } from "@picagent/shared/creation-schemas";
+import { type DraftScope } from "../../lib/draft-scope";
+import { createDraftPersistence, createWorkbenchStore } from "../../lib/workbench-store";
+import { newAplusDraft, type AplusDraft } from "./aplus-studio";
 
 interface AplusWorkspace {
   routeKey: string;
@@ -9,43 +9,30 @@ interface AplusWorkspace {
   draft: AplusDraft;
 }
 
-export function createAplusWorkspace(storage: StorageLike) {
-  let workspace: AplusWorkspace | null = null;
-  let batch: AplusStudioState | null = null;
+function decode(raw: unknown): AplusWorkspace | null {
+  const saved = raw as Partial<AplusWorkspace> | null;
+  if (typeof saved?.routeKey !== "string" || !Array.isArray(saved.draft?.images) ||
+      !aplusPlanSchema.safeParse(saved.draft.config).success) return null;
+  return saved as AplusWorkspace;
+}
 
-  const workspaceStorage = createWebStorageStore<AplusWorkspace>({
-    storage,
-    key: STORAGE_KEY,
-    decode(raw) {
-      const saved = raw as Partial<AplusWorkspace> | null;
-      return typeof saved?.routeKey === "string" && saved.draft?.config && Array.isArray(saved.draft.images)
-        ? saved as AplusWorkspace
-        : null;
-    },
-  });
+export function createAplusWorkspace(scope: DraftScope) {
+  const persistence = createDraftPersistence(scope, "aplus", "workspace-v1", decode);
+  const empty = (): AplusWorkspace => ({ routeKey: "new", suiteId: null, draft: newAplusDraft() });
+  const store = createWorkbenchStore(scope, "aplus", () => persistence.read() ?? empty());
 
-  function readAplusWorkspace(): AplusWorkspace | null {
-    workspace ??= workspaceStorage.read();
-    return workspace;
+  function save(value: AplusWorkspace) {
+    store.setState(value, true);
+    persistence.write(value);
   }
-
-  function saveAplusWorkspace(value: AplusWorkspace) {
-    workspace = value;
-    workspaceStorage.write(value);
+  function clear() {
+    store.setState(empty(), true);
+    persistence.remove();
   }
-
-  function readAplusBatch(suiteId: string | undefined) {
-    return batch?.suite.id === suiteId ? batch : null;
+  function trackDraft() {
+    const initial = store.getState();
+    const stored = JSON.stringify(persistence.read());
+    return () => store.getState() === initial && JSON.stringify(persistence.read()) === stored;
   }
-
-  function saveAplusBatch(state: AplusStudioState | null) {
-    batch = state;
-  }
-
-  function clearAplusWorkspace() {
-    workspace = null;
-    batch = null;
-    workspaceStorage.remove();
-  }
-  return { readAplusWorkspace, saveAplusWorkspace, readAplusBatch, saveAplusBatch, clearAplusWorkspace };
+  return { store, save, clear, trackDraft };
 }
