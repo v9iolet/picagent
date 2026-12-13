@@ -1,5 +1,6 @@
 import { studioJob, submit } from "../queue/studio-jobs.js";
-import { isTransientError, type QueueJobPayload } from "../queue/runtime.js";
+import { summarizeViralRun } from "./settle.js";
+import { defaultReconcileAgeMs, isTransientError, type QueueJobPayload } from "../queue/runtime.js";
 import { getCurrentActor, isWorkspaceContextEnforced, runWithOwnerUserId, runWithRequestActor } from "../auth/request-actor.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,6 +16,10 @@ import type { PipelineRepository } from "../types.js";
 import type { createModelResolvers } from "../services/model-resolvers.js";
 import { BatchError, requiredObject, videoChannel } from "./batch-input.js";
 import { assembleViralVideoScriptPrompt, parseViralVideoScriptPlan, type ViralScriptInput } from "./scripting.js";
+
+function manualLeaseRemaining(jobKey: string) {
+  return Number(jobKey.split(":")[1]) + 180_000 - Date.now();
+}
 
 const MAX_QUERY_ATTEMPTS = 6;
 const MAX_DOWNLOAD_ATTEMPTS = 3;
@@ -59,22 +64,11 @@ export function createViralPipeline(s: {
   // Preserve a final query when the configured interval exceeds the entire window.
   const interval = configuredInterval < timeout ? configuredInterval : Math.max(1, Math.floor(timeout / 3));
 
-  async function summarize(suiteId: string) {
-    const run = await runs.getLatestRun(suiteId);
-    if (!run || run.status !== "running") return;
-    const tasks = await repo.listTasks(suiteId);
-    const versions = await Promise.all(tasks.map(t => repo.listVersions(t.id)));
-    if (!tasks.length || versions.flat().some(v => v.status === "pending" || v.status === "running")) return;
-    const success = versions.filter(rows => rows.some(v => v.status === "completed")).length;
-    const status = success === tasks.length ? "completed" : success ? "partial_failed" : "failed";
-    await runs.updateRun(run.id, { status, currentPhase: status === "completed" ? "done" : "video_generating",
-      completedAt: now(), errorCode: success === tasks.length ? null : "VIDEO_GENERATION_FAILED",
-      errorMessage: success === tasks.length ? null : "部分或全部任务生成失败，请查看任务卡" }, run);
-  }
+  const summarize = (suiteId: string) => summarizeViralRun(suiteId, repo, runs);
 
   async function failVersion(v: ViralVersion, error: unknown) {
     const code = error && typeof error === "object" && "code" in error ? String(error.code) : "VIDEO_GENERATION_FAILED";
-    await repo.finishVersion({ ...v, status: "failed", errorCode: code, errorMessage: error instanceof Error ? error.message : "视频生成失败", completedAt: now() });
+    await repo.finishVersion({ ...v, status: "failed", errorCode: code, errorMessage: error instanceof Error ? error.message : "视频生成失败", completedAt: now() }, v.status);
     await summarize(v.suiteId);
   }
 
@@ -104,14 +98,16 @@ export function createViralPipeline(s: {
   async function recover(v: ViralVersion, delayMs = 0) {
     const key = await repo.pollKey(v.id);
     const jobKey = key?.replace(/^active:/, "");
-    if (jobKey && await s.jobs.queue.hasPendingJob("video-poll", jobKey)) return;
-    if (jobKey?.startsWith("manual:")) {
+    const state = jobKey && await s.jobs.queue.jobState("video-poll", jobKey);
+    if (state === "pending") return;
+    // BullMQ retains terminal jobs and silently ignores adds with the same id.
+    const remaining = jobKey?.startsWith("manual:") ? manualLeaseRemaining(jobKey) : 0;
+    if (jobKey && state === "missing" && remaining > 0) {
       // Another API instance may still be servicing the synchronous request.
       // Reuse its key and allow the normal poll lock window before taking over.
       const job = studioJob("video-poll", "viral-poll", v.taskId, v.suiteId, v.id);
       job.data.idempotencyKey = jobKey;
-      const remaining = Number(jobKey.split(":")[1]) + 180_000 - Date.now();
-      await s.jobs.queue.enqueueDelayed(job.queue, job.name, job.data, Math.max(0, remaining));
+      await s.jobs.queue.enqueueDelayed(job.queue, job.name, job.data, remaining);
       return;
     }
     await schedule(v, key, delayMs);
@@ -172,8 +168,11 @@ export function createViralPipeline(s: {
   s.jobs.register("viral-poll", async data => {
     const v = await version(data);
     if (!v) return;
-    if (v.status !== "running" || !v.providerTaskId) return summarize(v.suiteId);
+    if (v.status !== "running" || !v.providerTaskId?.trim()) return summarize(v.suiteId);
     const active = "active:" + data.idempotencyKey;
+    // A manual lease is now expired and refresh may race the takeover.
+    // Switch to a normal queue cursor by CAS before querying or downloading.
+    if (data.idempotencyKey.startsWith("manual:")) return schedule(v, active, 0);
     // A stalled job may be redelivered with its original id.
     if (!await repo.changePollKey(v.id, data.idempotencyKey, active) && await repo.pollKey(v.id) !== active) return;
     await poll(v, active, Number(data.idempotencyKey.split(":").at(-1)));
@@ -197,18 +196,61 @@ export function createViralPipeline(s: {
     }
   }
 
-  const enqueue = async (v: ViralVersion) => {
-    await submit(s.jobs.queue, studioJob("video-submit", "viral-submit", v.taskId, v.suiteId, v.id));
-  };
+  const submissionJob = (v: ViralVersion) => studioJob("video-submit", "viral-submit", v.taskId, v.suiteId, v.id);
+  const enqueue = (v: ViralVersion) => submit(s.jobs.queue, submissionJob(v));
+  const receiptKey = (v: ViralVersion) => `viral-videos/${v.suiteId}/${v.taskId}/v${v.versionNo}.submission.json`;
+  const unknownSubmission = () => new BatchError("VIDEO_SUBMISSION_UNKNOWN", "上次提交结果未知，请核对上游任务");
+
+  async function readReceipt(v: ViralVersion): Promise<ViralVersion | null> {
+    const saved = await storage.get(receiptKey(v)).catch(error => {
+      if (error instanceof Error && error.message === "OBJECT_NOT_FOUND") return null;
+      throw error;
+    });
+    if (!saved) return null;
+    let receipt;
+    try {
+      receipt = JSON.parse(saved.bytes.toString("utf8"));
+    } catch {
+      return null;
+    }
+    if (typeof receipt?.providerTaskId !== "string" || !receipt.providerTaskId.trim()) return null;
+    const { providerTaskId, renderedPrompt, modelId, channelSnapshot, submittedAt } = receipt;
+    return { ...v, status: "running", providerTaskId, renderedPrompt, modelId, channelSnapshot, submittedAt };
+  }
+
+  async function resume(v: ViralVersion) {
+    if (v.status === "running" && v.providerTaskId?.trim()) return recover(v);
+    if (v.status !== "pending" || await s.jobs.queue.hasPendingJob("video-submit", submissionJob(v).data.idempotencyKey)) return;
+    // Only claimed submissions are returned here. A storage outage must never
+    // be interpreted as proof that the provider did not accept the request.
+    let saved;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        saved = await readReceipt(v);
+        break;
+      } catch (err) {
+        if (attempt >= 2 || !isTransientError(err)) throw err;
+        await delay(100 * 2 ** attempt);
+      }
+    }
+    if (!saved) {
+      const cutoff = Date.now() - (s.jobs.queue.maxAgeMs ?? defaultReconcileAgeMs);
+      if (Date.parse(v.createdAt ?? "") < cutoff) await failVersion(v, unknownSubmission());
+      return;
+    }
+    await persistSubmission(saved);
+    await schedule(saved, null, 0);
+    await storage.delete(receiptKey(v)).catch(() => {});
+  }
 
   s.jobs.register("viral-submit", async (data, attempt) => {
     const v = await version(data);
     if (!v) return;
     // A crash between writing the provider id and scheduling the first poll
     // needs only the missing poll, even if this submit is redelivered.
-    if (v.status === "running" && v.providerTaskId) return recover(v, interval);
+    if (v.status === "running" && v.providerTaskId?.trim()) return recover(v, interval);
     if (v.status !== "pending") return summarize(v.suiteId);
-    const receipt = `viral-videos/${v.suiteId}/${v.taskId}/v${v.versionNo}.submission.json`;
+    const receipt = receiptKey(v);
     let submitted: ViralVersion;
     const claimed = await repo.claimSubmission(v.id, true);
     let sent = false;
@@ -216,12 +258,9 @@ export function createViralPipeline(s: {
       if (!claimed) {
         // A durable fallback receipt is written only during a database outage.
         // Without a receipt the outcome is ambiguous; never resubmit.
-        const saved = await storage.get(receipt).catch(error => {
-          if (error instanceof Error && error.message === "OBJECT_NOT_FOUND") return null;
-          throw error;
-        });
-        if (!saved) throw new BatchError("VIDEO_SUBMISSION_UNKNOWN", "上次提交结果未知，请核对上游任务");
-        submitted = { ...v, ...JSON.parse(saved.bytes.toString("utf8")) };
+        const saved = await readReceipt(v);
+        if (!saved) throw unknownSubmission();
+        submitted = saved;
       } else {
         const batch = await repo.getBatch(v.suiteId);
         if (!batch) throw new BatchError("NOT_FOUND", "批次不存在");
@@ -244,6 +283,8 @@ export function createViralPipeline(s: {
     } catch (err) {
       // An ambiguous network timeout after sending could already be billable.
       const status = asRecord(err).status;
+      // Keep the claim for startup reconciliation even after the final read retry.
+      if (!claimed && isTransientError(err)) throw err;
       if (!attempt.last && isTransientError(err) && (!sent || status === 429 || status === 503)) {
         if (claimed) await repo.claimSubmission(v.id, false);
         throw err;
@@ -340,8 +381,12 @@ export function createViralPipeline(s: {
     },
     async refresh(v: ViralVersion) {
       const previous = await repo.pollKey(v.id);
+      const lockedJob = previous?.startsWith("active:") ? previous.slice("active:".length) : null;
+      const locked = lockedJob?.startsWith("manual:")
+        ? manualLeaseRemaining(lockedJob) > 0
+        : lockedJob && await s.jobs.queue.hasPendingJob("video-poll", lockedJob);
       const active = `active:manual:${Date.now()}:${randomUUID()}:0`;
-      if (previous?.startsWith("active:") || !await repo.changePollKey(v.id, previous, active)) {
+      if (locked || !await repo.changePollKey(v.id, previous, active)) {
         throw new BatchError("INVALID_VIDEO_SYNC", "当前版本正在同步", 409);
       }
       try {
@@ -353,11 +398,10 @@ export function createViralPipeline(s: {
       return (await repo.listVersions(v.taskId)).find(row => row.id === v.id);
     },
     async resumeInFlightViralVideoTasks() {
-      for (const v of await repo.listInFlightVersions(deps.repository)) {
-        if (v.status !== "running" || !v.providerTaskId?.trim()) continue;
-        if (v.ownerUserId) await runWithOwnerUserId(v.ownerUserId, () => recover(v));
+      for (const v of await repo.listInFlightVersions(deps.repository, true)) {
+        if (v.ownerUserId) await runWithOwnerUserId(v.ownerUserId, () => resume(v));
         else if (!deps.authService && !isWorkspaceContextEnforced()) {
-          await runWithRequestActor({ kind: "offline_test" }, () => recover(v));
+          await runWithRequestActor({ kind: "offline_test" }, () => resume(v));
         }
       }
     },

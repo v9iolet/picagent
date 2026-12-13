@@ -221,22 +221,23 @@ export class PostgresViralVideoRepository extends PostgresHookRepository impleme
       rendered_prompt=$3,channel_snapshot_json=$4,model_id=$5,submitted_at=$6 WHERE id=$1 AND status='pending'`,
       [v.id,v.providerTaskId,v.renderedPrompt,v.channelSnapshot,v.modelId,v.submittedAt]);
   }
-  async finishVersion(v: ViralVersion) {
+  async finishVersion(v: ViralVersion, expected?: ViralVersion["status"]) {
     await this.pool.query(`WITH finished AS (
       UPDATE suite_workbench.viral_video_versions SET status=$2,video_object_key=$3,mime_type=$4,byte_size=$5,
         completed_at=$6,error_code=$7,error_message=$8 WHERE id=$1 AND status IN ('pending','running')
-        RETURNING id,task_id,status
+        AND ($9::text IS NULL OR status=$9) RETURNING id,task_id,status
       ) UPDATE suite_workbench.viral_video_tasks t SET current_version_id=f.id FROM finished f
         WHERE t.id=f.task_id AND f.status='completed'`,
-      [v.id,v.status,v.videoObjectKey,v.mimeType,v.byteSize,v.completedAt,v.errorCode,v.errorMessage]);
+      [v.id,v.status,v.videoObjectKey,v.mimeType,v.byteSize,v.completedAt,v.errorCode,v.errorMessage,expected]);
   }
   async setCurrentVersion(taskId: string, versionId: string) {
     const result = await this.pool.query(`UPDATE suite_workbench.viral_video_tasks t SET current_version_id=v.id
       FROM suite_workbench.viral_video_versions v WHERE t.id=$1 AND v.id=$2 AND v.task_id=t.id AND v.status='completed'`, [taskId,versionId]);
     return result.rowCount === 1;
   }
-  listInFlightVersions() {
-    return this.readVersions(`status='running' AND btrim(provider_task_id)<>'' AND suite_id IN
+  listInFlightVersions(_suites?: BatchStart["suites"], includeClaimed = false) {
+    return this.readVersions(`((status='running' AND btrim(provider_task_id)<>'')
+      ${includeClaimed ? "OR (status='pending' AND submission_claimed)" : ""}) AND suite_id IN
       (SELECT id FROM suite_workbench.suites WHERE origin='viral_video' AND deleted_at IS NULL)`, [], true);
   }
   async getFeedSummary(suiteId: string) {

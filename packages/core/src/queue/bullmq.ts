@@ -111,9 +111,16 @@ export class BullMQQueueAdapter implements QueueRuntime {
     return metrics;
   }
 
-  async hasPendingJob(name: QueueName, key: string) {
+  get maxAgeMs() { return this.config.maxAgeMs; }
+
+  async jobState(name: QueueName, key: string) {
     const state = await this.queues[name].getJobState(queueJobId(key));
-    return !["unknown", "failed", "completed"].includes(state);
+    if (state === "unknown") return "missing" as const;
+    return state === "completed" || state === "failed" ? "terminal" as const : "pending" as const;
+  }
+
+  async hasPendingJob(name: QueueName, key: string) {
+    return await this.jobState(name, key) === "pending";
   }
 
   async close() {

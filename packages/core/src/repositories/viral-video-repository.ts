@@ -104,9 +104,9 @@ export interface ViralVideoRepository extends HookRepository {
   pollKey(id: string): Promise<string | null>;
   changePollKey(id: string, previous: string | null, next: string): Promise<boolean>;
   markSubmitted(version: ViralVersion): Promise<void>;
-  finishVersion(version: ViralVersion): Promise<void>;
+  finishVersion(version: ViralVersion, expected?: ViralVersion["status"]): Promise<void>;
   setCurrentVersion(taskId: string, versionId: string): Promise<boolean>;
-  listInFlightVersions(suites: SuiteRepository): Promise<ViralVersion[]>;
+  listInFlightVersions(suites: SuiteRepository, includeClaimed?: boolean): Promise<ViralVersion[]>;
   getFeedSummary(suiteId: string): Promise<ViralFeedSummary>;
 }
 

@@ -197,9 +197,9 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
       channelSnapshot: structuredClone(v.channelSnapshot), modelId: v.modelId, submittedAt: v.submittedAt,
     });
   }
-  async finishVersion(v: ViralVersion) {
+  async finishVersion(v: ViralVersion, expected?: ViralVersion["status"]) {
     const row = this.versions.get(v.id);
-    if (!row || !["running", "pending"].includes(row.status)) return;
+    if (!row || (expected && row.status !== expected) || !["running", "pending"].includes(row.status)) return;
     Object.assign(row, {status: v.status, videoObjectKey: v.videoObjectKey ?? null, mimeType: v.mimeType ?? null,
       byteSize: v.byteSize ?? null, completedAt: v.completedAt, errorCode: v.errorCode ?? null, errorMessage: v.errorMessage ?? null});
     if (v.status === "completed") this.tasks.get(row.taskId)!.currentVersionId = v.id;
@@ -210,8 +210,9 @@ export class MemoryViralVideoRepository extends MemoryHookRepository implements 
     this.tasks.get(taskId)!.currentVersionId = versionId;
     return true;
   }
-  async listInFlightVersions(suites: BatchStart["suites"]) {
-    const active = [...this.versions.values()].filter(v => v.status === "running" && v.providerTaskId?.trim());
+  async listInFlightVersions(suites: BatchStart["suites"], includeClaimed = false) {
+    const active = [...this.versions.values()].filter(v => (v.status === "running" && v.providerTaskId?.trim()) ||
+      (includeClaimed && v.status === "pending" && this.claims.has(v.id)));
     const visible = new Set<string>();
     for (const id of new Set(active.map(v => v.suiteId))) {
       const owner = this.batchOwners.get(id);

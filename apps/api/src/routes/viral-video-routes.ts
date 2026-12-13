@@ -131,7 +131,7 @@ export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices
       const rows = await repo.listVersions(task.id);
       const v = rows.find(row => row.id === p.versionId);
       if (!v) continue;
-      if (!v.providerTaskId || v !== rows.at(-1)) return fail("INVALID_VIDEO_SYNC", 409);
+      if (!v.providerTaskId?.trim() || v !== rows.at(-1)) return fail("INVALID_VIDEO_SYNC", 409);
       if (v.status === "completed") return ok(v);
       if (v.status === "failed") {
         await requireOriginalChannel(v);

@@ -115,9 +115,14 @@ export class InlineTestQueueAdapter implements QueueRuntime {
     return metrics;
   }
 
-  async hasPendingJob(name: QueueName, key: string) {
+  async jobState(name: QueueName, key: string) {
     const job = this.jobs.get(name + "/" + queueJobId(key));
-    return !!job && job.state !== "completed" && job.state !== "failed";
+    if (!job) return "missing" as const;
+    return job.state === "completed" || job.state === "failed" ? "terminal" as const : "pending" as const;
+  }
+
+  async hasPendingJob(name: QueueName, key: string) {
+    return await this.jobState(name, key) === "pending";
   }
 
   async close() {

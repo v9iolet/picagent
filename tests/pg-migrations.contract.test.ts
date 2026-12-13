@@ -4236,3 +4236,60 @@ test("创作工作台、视频素材及编辑幂等键按 PG 工作区隔离", {
   const { exerciseStudioIsolation } = await import("./studio-isolation-fixture.js");
   await withConcurrentMigratedSchemas(({ pool }) => exerciseStudioIsolation(pool));
 });
+
+test("BullMQ checks the exact script and submit jobs before settling stale video orphans", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const suites = new PostgresSuiteRepository(pool);
+    const runs = new PostgresPipelineRepository(pool);
+    const videos = new PostgresViralVideoRepository(pool);
+    const stale = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    const script = await suites.createSuite("编剧", undefined, "viral_video");
+    const { run } = await runs.createRun({ ...runningPipeline(script.id), currentPhase: "viral_scripting",
+      resumeCount: 3, updatedAt: stale });
+    async function batch(claimed: boolean, aged: boolean) {
+      const suite = await suites.createSuite("视频", undefined, "viral_video");
+      await runs.createRun({ ...runningPipeline(suite.id), currentPhase: "video_generating", updatedAt: stale });
+      const { version } = await exerciseViralBatch(videos, suite.id, true);
+      const [, task] = await videos.listTasks(suite.id);
+      const id = randomUUID();
+      await videos.addVersion({ ...version, id, taskId: task.id, status: "pending" });
+      if (claimed) assert.ok(await videos.claimSubmission(id, true));
+      if (aged) await pool.query("UPDATE suite_workbench.viral_video_versions SET created_at=$2 WHERE id=$1", [id, stale]);
+      return {
+        key: `viral-submit:${task.id}:${id}`,
+        version: async () => (await videos.listVersions(task.id))[0],
+        status: async () => (await runs.getLatestRun(suite.id))?.status,
+      };
+    }
+    const queued = await batch(false, true);
+    const orphan = await batch(false, true);
+    const claimed = await batch(true, true);
+    const fresh = await batch(true, false);
+    const seen: string[] = [];
+    const scriptKey = "viral-script:" + run.id + ":3";
+    await runMigrations(pool, { recoverStaleAttempts: true, queueMode: "bullmq", maxAgeMs: 60_000,
+      pending: async (lane, key) => {
+        seen.push(lane + "/" + key);
+        return key === scriptKey || key === queued.key;
+      } });
+    assert.deepEqual(seen.sort(), ["llm-plan/" + scriptKey, "video-submit/" + queued.key, "video-submit/" + orphan.key].sort());
+    assert.equal((await runs.getRun(run.id))?.status, "running");
+    assert.equal(await queued.status(), "running");
+    assert.equal((await orphan.version()).errorCode, "GENERATION_INTERRUPTED");
+    assert.equal(await orphan.status(), "partial_failed");
+    assert.equal((await claimed.version()).status, "pending");
+    const app = createSuiteStudioApp({ repository: suites, storage: new MemoryStorage(),
+      pipelineRepository: runs, viralVideoRepository: videos });
+    try {
+      await app.resumeInFlightViralVideoTasks();
+      assert.equal((await claimed.version()).errorCode, "VIDEO_SUBMISSION_UNKNOWN");
+      assert.equal(await claimed.status(), "partial_failed");
+      assert.equal((await fresh.version()).status, "pending");
+      assert.equal(await fresh.status(), "running");
+    } finally { await app.dispose(); }
+    await runMigrations(pool, { recoverStaleAttempts: true, queueMode: "bullmq", pending: async () => false });
+    assert.equal((await runs.getRun(run.id))?.errorCode, "PIPELINE_INTERRUPTED");
+    assert.equal(await queued.status(), "partial_failed");
+    assert.equal((await fresh.version()).status, "pending");
+  });
+});

@@ -541,7 +541,7 @@ async function videoFixture(t: TestContext, timeout = 6000, interval = 240) {
   const version = async () => (await repo.listVersions((await repo.listTasks(suiteId))[0].id))[0];
   const metrics = async () => (await producer.getQueueMetrics())["video-poll"];
   return { ...queues, worker, app, start, plan, received, repo, storage, image, movie, requestId,
-    owner: actor.userId, status, version, metrics, interval };
+    videoProvider, reader, owner: actor.userId, status, version, metrics, interval };
 }
 
 test("viral script → paid submit → short delayed polls survive worker replacement and persist one MP4", { skip }, async t => {
@@ -662,4 +662,117 @@ test("two workers enforce the global video-submit limit", { skip }, async t => {
     release.resolve();
     await next.close();
   }
+});
+
+test("a retained failed manual takeover cannot swallow the replacement poll on restart", { skip }, async t => {
+  const f = await videoFixture(t, 15_000, 10_000);
+  await f.start(f.worker);
+  await until(async () => (await f.metrics()).delayed === 1);
+  const v = await f.version();
+  const manual = `manual:${Date.now()}:${randomUUID()}:0`;
+  assert.ok(await f.repo.changePollKey(v.id, await f.repo.pollKey(v.id), "active:" + manual));
+  const change = t.mock.method(f.repo, "changePollKey", async () => { throw new Error("fetch failed"); });
+  await f.producer.enqueue("video-poll", "viral-poll", {
+    ...payload(manual), ownerUserId: f.owner, jobId: v.taskId, suiteId: v.suiteId, versionId: v.id,
+  });
+  await until(async () => (await f.metrics()).failed === 1);
+  await f.worker.close();
+  assert.equal(change.mock.callCount(), 3);
+  change.mock.restore();
+  const replacement = await BullMQQueueAdapter.connect(f.config);
+  try {
+    f.received.pending = false;
+    await f.app.resumeInFlightViralVideoTasks();
+    const next = await f.repo.pollKey(v.id);
+    assert.ok(next?.startsWith("viral-poll:"));
+    assert.equal(await f.producer.jobState("video-poll", manual), "terminal");
+    assert.equal((await f.metrics()).waiting, 1);
+    await f.start(replacement);
+    await until(async () => await f.status() === "completed");
+    assert.deepEqual([f.received.submits, f.received.queries.length, f.received.downloads], [1, 1, 1]);
+  } finally { await replacement.close(); }
+});
+
+test("manual refresh respects live leases and takes over expired or missing active polls", { skip }, async t => {
+  const f = await videoFixture(t, 15_000, 10_000);
+  await f.start(f.worker);
+  await until(async () => (await f.metrics()).delayed === 1);
+  await f.worker.close();
+  const v = await f.version();
+  const url = `/api/viral-video/${v.suiteId}/versions/${v.id}/sync`;
+  const refresh = () => f.app.fastify.inject({ method: "POST", url, headers: f.reader });
+  const lock = async (key: string) => assert.ok(await f.repo.changePollKey(v.id, await f.repo.pollKey(v.id), "active:" + key));
+  await lock((await f.repo.pollKey(v.id))!);
+  assert.equal((await refresh()).statusCode, 409);
+  await lock(`manual:${Date.now()}:${randomUUID()}:0`);
+  await f.app.resumeInFlightViralVideoTasks();
+  assert.equal((await f.metrics()).delayed, 2);
+  assert.equal((await refresh()).statusCode, 409);
+  assert.equal(f.received.queries.length, 0);
+  await lock(`manual:${Date.now() - 181_000}:${randomUUID()}:0`);
+  assert.equal((await refresh()).statusCode, 200);
+  assert.ok((await f.repo.pollKey(v.id))?.startsWith("viral-poll:"));
+  assert.equal((await f.metrics()).delayed, 3);
+  await lock(`viral-poll:${v.id}:${randomUUID()}:0`);
+  f.received.pending = false;
+  const response = await refresh();
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json().data.status, "completed");
+  assert.deepEqual([f.received.submits, f.received.queries.length, f.received.downloads], [1, 2, 1]);
+});
+
+test("startup consumes a paid receipt after all submission retries fail without billing twice", { skip }, async t => {
+  const f = await videoFixture(t, 15_000);
+  const mark = t.mock.method(f.repo, "markSubmitted", async () => { throw new Error("database unavailable"); });
+  await f.start(f.worker);
+  await until(async () => (await f.producer.getQueueMetrics())["video-submit"].failed === 1);
+  await f.worker.close();
+  const v = await f.version();
+  const key = `viral-videos/${v.suiteId}/${v.taskId}/v1.submission.json`;
+  assert.ok(await f.storage.stat(key));
+  assert.equal(v.status, "pending");
+  assert.equal(mark.mock.callCount(), 12);
+  mark.mock.restore();
+  const get = f.storage.get.bind(f.storage);
+  let reads = 0;
+  t.mock.method(f.storage, "get", async (name: string) => {
+    if (name === key && ++reads === 1) throw Object.assign(new Error("read failed"), { code: "OBJECT_READ_TIMEOUT" });
+    return get(name);
+  });
+  const replacement = await BullMQQueueAdapter.connect(f.config);
+  try {
+    f.received.pending = false;
+    await f.start(replacement);
+    await until(async () => await f.status() === "completed");
+    assert.equal((await f.version()).providerTaskId, "paid");
+    assert.equal(await f.storage.stat(key), null);
+    assert.deepEqual([reads, f.received.submits, f.received.queries.length, f.received.downloads], [2, 1, 1, 1]);
+    assert.ok(f.received.owners.every(owner => owner === f.owner));
+  } finally { await replacement.close(); }
+});
+
+test("a worker taking over an expired manual lease excludes refresh during the provider query", { skip }, async t => {
+  const f = await videoFixture(t, 15_000, 10_000);
+  await f.start(f.worker);
+  await until(async () => (await f.metrics()).delayed === 1);
+  const v = await f.version();
+  const manual = `manual:${Date.now() - 181_000}:${randomUUID()}:0`;
+  assert.ok(await f.repo.changePollKey(v.id, await f.repo.pollKey(v.id), "active:" + manual));
+  const release = Promise.withResolvers<void>();
+  let queries = 0;
+  t.mock.method(f.videoProvider, "queryTask", async () => {
+    if (++queries === 1) await release.promise;
+    return { status: "completed" };
+  });
+  try {
+    await f.producer.enqueue("video-poll", "viral-poll", {
+      ...payload(manual), ownerUserId: f.owner, jobId: v.taskId, suiteId: v.suiteId, versionId: v.id,
+    });
+    await until(async () => queries === 1);
+    const url = `/api/viral-video/${v.suiteId}/versions/${v.id}/sync`;
+    const response = await f.app.fastify.inject({ method: "POST", url, headers: f.reader });
+    assert.equal(response.statusCode, 409);
+  } finally { release.resolve(); }
+  await until(async () => await f.status() === "completed");
+  assert.deepEqual([queries, f.received.downloads], [1, 1]);
 });
