@@ -1,3 +1,4 @@
+import { injectApi } from "./offline-http.mjs";
 // Run with: pnpm exec tsx --conditions=development --test tests/browser-suite-studio.mjs (no DB, credentials, or external requests).
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -204,32 +205,9 @@ async function offlineStudio(structureTemplate = "general-structure-plan-groups.
               const data = [];
               for await (const chunk of req) data.push(chunk);
               const buf = Buffer.concat(data);
-              const upload = path.match(/^\/api\/suites\/([^/]+)\/input-images$/),
-                input = path.match(
-                  /^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/preview\/(original|thumbnail)$/,
-                ),
-                task = path.match(/^\/api\/suite-tasks\/([^/]+)\/versions\/([^/]+)\/preview$/);
               let r;
-              const edited = path.match(/^\/api\/image-editor\/tasks\/([^/]+)\/versions\/([^/]+)\/preview$/);
-              if (upload && req.method === "POST") {
-                const form = await new Response(buf, {
-                  headers: { "content-type": req.headers["content-type"] },
-                }).formData();
-                const file = form.get("file");
-                r = await app.upload(upload[1], {
-                  filename: file.name,
-                  mimeType: file.type,
-                  bytes: Buffer.from(await file.arrayBuffer()),
-                  idempotencyKey: req.headers["idempotency-key"],
-                });
-              } else if (input) r = await app.preview(input[1], input[2], input[3]);
-              else if (task) r = await app.previewTaskVersion(task[1], task[2]);
-              else if (edited) {
-                const version = (await editorRepository.listVersions(edited[1])).find(
-                  (v) => v.id === edited[2],
-                );
-                const obj = await storage.get(version.objectKey);
-                r = { status: 200, raw: obj.bytes, headers: { "content-type": obj.contentType } };
+              if (path.includes("/preview/") || path.endsWith("/preview") || path.endsWith("/input-images")) {
+                r = await injectApi(app, req, buf);
               } else {
                 const body = buf.length ? JSON.parse(buf.toString()) : undefined;
                 calls.push({ path, method: req.method, body });
@@ -241,7 +219,7 @@ async function offlineStudio(structureTemplate = "general-structure-plan-groups.
                 }
                 r = path.startsWith("/api/model-settings")
                   ? { status: 200, body: { data: settings } }
-                  : await app.request(req.method, path, { headers: req.headers, body });
+                  : await injectApi(app, req, buf);
               }
               res.writeHead(r.status, r.raw ? r.headers : { "Content-Type": "application/json" });
               res.end(r.raw ?? JSON.stringify(r.body));

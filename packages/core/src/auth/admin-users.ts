@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
 import { AuthError } from "../errors/auth.js";
-import { normalizeUuid, parsePagination } from "../http/validators.js";
+import { normalizeUuid } from "../http/validators.js";
 import { accountNames } from "./account-input.js";
 import { normalizedEmail, validPassword } from "./email-code.js";
 import { hashPassword } from "./password.js";
@@ -26,17 +26,9 @@ function adminActor() {
 export class AdminUsersService {
   constructor(private repo: AuthRepository, private now: () => Date) {}
 
-  list(params: URLSearchParams, usage: ReadMemoryUsage) {
+  list(params: Omit<UserListQuery, "id">, usage: ReadMemoryUsage) {
     adminActor();
-    const role = params.get("role") ?? "all";
-    const status = params.get("status") ?? "regular";
-    const pagination = parsePagination(params, { mode: "page", defaultLimit: 20 });
-    if ((role !== "all" && role !== "user" && role !== "admin") ||
-        (status !== "regular" && status !== "all" && status !== "active" && status !== "disabled" && status !== "deleted") ||
-        !pagination) throw new AuthError("INVALID_AUTH_INPUT");
-    const { limit: pageSize, offset } = pagination;
-    const page = 1 + offset / pageSize;
-    return this.repo.listAdminUsers({ query: params.get("query")?.trim() ?? "", role, status, page, pageSize }, this.now(), usage);
+    return this.repo.listAdminUsers(params, this.now(), usage);
   }
 
   private async summary(tx: AuthRepository, id: string, now: Date, usage: ReadMemoryUsage) {

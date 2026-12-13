@@ -8,5 +8,8 @@
       "development": "./src/*.ts",
       "default": "./dist/*.js"
     }
+  },
+  "dependencies": {
+    "zod": "4.6.7"
   }
 }

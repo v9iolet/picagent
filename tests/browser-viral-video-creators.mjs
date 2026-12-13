@@ -1,3 +1,4 @@
+import { fulfillApi } from "./offline-http.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright";
@@ -19,10 +20,7 @@ test("Chromium 出镜达人选择、跨市场置顶、生成、上传和管理�
   await page.route("**/creator-harness", route => route.fulfill({ contentType: "text/html",
     body: '<main id="root"></main><script type="module" src="/tests/viral-video-creator-harness.tsx"></script>' }));
   await page.route(url => url.pathname.startsWith("/api/"), async route => {
-    const req = route.request();
-    const url = new URL(req.url());
-    const response = await app.request(req.method(), url.pathname + url.search, { body: req.postDataJSON() });
-    await route.fulfill({ status: response.status, headers: response.headers, ...(response.raw ? { body: response.raw } : { json: response.body }) });
+    return fulfillApi(app, route);
   });
   await page.goto(vite.resolvedUrls.local[0] + "creator-harness");
   const sizes = await page.evaluate(() => Promise.all(Array.from({ length: 22 }, async (_, i) => {

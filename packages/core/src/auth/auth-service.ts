@@ -74,7 +74,7 @@ export interface LoginInput {
 
 export type LoginResult =
   | { ok: false; code: keyof typeof authErrorMessages; status: 400 | 401 | 403 | 429 }
-  | { ok: true; user: AuthUser; expiresAt: string; setCookie: string };
+  | { ok: true; user: AuthUser; expiresAt: string; token: string; setCookie: string };
 
 export class AuthService {
   readonly adminUsers: AdminUsersService;
@@ -198,6 +198,7 @@ export class AuthService {
       ok: true as const,
       user: publicUser(account),
       expiresAt: expiresAt.toISOString(),
+      token,
       setCookie: this.buildSessionCookie(token, input.isSecureRequest ?? false),
     };
   }
@@ -356,16 +357,26 @@ export class AuthService {
     return value && /^[0-9a-f]{64}$/.test(value) ? value : null;
   }
 
-  private cookie(value: string, maxAge: number, secureRequest: boolean) {
-    const secure = this.options.cookieSecure === "auto" ? secureRequest : this.options.cookieSecure;
+  get cookieName() { return this.options.cookieName; }
+
+  sessionCookieOptions(secureRequest: boolean, clear = false) {
+    return {
+      httpOnly: true, sameSite: "lax" as const, path: "/",
+      maxAge: clear ? 0 : this.options.sessionTtlHours * 3600,
+      secure: this.options.cookieSecure === "auto" ? secureRequest : this.options.cookieSecure,
+    };
+  }
+
+  private cookie(value: string, clear: boolean, secureRequest: boolean) {
+    const { secure, maxAge } = this.sessionCookieOptions(secureRequest, clear);
     return `${this.options.cookieName}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure ? "; Secure" : ""}`;
   }
 
   buildSessionCookie(token: string, secureRequest: boolean): string {
-    return this.cookie(token, this.options.sessionTtlHours * 3600, secureRequest);
+    return this.cookie(token, false, secureRequest);
   }
 
   buildClearCookie(secureRequest: boolean): string {
-    return this.cookie("", 0, secureRequest);
+    return this.cookie("", true, secureRequest);
   }
 }

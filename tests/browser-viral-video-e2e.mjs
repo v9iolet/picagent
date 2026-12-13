@@ -1,7 +1,7 @@
+import { forwardApi } from "./offline-http.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { buffer } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { chromium } from "playwright";
@@ -189,15 +189,8 @@ test("从商品卡到爆款视频成片、改词对比、下载与删除批次",
                 res.end(JSON.stringify({ error: { message: "暂时不可用" } }));
                 return;
               }
-              const bytes = await buffer(req);
               const service = /\/(ai-write|creators\/generate)$/.test(req.url) ? writer : app;
-              const reply = await service.request(req.method, req.url, {
-                headers: req.headers,
-                body: bytes.length ? JSON.parse(bytes) : undefined,
-              });
-              res.writeHead(reply.status, reply.headers ?? { "content-type": "application/json" });
-              if (reply.stream) reply.stream.pipe(res);
-              else res.end(reply.raw ?? JSON.stringify(reply.body));
+              await forwardApi(service, req, res);
             } catch (err) {
               next(err);
             }

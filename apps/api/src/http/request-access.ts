@@ -1,6 +1,10 @@
 import { getCurrentActor, requireAdminActor, requireAuthenticatedActor } from "@picagent/core/auth/request-actor";
-import { publicAuthRoute } from "../routes/auth-routes.js";
 import { decodeParam } from "./router.js";
+
+const publicAuthRoutes = new Set([
+  "GET /api/auth/session", "GET /api/auth/captcha", "POST /api/auth/login", "POST /api/auth/logout",
+  "POST /api/auth/email/send-code", "POST /api/auth/register", "POST /api/auth/password/reset",
+]);
 
 export function isPromptResource(id: string): boolean {
   // The PostgreSQL library uses "prompt:" for template version resources.
@@ -11,7 +15,7 @@ export function requireRouteAccess(method: string, path: string) {
   const verb = method.toUpperCase();
   const start = path.indexOf("?");
   const pathname = start === -1 ? path : path.slice(0, start);
-  if (publicAuthRoute(verb, pathname)) return;
+  if (publicAuthRoutes.has(`${verb} ${pathname}`)) return;
   const query = new URLSearchParams(start === -1 ? "" : path.slice(start + 1));
   if (getCurrentActor().kind === "guest" && verb === "GET") {
     if (pathname === "/api/platforms") return;
@@ -22,7 +26,7 @@ export function requireRouteAccess(method: string, path: string) {
   const actor = requireAuthenticatedActor();
   if (actor.kind === "offline_test" || actor.role === "admin") return;
   const resource = /^\/api\/library\/resources\/([^/]+)/.exec(pathname);
-  if (/^\/api\/(?:admin|prompt-templates)(?:\/|$)/.test(pathname) ||
+  if (pathname === "/api/openapi.json" || /^\/api\/(?:admin|prompt-templates)(?:\/|$)/.test(pathname) ||
       (verb === "POST" && ["/api/rag/chunks/search", "/api/viral-video/creators/system"].includes(pathname)) ||
       (/^\/api\/library\/(?:assets|resources)(?:\/|$)/.test(pathname) && query.getAll("resourceType").includes("prompt_template")) ||
       (resource && isPromptResource(decodeParam(resource[1]) ?? ""))) requireAdminActor();

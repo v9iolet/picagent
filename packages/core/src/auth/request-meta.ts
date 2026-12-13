@@ -24,8 +24,12 @@ export function trustProxyFromEnv(value = process.env.AUTH_TRUST_PROXY): TrustPr
 
 const loopback = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 
+export function isLoopbackProxy(address: string) {
+  return loopback.has(address);
+}
+
 export function authRequestMeta(headers: RequestHeaders, { remoteAddress, encrypted }: ConnectionMeta, trustProxy: TrustProxy) {
-  const trusted = trustProxy === true || (trustProxy === "auto" && loopback.has(remoteAddress ?? ""));
+  const trusted = trustProxy === true || (trustProxy === "auto" && isLoopbackProxy(remoteAddress ?? ""));
   const forwardedIp = trusted ? header(headers, "x-forwarded-for")?.split(",")[0].trim() : undefined;
   return {
     ipAddress: forwardedIp || remoteAddress,

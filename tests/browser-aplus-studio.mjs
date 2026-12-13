@@ -1,3 +1,4 @@
+import { forwardApi } from "./offline-http.mjs";
 // pnpm exec tsx --conditions=development --test tests/browser-aplus-studio.mjs
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -9,7 +10,6 @@ import { createServer } from "./offline-vite.mjs";
 import { createSuiteStudioApp } from "@picagent/api/app";
 import { createImageEditorApi } from "@picagent/api/image-editor-api";
 import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
-import { dispatchInputImageUpload } from "@picagent/api/multipart";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 import { requestImageEditorEdit } from "@picagent/core/providers/image-editor-provider";
 import { MemoryPlatformRepository } from "@picagent/core/repositories/memory-platform-repository";
@@ -135,19 +135,11 @@ async function startOfflineAplus(t, { planningGate, imageGate } = {}) {
             const chunks = [];
             for await (const chunk of req) chunks.push(chunk);
             const buffer = Buffer.concat(chunks);
-            const inputPreview = path.match(/^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/preview\/(original|thumbnail)$/);
-            const uploaded = req.method === "POST"
-              ? await dispatchInputImageUpload(app, path, buffer, req.headers) : null;
-            let result = uploaded;
-            if (inputPreview) result = await app.preview(inputPreview[1], inputPreview[2], inputPreview[3]);
-            if (!result) {
-              const body = buffer.length ? JSON.parse(buffer.toString("utf8")) : undefined;
-              if (req.method === "POST" && (path === "/api/aplus" || path.endsWith("/replan"))) planningInput = body;
-              if (req.method === "POST" && path.endsWith("/confirm")) confirmations.push(body);
-              result = await app.request(req.method, path, { headers: req.headers, body });
-            }
-            res.writeHead(result.status, result.raw ? result.headers : { "content-type": "application/json" });
-            res.end(result.raw ?? JSON.stringify(result.body));
+            const body = buffer.length && req.headers["content-type"]?.includes("application/json")
+              ? JSON.parse(buffer.toString()) : undefined;
+            if (req.method === "POST" && (path === "/api/aplus" || path.endsWith("/replan"))) planningInput = body;
+            if (req.method === "POST" && path.endsWith("/confirm")) confirmations.push(body);
+            await forwardApi(app, req, res, buffer);
           } catch (error) {
             res.writeHead(500, { "content-type": "application/json" });
             res.end(JSON.stringify({ error: { message: String(error) } }));

@@ -1,89 +1,106 @@
-import { AuthError } from "@picagent/core/errors/auth";
-import { fail } from "@picagent/core/api-errors";
-import { asRecord, ok, type AppResponse } from "@picagent/core/api-response";
+import type { FastifyRequest } from "fastify";
+import { hasZodFastifySchemaValidationErrors, type FastifyPluginAsyncZod } from "fastify-type-provider-zod";
+import * as z from "zod";
+import { authUserSchema, bindEmailSchema, changePasswordSchema, loginSchema, registerSchema, resetPasswordSchema, sendCodeSchema } from "@picagent/shared/auth-schemas";
+import type { StudioDependencies } from "@picagent/core/app-dependencies";
 import type { AuthService } from "@picagent/core/auth/auth-service";
-import { authRequestMeta, type ConnectionMeta, type RequestHeaders, type TrustProxy } from "@picagent/core/auth/request-meta";
+import { AuthError } from "@picagent/core/errors/auth";
+import { notFound } from "../http/http-errors.js";
 
-type AuthHandler = (
-  service: AuthService | undefined,
-  options: ConnectionMeta & { body?: unknown; headers?: RequestHeaders },
-  trustProxy: TrustProxy,
-) => Promise<AppResponse>;
+export function sessionHeaders(request: FastifyRequest, service: AuthService) {
+  const name = service.cookieName;
+  return { cookie: name + "=" + (request.cookies[name] ?? "") };
+}
 
-const session: AuthHandler = async (service, { headers = {} }) => {
-  if (!service) return ok({ authEnabled: false, authenticated: true, user: null });
-  const snapshot = await service.authenticateHeaders(headers);
-  return ok({
-    authEnabled: true, authenticated: snapshot.authenticated, user: snapshot.user,
-    ...(snapshot.authenticated ? { expiresAt: snapshot.expiresAt } : {}),
+export const envelope = <T extends z.ZodType>(data: T) => z.object({ data, requestId: z.string() });
+const signIn = envelope(z.object({ authenticated: z.boolean(), user: authUserSchema, expiresAt: z.string() }));
+const session = envelope(z.object({
+  authEnabled: z.boolean(), authenticated: z.boolean(), user: authUserSchema.nullable(), expiresAt: z.string().optional(),
+}));
+const captcha = envelope(z.object({
+  captchaId: z.string(), imageDataUrl: z.string(), ttlSeconds: z.number(), expiresAt: z.string(),
+}));
+
+// AuthService checks account conflicts before OTP and counts malformed guesses under a row lock.
+// Defer only OTP failures to that transaction. All other schema errors stop the request.
+const transactionalOtp = {
+  attachValidation: true,
+  async preHandler(request: FastifyRequest) {
+    const error = request.validationError;
+    if (error && !(hasZodFastifySchemaValidationErrors(error) &&
+      error.validation.every((issue: { instancePath: string }) => issue.instancePath === "/emailCode"))) throw error;
+  },
+};
+
+// A coarse per-IP ceiling also covers invalid challenges, independently of the domain clock.
+const config = { rateLimit: { max: 60, timeWindow: "1 minute" } };
+
+export const registerAuthRoutes: FastifyPluginAsyncZod<{ deps: StudioDependencies }> = async (app, { deps }) => {
+  const service = deps.authService;
+  function meta(req: FastifyRequest) {
+    return { ipAddress: req.ip, userAgent: req.headers["user-agent"], isSecureRequest: req.protocol === "https" };
+  }
+  app.get("/api/health", {
+    schema: { response: { 200: envelope(z.object({ ready: z.boolean(), publicMediaStorageEnabled: z.boolean() })) } },
+  }, async req => ({
+    data: { ready: true, publicMediaStorageEnabled: deps.storage.hasPublicMediaUrl() }, requestId: req.id,
+  }));
+  app.get("/api/auth/session", { schema: { response: { 200: session } } }, async req => {
+    if (!service) return { data: { authEnabled: false, authenticated: true, user: null }, requestId: req.id };
+    const snapshot = await service.authenticateHeaders(sessionHeaders(req, service));
+    const data = {
+      authEnabled: true, authenticated: snapshot.authenticated, user: snapshot.user,
+      ...(snapshot.authenticated ? { expiresAt: snapshot.expiresAt } : {}),
+    };
+    return { data, requestId: req.id };
   });
-};
-
-const login: AuthHandler = async (service, options, trustProxy) => {
-  if (!service) return fail("NOT_FOUND", 404);
-  const { identifier, username, password, captchaId, captchaCode } = asRecord(options.body);
-  const result = await service.login({
-    identifier: typeof identifier === "string" ? identifier : undefined,
-    username: typeof username === "string" ? username : undefined,
-    password: typeof password === "string" ? password : undefined,
-    captchaId: typeof captchaId === "string" ? captchaId : undefined,
-    captchaCode: typeof captchaCode === "string" ? captchaCode : undefined,
-    ...authRequestMeta(options.headers ?? {}, options, trustProxy),
-  });
-  if (!result.ok) return fail(result.code, result.status);
-  return { ...ok({ authenticated: true, user: result.user, expiresAt: result.expiresAt }), headers: { "set-cookie": result.setCookie } };
-};
-
-const logout: AuthHandler = async (service, options, trustProxy) => {
-  const response = ok({ ok: true });
-  if (!service) return response;
-  const headers = options.headers ?? {};
-  const { isSecureRequest } = authRequestMeta(headers, options, trustProxy);
-  const clearCookie = await service.logout(headers, isSecureRequest);
-  return { ...response, headers: { "set-cookie": clearCookie } };
-};
-
-function accountRoute(
-  handle: (service: AuthService, body: Record<string, unknown>, headers: RequestHeaders, meta: ReturnType<typeof authRequestMeta>) => Promise<AppResponse>,
-): AuthHandler {
-  return async (service, options, trustProxy) => {
-    if (!service) return fail("NOT_FOUND", 404);
-    const headers = options.headers ?? {};
-    try {
-      return await handle(service, asRecord(options.body), headers, authRequestMeta(headers, options, trustProxy));
-    } catch (error) {
-      if (error instanceof AuthError) return fail(error.code, error.status, undefined, { details: error.details });
-      throw error;
+  app.post("/api/auth/logout", {
+    schema: { response: { 200: envelope(z.object({ ok: z.boolean() })) } },
+  }, async (req, reply) => {
+    if (service) {
+      const { isSecureRequest } = meta(req);
+      await service.logout(sessionHeaders(req, service), isSecureRequest);
+      reply.setCookie(service.cookieName, "", service.sessionCookieOptions(isSecureRequest, true));
     }
-  };
-}
+    return { data: { ok: true }, requestId: req.id };
+  });
 
-const protectedRoutes = new Map<string, AuthHandler>([
-  ["POST /api/auth/email/bind", accountRoute(async (service, body, headers) => ok(await service.bindEmail(body, headers)))],
-  ["POST /api/auth/password/change", accountRoute(async (service, body, headers) => ok(await service.changePassword(body, headers)))],
-]);
-
-export function protectedAuthRoute(method: string, pathname: string) {
-  return protectedRoutes.get(`${method.toUpperCase()} ${pathname}`);
-}
-
-const publicRoutes = new Map<string, AuthHandler>([
-  ["GET /api/auth/session", session],
-  ["GET /api/auth/captcha", async (service) => service ? ok(await service.createCaptcha()) : fail("NOT_FOUND", 404)],
-  ["POST /api/auth/login", login],
-  ["POST /api/auth/email/send-code", accountRoute(async (service, body, headers, meta) => ok(await service.sendCode(body, headers, meta.ipAddress)))],
-  ["POST /api/auth/password/reset", accountRoute(async (service, body) => ok(await service.resetPassword(body)))],
-  ["POST /api/auth/register", accountRoute(async (service, body, _headers, meta) => {
-    const result = await service.register(body, meta);
-    return { ...ok({ authenticated: true, user: result.user, expiresAt: result.expiresAt }, 201), headers: { "set-cookie": result.setCookie } };
-  })],
-  ["POST /api/auth/logout", logout],
-]);
-
-export function isAuthPathname(pathname: string): boolean {
-  return /^\/api\/auth(?:\/|$)/i.test(pathname);
-}
-
-export function publicAuthRoute(method: string, pathname: string) {
-  return publicRoutes.get(`${method.toUpperCase()} ${pathname}`);
-}
+  // Keep all schemas visible to offline documentation even when authentication is disabled.
+  app.addHook("onRequest", async (req, reply) => {
+    if (!service && !["/api/health", "/api/auth/session", "/api/auth/logout"].includes(req.routeOptions.url ?? "")) {
+      return notFound(req, reply);
+    }
+  });
+  app.get("/api/auth/captcha", { config, schema: { response: { 200: captcha } } }, async req => ({
+    data: await service!.createCaptcha(), requestId: req.id,
+  }));
+  app.post("/api/auth/login", { config, schema: { body: loginSchema, response: { 200: signIn } } }, async (req, reply) => {
+    const connection = meta(req);
+    const result = await service!.login({ ...req.body, ...connection });
+    if (!result.ok) throw new AuthError(result.code, result.status);
+    reply.setCookie(service!.cookieName, result.token, service!.sessionCookieOptions(connection.isSecureRequest));
+    return { data: { authenticated: true, user: result.user, expiresAt: result.expiresAt }, requestId: req.id };
+  });
+  app.post("/api/auth/register", {
+    ...transactionalOtp, config, schema: { body: registerSchema, response: { 201: signIn } },
+  }, async (req, reply) => {
+    const connection = meta(req);
+    const result = await service!.register(req.body, connection);
+    reply.setCookie(service!.cookieName, result.token, service!.sessionCookieOptions(connection.isSecureRequest));
+    return reply.code(201).send({ data: { authenticated: true, user: result.user, expiresAt: result.expiresAt }, requestId: req.id });
+  });
+  app.post("/api/auth/email/send-code", {
+    config, schema: { body: sendCodeSchema, response: { 200: envelope(z.object({ sent: z.boolean(), cooldownSeconds: z.number() })) } },
+  }, async req => ({
+    data: await service!.sendCode(req.body, sessionHeaders(req, service!), req.ip), requestId: req.id,
+  }));
+  app.post("/api/auth/password/reset", {
+    ...transactionalOtp, config, schema: { body: resetPasswordSchema, response: { 200: envelope(z.object({ reset: z.boolean() })) } },
+  }, async req => ({ data: await service!.resetPassword(req.body), requestId: req.id }));
+  app.post("/api/auth/password/change", {
+    ...transactionalOtp, config, schema: { body: changePasswordSchema, response: { 200: envelope(z.object({ changed: z.boolean() })) } },
+  }, async req => ({ data: await service!.changePassword(req.body, sessionHeaders(req, service!)), requestId: req.id }));
+  app.post("/api/auth/email/bind", {
+    ...transactionalOtp, config, schema: { body: bindEmailSchema, response: { 200: envelope(z.object({ user: authUserSchema })) } },
+  }, async req => ({ data: await service!.bindEmail(req.body, sessionHeaders(req, service!)), requestId: req.id }));
+};

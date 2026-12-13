@@ -1,3 +1,4 @@
+import { injectApi } from "./offline-http.mjs";
 // Run with: pnpm exec tsx --conditions=development --test tests/browser-replica-studio.mjs (offline, no DB or external API calls).
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -201,23 +202,9 @@ async function offlineReplicaStudio(t, gates = {}) {
               const chunks = [];
               for await (const chunk of req) chunks.push(chunk);
               const payload = Buffer.concat(chunks);
-              const libPreview = path.match(/^\/api\/library\/resources\/([^/]+)\/preview$/);
-              const reversePreview = path.match(/^\/api\/reverse-plans\/([^/]+)\/references\/([^/]+)\/preview(?:\/(original|thumbnail))?$/);
-              const versionPreview = path.match(/^\/api\/suite-tasks\/([^/]+)\/versions\/([^/]+)\/preview$/);
-              const editedPreview = path.match(/^\/api\/image-editor\/tasks\/([^/]+)\/versions\/([^/]+)\/preview$/);
               let result;
-              if (libPreview) {
-                result = await api.previewLibraryResource(libPreview[1]);
-              } else if (reversePreview) {
-                result = await api.previewReverseReference(reversePreview[1], reversePreview[2], reversePreview[3] ?? "thumbnail");
-              } else if (versionPreview) {
-                result = await api.previewTaskVersion(versionPreview[1], versionPreview[2]);
-              } else if (editedPreview) {
-                const version = (await editorRepository.listVersions(editedPreview[1])).find(
-                  (v) => v.id === editedPreview[2],
-                );
-                const obj = await storage.get(version.objectKey);
-                result = { status: 200, raw: obj.bytes, headers: { "content-type": obj.contentType } };
+              if (path.includes("/preview/") || path.endsWith("/preview")) {
+                result = await injectApi(api, req, payload);
               } else if (path === "/api/model-settings") {
                 result = { status: 200, body: { data: settings } };
               } else {
@@ -229,7 +216,7 @@ async function offlineReplicaStudio(t, gates = {}) {
                 if (req.method === "POST" && path === "/api/replicas" && gates.shouldFailCreate?.(body)) {
                   result = { status: 500, body: { error: { code: "REPLICA_CREATE_FAILED", message: "模拟提交失败" } } };
                 } else {
-                  result = await api.request(req.method, path, { headers: req.headers, body });
+                  result = await injectApi(api, req, payload);
                 }
               }
               res.writeHead(result.status, result.raw ? result.headers : { "Content-Type": "application/json" });

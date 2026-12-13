@@ -23,43 +23,32 @@ export const VIRAL_HOOK_UPLOAD_BODY_MAX_BYTES = 61 * 1024 ** 2;
 
 export const VIRAL_BATCH_BODY_MAX_BYTES = VIRAL_AI_WRITE_BODY_MAX_BYTES;
 
-const SUITE_INPUT_IMAGE_UPLOAD_RE = /^\/api\/suites\/[^/]+\/input-images$/;
-const LISTING_INPUT_IMAGE_UPLOAD_RE = /^\/api\/listing-copies\/[^/]+\/input-images$/;
-const IMAGE_EDITOR_OPERATION_RE = /^\/api\/image-editor\/sessions\/[^/]+\/operations$/;
-const IMAGE_EDITOR_RESTORE_INPUT_RE = /^\/api\/image-editor\/sessions\/[^/]+\/versions\/[^/]+\/restore-inputs$/;
-const PRODUCT_CARD_ITEM_RE = /^\/api\/product-cards\/[^/]+$/;
-const PRODUCT_ONBOARDING_MESSAGES_RE = /^\/api\/product-onboarding\/sessions\/[^/]+\/messages$/;
-const PRODUCT_ONBOARDING_DRAFT_RE = /^\/api\/product-onboarding\/sessions\/[^/]+\/draft$/;
+// The legacy reader and Fastify registration share one route matrix.
+export const largeBodyRoutes = [
+  ["POST", "/api/viral-video", VIRAL_BATCH_BODY_MAX_BYTES],
+  ["POST", "/api/viral-video/creators/upload", VIRAL_CREATOR_UPLOAD_BODY_MAX_BYTES],
+  ["POST", "/api/viral-video/creators/system", VIRAL_CREATOR_UPLOAD_BODY_MAX_BYTES],
+  ["POST", "/api/viral-video/ai-write", VIRAL_AI_WRITE_BODY_MAX_BYTES],
+  ["POST", "/api/viral-video/hooks/upload", VIRAL_HOOK_UPLOAD_BODY_MAX_BYTES],
+  ["POST", "/api/replicas", REPLICA_REQUEST_BODY_MAX_BYTES],
+  ["POST", "/api/product-cards", PRODUCT_CARD_WRITE_BODY_MAX_BYTES],
+  ["PATCH", "/api/product-cards/:id", PRODUCT_CARD_WRITE_BODY_MAX_BYTES],
+  ["POST", "/api/product-onboarding/sessions", PRODUCT_CARD_WRITE_BODY_MAX_BYTES],
+  ["POST", "/api/product-onboarding/sessions/:id/messages", PRODUCT_CARD_WRITE_BODY_MAX_BYTES],
+  ["PATCH", "/api/product-onboarding/sessions/:id/draft", PRODUCT_CARD_WRITE_BODY_MAX_BYTES],
+  ["POST", "/api/suites/:suiteId/input-images", SINGLE_IMAGE_UPLOAD_BODY_MAX_BYTES],
+  ["POST", "/api/listing-copies/:jobId/input-images", SINGLE_IMAGE_UPLOAD_BODY_MAX_BYTES],
+  ["POST", "/api/image-editor/sessions/:sessionId/versions/:versionId/restore-inputs", SINGLE_IMAGE_UPLOAD_BODY_MAX_BYTES],
+  ["POST", "/api/image-editor/sessions/:sessionId/operations", IMAGE_EDITOR_OPERATION_BODY_MAX_BYTES],
+] as const;
+
+const patterns = largeBodyRoutes.map(([method, url, limit]) => ({
+  method, pattern: new RegExp("^" + url.replace(/:\w+/g, "[^/]+") + "$"), limit,
+}));
 
 export function resolveRequestBodyLimit(method: string | undefined, pathname: string): number {
-  const upperMethod = (method ?? "GET").toUpperCase();
-  if (upperMethod === "POST") {
-    if (pathname === "/api/viral-video") return VIRAL_BATCH_BODY_MAX_BYTES;
-    if (pathname === "/api/viral-video/creators/upload" || pathname === "/api/viral-video/creators/system") return VIRAL_CREATOR_UPLOAD_BODY_MAX_BYTES;
-    if (pathname === "/api/viral-video/ai-write") return VIRAL_AI_WRITE_BODY_MAX_BYTES;
-    if (pathname === "/api/viral-video/hooks/upload") return VIRAL_HOOK_UPLOAD_BODY_MAX_BYTES;
-    if (pathname === "/api/replicas") return REPLICA_REQUEST_BODY_MAX_BYTES;
-    if (
-      pathname === "/api/product-cards" ||
-      pathname === "/api/product-onboarding/sessions" ||
-      PRODUCT_ONBOARDING_MESSAGES_RE.test(pathname)
-    ) {
-      return PRODUCT_CARD_WRITE_BODY_MAX_BYTES;
-    }
-    if (SUITE_INPUT_IMAGE_UPLOAD_RE.test(pathname) || LISTING_INPUT_IMAGE_UPLOAD_RE.test(pathname) || IMAGE_EDITOR_RESTORE_INPUT_RE.test(pathname)) {
-      return SINGLE_IMAGE_UPLOAD_BODY_MAX_BYTES;
-    }
-    if (IMAGE_EDITOR_OPERATION_RE.test(pathname)) {
-      return IMAGE_EDITOR_OPERATION_BODY_MAX_BYTES;
-    }
-  }
-  if (
-    upperMethod === "PATCH" &&
-    (PRODUCT_CARD_ITEM_RE.test(pathname) || PRODUCT_ONBOARDING_DRAFT_RE.test(pathname))
-  ) {
-    return PRODUCT_CARD_WRITE_BODY_MAX_BYTES;
-  }
-  return DEFAULT_REQUEST_BODY_MAX_BYTES;
+  const verb = method?.toUpperCase();
+  return patterns.find(entry => entry.method === verb && entry.pattern.test(pathname))?.limit ?? DEFAULT_REQUEST_BODY_MAX_BYTES;
 }
 
 export async function readRequestBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer | null> {

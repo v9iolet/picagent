@@ -1,3 +1,4 @@
+import { injectApi } from "./offline-http.mjs";
 // pnpm exec tsx --conditions=development --test tests/browser-listing-copy.mjs (offline, in-memory only)
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -5,7 +6,6 @@ import test from "node:test";
 import { chromium } from "playwright";
 import { createServer } from "./offline-vite.mjs";
 import { createSuiteStudioApp } from "@picagent/api/app";
-import { dispatchInputImageUpload } from "@picagent/api/multipart";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
@@ -115,19 +115,9 @@ async function offlineBrowser(t, { pendingCopy, legacyEtsy = false } = {}) {
           const path = req.url ?? "/";
           if (!path.startsWith("/api/")) return next();
           try {
-            const chunks = [];
-            for await (const chunk of req) chunks.push(chunk);
-            const bytes = Buffer.concat(chunks);
-            const upload = req.method === "POST" && await dispatchInputImageUpload(app, path, bytes, req.headers);
-            const preview = path.match(/^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/preview\/(original|thumbnail)$/);
-            const version = path.match(/^\/api\/suite-tasks\/([^/]+)\/versions\/([^/]+)\/preview$/);
-            const response = upload || (path === "/api/model-settings"
+            const response = path === "/api/model-settings"
               ? { status: 200, body: { data: { channels: [], preferences: { image: null, vision: null, video: null } } } }
-              : preview ? await app.preview(preview[1], preview[2], preview[3])
-              : version ? await app.previewTaskVersion(version[1], version[2]) : await app.request(req.method, path, {
-              headers: req.headers,
-              body: bytes.length ? JSON.parse(bytes.toString()) : undefined,
-              }));
+              : await injectApi(app, req);
             res.writeHead(response.status, response.raw ? response.headers : { "Content-Type": "application/json" });
             res.end(response.raw ?? JSON.stringify(response.body));
           } catch (error) {

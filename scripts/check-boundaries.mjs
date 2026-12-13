@@ -12,7 +12,7 @@ const layers = {
   "apps/worker": ["shared", "core"],
   "apps/web": ["shared"],
 };
-const browserDependencies = new Set(["@xyflow/react", "konva", "react", "react-dom", "react-konva"]);
+const browserDependencies = new Set(["@xyflow/react", "konva", "react", "react-dom", "react-konva", "zod"]);
 
 function* imports(node) {
   if (!node || typeof node !== "object") return;

@@ -1,3 +1,4 @@
+import { forwardApi } from "./offline-http.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -119,45 +120,7 @@ async function startTestServer() {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const pathname = url.pathname;
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const bodyBuf = Buffer.concat(chunks);
-
-    if (pathname.startsWith("/api/")) {
-      const previewInput = pathname.match(/^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/preview\/(original|thumbnail)$/);
-      const previewBase = pathname.match(/^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/base-versions\/([^/]+)\/preview$/);
-      const previewTask = pathname.match(/^\/api\/suite-tasks\/([^/]+)\/versions\/([^/]+)\/preview$/);
-      const previewEdit = pathname.match(/^\/api\/image-editor\/tasks\/([^/]+)\/versions\/([^/]+)\/preview$/);
-      const previewReverse = pathname.match(/^\/api\/reverse-plans\/([^/]+)\/references\/([^/]+)\/preview(?:\/(original|thumbnail))?$/);
-      const previewLibrary = pathname.match(/^\/api\/library\/resources\/([^/]+)\/preview$/);
-
-      let response;
-      if (req.method === "GET" && previewInput) response = await app.preview(previewInput[1], previewInput[2], previewInput[3]);
-      else if (req.method === "GET" && previewBase) response = await app.previewBaseVersion(previewBase[1], previewBase[2], previewBase[3]);
-      else if (req.method === "GET" && previewTask) response = await app.previewTaskVersion(previewTask[1], previewTask[2]);
-      else if (req.method === "GET" && previewEdit) {
-        const versions = await imageEditorRepository.listVersions(previewEdit[1]);
-        const found = versions.find((v) => v.id === previewEdit[2]);
-        const obj = found ? await storage.get(found.objectKey) : null;
-        response = obj ? { status: 200, raw: obj.bytes, headers: { "content-type": obj.contentType } } : { status: 404, body: { error: { code: "NOT_FOUND", message: "not found" }, requestId: "" } };
-      } else if (req.method === "GET" && previewReverse) response = await app.previewReverseReference(previewReverse[1], previewReverse[2], previewReverse[3] ?? "thumbnail");
-      else if (req.method === "GET" && previewLibrary) response = await app.previewLibraryResource(previewLibrary[1]);
-      else {
-        let parsed;
-        try { parsed = bodyBuf.length ? JSON.parse(bodyBuf.toString("utf8")) : undefined; } catch { parsed = undefined; }
-        response = await app.request(req.method ?? "GET", pathname + url.search, { headers: req.headers, body: parsed });
-      }
-      if (response.raw) {
-        res.statusCode = response.status;
-        for (const [k, v] of Object.entries(response.headers ?? {})) res.setHeader(k, v);
-        res.end(response.raw);
-        return;
-      }
-      res.statusCode = response.status;
-      res.setHeader("content-type", "application/json; charset=utf-8");
-      res.end(JSON.stringify(response.body));
-      return;
-    }
+    if (pathname.startsWith("/api/")) return forwardApi(app, req, res);
 
     const asset = (await readStatic(pathname)) ?? (await readStatic("/index.html"));
     if (asset) {

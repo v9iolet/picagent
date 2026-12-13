@@ -1,3 +1,4 @@
+import { emailSchema, passwordSchema } from "@picagent/shared/auth-schemas";
 import { createHash, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { AuthError } from "../errors/auth.js";
 import type { AuthRepository, EmailPurpose } from "./types.js";
@@ -48,12 +49,13 @@ export async function consumeEmailCode(tx: AuthRepository, email: string, purpos
 }
 
 export function normalizedEmail(raw: unknown) {
-  const email = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new AuthError("INVALID_AUTH_INPUT");
-  return email;
+  const result = emailSchema.safeParse(raw);
+  if (!result.success) throw new AuthError("INVALID_AUTH_INPUT");
+  return result.data;
 }
 
 export function validPassword(raw: unknown) {
-  if (typeof raw !== "string" || [...raw].length < 8 || [...raw].length > 128) throw new AuthError("INVALID_AUTH_INPUT");
-  return raw;
+  const result = passwordSchema.safeParse(raw);
+  if (!result.success) throw new AuthError("INVALID_AUTH_INPUT");
+  return result.data;
 }

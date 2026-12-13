@@ -1,6 +1,6 @@
+import { fulfillApi } from "./offline-http.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { buffer } from "node:stream/consumers";
 import test from "node:test";
 import { createServer } from "./offline-vite.mjs";
 import { chromium } from "playwright";
@@ -56,14 +56,9 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
         body: '<div id="root"></div><script type="module" src="/tests/fixtures/hook-library.tsx"></script>',
       });
     if (!url.pathname.startsWith("/api/")) return route.continue();
-    const req = route.request();
     const isUpload = url.pathname.endsWith("/hooks/upload");
     if (isUpload) uploads++;
-    const result = await app.request(req.method(), url.pathname + url.search, {
-      body: isUpload ? req.postDataBuffer() : req.postDataJSON(), headers: req.headers(),
-    });
-    if (result.stream) return route.fulfill({ status: result.status, headers: result.headers, body: await buffer(result.stream) });
-    return route.fulfill({ status: result.status, json: result.body });
+    return fulfillApi(app, route);
   });
   await page.goto(origin);
   const btn = (name) => page.getByRole("button", { name, exact: true });

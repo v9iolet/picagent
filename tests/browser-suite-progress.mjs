@@ -1,3 +1,4 @@
+import { injectApi } from "./offline-http.mjs";
 // Run with: pnpm exec tsx --conditions=development --test tests/browser-suite-progress.mjs (offline, in-memory only)
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -5,7 +6,6 @@ import test from "node:test";
 import { chromium } from "playwright";
 import { createServer } from "./offline-vite.mjs";
 import { createSuiteStudioApp } from "@picagent/api/app";
-import { dispatchInputImageUpload } from "@picagent/api/multipart";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 import { MemoryCategoryPromptRepository } from "@picagent/core/repositories/memory-category-prompt-repository";
 import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
@@ -179,28 +179,16 @@ async function offlineProgressFixture(t, { imageGate, copyGate, providerEdit, im
               const chunks = [];
               for await (const chunk of req) chunks.push(chunk);
               const buf = Buffer.concat(chunks);
-              const upload =
-                req.method === "POST" && (await dispatchInputImageUpload(app, path, buf, req.headers));
-              const inputPreview = path.match(
-                /^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/preview\/(original|thumbnail)$/,
-              );
-              const versionPreview = path.match(
-                /^\/api\/suite-tasks\/([^/]+)\/versions\/([^/]+)\/preview$/,
-              );
               let response;
-              if (upload) {
-                response = upload;
-              } else if (inputPreview) {
-                response = await app.preview(inputPreview[1], inputPreview[2], inputPreview[3]);
-              } else if (versionPreview) {
-                response = await app.previewTaskVersion(versionPreview[1], versionPreview[2]);
+              if (path.includes("/preview/") || path.endsWith("/preview") || path.endsWith("/input-images")) {
+                response = await injectApi(app, req, buf);
               } else {
                 const body = buf.length ? JSON.parse(buf.toString()) : undefined;
                 calls.push({ method: req.method, path, body });
                 const execute = async () =>
                   path === "/api/model-settings"
                     ? { status: 200, body: { data: { channels: [], preferences: { image: null, vision: null, video: null } } } }
-                    : app.request(req.method, path, { headers: req.headers, body });
+                    : injectApi(app, req, buf);
                 response = interceptApi ? await interceptApi({ method: req.method, path, body, next: execute }) : await execute();
               }
               res.writeHead(

@@ -1,3 +1,4 @@
+import { injectApi } from "./offline-http.mjs";
 // Run with: pnpm exec tsx --conditions=development --test tests/browser-product-card-downstream.mjs (offline, no DB or external API calls).
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -302,40 +303,15 @@ async function startOfflineDownstreamApp(t) {
               for await (const chunk of req) chunks.push(chunk);
               const buf = Buffer.concat(chunks);
 
-              const uploadMatch = reqPath.match(/^\/api\/suites\/([^/]+)\/input-images$/);
-              const inputPreviewMatch = reqPath.match(
-                /^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/preview\/(original|thumbnail)$/,
-              );
-              const taskPreviewMatch = reqPath.match(
-                /^\/api\/suite-tasks\/([^/]+)\/versions\/([^/]+)\/preview$/,
-              );
-
               let result;
-              if (uploadMatch && req.method === "POST") {
-                const form = await new Response(buf, {
-                  headers: { "content-type": req.headers["content-type"] },
-                }).formData();
-                const file = form.get("file");
-                result = await api.upload(uploadMatch[1], {
-                  filename: file.name,
-                  mimeType: file.type,
-                  bytes: Buffer.from(await file.arrayBuffer()),
-                  idempotencyKey: req.headers["idempotency-key"],
-                });
-              } else if (inputPreviewMatch) {
-                result = await api.preview(
-                  inputPreviewMatch[1],
-                  inputPreviewMatch[2],
-                  inputPreviewMatch[3],
-                );
-              } else if (taskPreviewMatch) {
-                result = await api.previewTaskVersion(taskPreviewMatch[1], taskPreviewMatch[2]);
-              } else if (reqPath === "/api/model-settings") {
+              if (reqPath === "/api/model-settings") {
                 result = { status: 200, body: { data: settings } };
               } else {
-                const body = buf.length ? JSON.parse(buf.toString("utf8")) : undefined;
-                apiCalls.push({ method: req.method, path: reqPath, body });
-                result = await api.request(req.method, reqPath, { headers: req.headers, body });
+                if (!reqPath.includes("/preview/") && !reqPath.endsWith("/preview") && !reqPath.endsWith("/input-images")) {
+                  const body = buf.length ? JSON.parse(buf.toString("utf8")) : undefined;
+                  apiCalls.push({ method: req.method, path: reqPath, body });
+                }
+                result = await injectApi(api, req, buf);
               }
 
               res.writeHead(

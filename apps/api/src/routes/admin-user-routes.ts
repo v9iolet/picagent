@@ -1,23 +1,48 @@
-import { asRecord, ok } from "@picagent/core/api-response";
-import { fail } from "@picagent/core/api-errors";
+import type { FastifyReply } from "fastify";
+import { asRecord } from "@picagent/core/api-response";
+import * as z from "zod";
+import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
+import {
+  adminCreateUserSchema, adminDeleteUserSchema, adminResetPasswordSchema, adminStatusSchema,
+  adminUserListSchema, adminUserParamsSchema, adminUserQuerySchema, adminUserSummarySchema,
+} from "@picagent/shared/auth-schemas";
 import type { AdminUsersService } from "@picagent/core/auth/admin-users";
 import type { ReadMemoryUsage } from "@picagent/core/auth/types";
-import type { RouteContext, Router } from "../http/router.js";
+import { AuthError } from "@picagent/core/errors/auth";
+import { envelope } from "./auth-routes.js";
 
-export function registerAdminUserRoutes(router: Router, service: AdminUsersService | undefined, usage: ReadMemoryUsage) {
+export const registerAdminUserRoutes: FastifyPluginAsyncZod<{
+  service?: AdminUsersService; usage: ReadMemoryUsage;
+}> = async (app, { service, usage }) => {
   const base = "/api/admin/users";
-  function handle(fn: (s: AdminUsersService, ctx: RouteContext) => Promise<unknown>, status = 200) {
-    return async (ctx: RouteContext) => ({
-      ...(service ? ok(await fn(service, ctx), status) : fail("UNAUTHORIZED", 401)),
-      headers: { "cache-control": "no-store" },
+  const user = base + "/:userId";
+  const params = adminUserParamsSchema;
+  const response = { 200: envelope(adminUserSummarySchema) };
+  app.addHook("onRequest", async () => {
+    if (!service) throw new AuthError("UNAUTHORIZED", 401);
+  });
+  app.get(base, {
+    schema: { querystring: adminUserQuerySchema, response: { 200: envelope(adminUserListSchema) } },
+  }, async req => ({ data: await service!.list(req.query, usage), requestId: req.id }));
+  app.post(base, {
+    schema: { body: adminCreateUserSchema, response: { 201: envelope(adminUserSummarySchema) } },
+  }, async (req, reply) => reply.code(201).send({ data: await service!.create(req.body, usage), requestId: req.id }));
+
+  for (const [method, action, suffix, body, result] of [
+    ["DELETE", "delete", "", adminDeleteUserSchema, response],
+    ["PATCH", "status", "/status", adminStatusSchema, response],
+    ["POST", "reset-password", "/reset-password", adminResetPasswordSchema,
+      { 200: envelope(z.object({ user: adminUserSummarySchema, temporaryPassword: z.string().optional() })) }],
+    ["POST", "revoke-sessions", "/revoke-sessions", undefined, { 200: envelope(z.object({ revokedCount: z.number() })) }],
+  ] as const) {
+    app.route({
+      method, url: user + suffix,
+      schema: { params, ...(body && { body }), response: result },
+      async handler(req, reply) {
+        const output: FastifyReply = reply;
+        const data = await service!.mutate(action, req.params.userId, asRecord(req.body), usage);
+        return output.send({ data, requestId: req.id });
+      },
     });
   }
-  router.get(base, handle((s, ctx) => s.list(ctx.query, usage)));
-  router.post(base, handle((s, ctx) => s.create(asRecord(ctx.body), usage), 201));
-  for (const [method, action, suffix] of [
-    ["DELETE", "delete", ""], ["PATCH", "status", "/status"],
-    ["POST", "reset-password", "/reset-password"], ["POST", "revoke-sessions", "/revoke-sessions"],
-  ] as const) {
-    router.route(method, base + "/:userId" + suffix, handle((s, ctx) => s.mutate(action, ctx.params.userId, asRecord(ctx.body), usage)));
-  }
-}
+};
