@@ -397,3 +397,10 @@ A+ 结果卡使用图片编辑器的「商品还原」和「编辑文字」，�
 ### 社媒发布文案
 
 爆款视频批次开启开关后随单条视频同步产出的投放文案包，包含标题（`title`）、正文描述（`description`）和话题标签（`hashtags`），在结果预览中查看和一键复制。
+
+## 工作台技术与部署约定
+
+- 前端 `@picagent/web` 采用 React 19、Vite 8、Tailwind CSS v4（已开启 Preflight）、shadcn/ui 与 TanStack Router、Query、Table。Zustand v5 管理工作台草稿，React Hook Form 与 Zod v4 处理表单，画布和图片编辑器分别使用 XYFlow 和 Konva。登录认领与账号隔离规则沿用 [ADR 0014](docs/adr/0014-multi-user-workspace-and-guest-preview.md)。
+- 商品套图、爆款视频可通过 `/create/suite/:suiteId`、`/create/viral-video/:suiteId` 打开记录，也支持 `?suite=`。复刻和 A+详情使用 `/create/replica?suite=`、`/create/aplus?suite=`。四者都可用 `productCardId` 预选商品信息卡。画布成品交付地址为 `/create/canvas/:suiteId?view=gallery`。
+- 生产由 Web 的 Nginx 提供页面，同域转发 `/api/*` 到 Fastify v5 服务 `@picagent/api`。API 与独立的 `@picagent/worker` 共用 `@picagent/core` 中的业务服务、PostgreSQL 仓储和 MinIO 存储。浏览器与服务端共用 `@picagent/shared` 中的契约。
+- 异步生成由 Worker 消费 BullMQ / Redis 四个队列。`llm-plan` 处理规划、反推、文案与编剧，`image-gen` 处理生图与编辑，`video-submit` 提交视频，`video-poll` 按次查询并保存成片。任务按提交账号恢复工作区，Redis 只传递标识与追踪信息。详见 [ADR 0015](docs/adr/0015-platform-architecture-modernization.md)。

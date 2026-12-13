@@ -5,7 +5,6 @@ import { registerCreationRoutes, type CreationOptions } from "../routes/creation
 import rateLimit from "@fastify/rate-limit";
 import swagger from "@fastify/swagger";
 import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
-import { workspacePath } from "@picagent/core/workspace-path";
 import { resolveRequestActor, runWithRequestActor, type RequestActor } from "@picagent/core/auth/request-actor";
 import { isLoopbackProxy, trustProxyFromEnv } from "@picagent/core/auth/request-meta";
 import type { ReadMemoryUsage } from "@picagent/core/auth/types";
@@ -24,7 +23,6 @@ import type { QueueRuntime } from "@picagent/core/queue/runtime";
 import { runWithRequestTrace } from "@picagent/core/observability";
 import { registerAdminQueueRoutes } from "../routes/admin-queue-routes.js";
 import { registerAdminUserRoutes } from "../routes/admin-user-routes.js";
-import { createStaticAssetHandler } from "./static-assets.js";
 import { requireRouteAccess } from "./request-access.js";
 import { decodeParam, isApiPathname } from "./path.js";
 import { errorHandler, notFound } from "./http-errors.js";
@@ -82,7 +80,8 @@ function installAccess(app: FastifyInstance, { authService }: StudioDependencies
     if (!target) return invalidTarget(request, reply);
     request.requestTarget = target;
     const { pathname, search, candidates, isAuth } = target;
-    if (!target.isApi) return done();
+    // Reject unmatched page requests before body parsing, but allow explicit routes.
+    if (!target.isApi) return route ? done() : notFound(request, reply);
     if (isAuth) reply.header("cache-control", "no-store");
 
     function authorize(actor: RequestActor) {
@@ -155,7 +154,6 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
     openapi: { openapi: "3.1.0", info: { title: "PicAgent Studio", version: "1.0.0" } },
     transform: jsonSchemaTransform,
   });
-  const serveStatic = createStaticAssetHandler(workspacePath("apps/web/dist"));
   app.after(() => installAccess(app, deps));
   app.register(async api => {
     api.addHook("preHandler", (request, reply, done) => {
@@ -192,15 +190,7 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
       return api.swagger();
     });
     api.register(registerCreationRoutes, business);
-    api.setNotFoundHandler(async (request, reply) => {
-      const target = request.requestTarget;
-      if (!target) return invalidTarget(request, reply);
-      if (request.method === "GET" && !target.isApi) {
-        const asset = await serveStatic(target.pathname);
-        if (asset) return reply.type(asset.contentType).header("cache-control", asset.cacheControl).send(asset.bytes);
-      }
-      return notFound(request, reply);
-    });
+    api.setNotFoundHandler(notFound);
   });
   return Object.assign(app, {
     dispose: business.helpers.dispose,

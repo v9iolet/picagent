@@ -506,6 +506,32 @@ test("A+ 有缓存草稿时仍更新 URL 预选卡，375px 创作栏可完整显
   assert.equal(await sellingPoints.inputValue(), "保留本地生成要求");
 });
 
+test("A+ 深链接选卡遇到 503 后，重新聚焦不再请求旧卡或覆盖手选卡", async t => {
+  const { baseUrl, card } = await startOfflineAplus(t);
+  const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const originalId = randomUUID();
+  let requests = 0;
+  await page.route("**/api/product-cards/" + originalId, route => {
+    requests++;
+    return route.fulfill({ status: 503, json: { error: { message: "商品卡暂不可用" } } });
+  });
+  await page.goto(new URL("/create/aplus?productCardId=" + originalId, baseUrl).href);
+  await page.getByText("商品卡暂不可用").waitFor();
+  await page.getByRole("button", { name: "选择商品信息卡（选填）", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "选择商品信息卡" });
+  await dialog.locator(`[data-picker-card-id="${card.id}"]`).click();
+  await dialog.getByRole("button", { name: "确认选择" }).click();
+  const selected = page.locator("[data-selected-product-card-bar]");
+  await selected.getByText(card.name, { exact: true }).waitFor();
+  const attempts = requests;
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.waitForLoadState("networkidle");
+  assert.equal(requests, attempts);
+  assert.equal(await selected.getAttribute("data-card-id"), card.id);
+});
+
 test("A+ 卖点输入随选卡切换，帮写支持编辑与撤销，移除商品卡后清除撤销记录", async (t) => {
   const { baseUrl, card } = await startOfflineAplus(t);
   const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
