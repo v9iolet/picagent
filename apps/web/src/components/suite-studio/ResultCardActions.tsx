@@ -1,3 +1,6 @@
+import { useMutation } from "@tanstack/react-query";
+import { Button } from "../shadcn/button";
+import { Textarea } from "../shadcn/textarea";
 import { useState, type ReactNode } from "react";
 import { ADDITIONAL_PROMPT_MAX_LENGTH, type ResolvedDeliverySlot } from "@picagent/shared/workbench-delivery";
 import { suiteApi, type createGenerationActions } from "../../api/client";
@@ -25,14 +28,14 @@ export function ResultCardActions({
   const [dialog, setDialog] = useState<"redraw" | "delete" | null>(null);
   const [prompt, setPrompt] = useState("");
   const [size, setSize] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
+  const mutation = useMutation({ mutationFn: confirm });
+  const { error, isPending: submitting } = mutation;
   const locked = disabled || submitting;
   const cannotEdit = locked || !card.previewUrl || !card.versionId;
   const taskId = card.parentTaskId;
 
   function open(next: "redraw" | "delete") {
-    setError("");
+    mutation.reset();
     setPrompt("");
     setSize("");
     setDialog(next);
@@ -40,46 +43,38 @@ export function ResultCardActions({
 
   async function confirm() {
     if (locked) return;
-    setSubmitting(true);
-    setError("");
-    try {
-      if (dialog === "redraw") {
-        const additionalPrompt = prompt.trim();
-        const { batchId } = await submitGeneration(taskId, { size, additionalPrompt }, async (key) => {
-          if (resolution && size) {
-            await suiteApi.batchUpdateTaskParams(resolution.suiteId, { taskIds: [taskId], generationParams: { size } });
-          }
-          return suiteApi.generateTask(taskId, { additionalPrompt }, key);
-        });
-        onRedrawStarted(batchId);
-      } else {
-        await suiteApi.updateTask(taskId, { status: "archived" });
-        await onArchived();
-      }
-      setDialog(null);
-    } catch (cause) {
-      setError(message(cause));
-    } finally {
-      setSubmitting(false);
+    if (dialog === "redraw") {
+      const additionalPrompt = prompt.trim();
+      const { batchId } = await submitGeneration(taskId, { size, additionalPrompt }, async (key) => {
+        if (resolution && size) {
+          await suiteApi.batchUpdateTaskParams(resolution.suiteId, { taskIds: [taskId], generationParams: { size } });
+        }
+        return suiteApi.generateTask(taskId, { additionalPrompt }, key);
+      });
+      onRedrawStarted(batchId);
+    } else {
+      await suiteApi.updateTask(taskId, { status: "archived" });
+      await onArchived();
     }
+    setDialog(null);
   }
 
   return (
     <>
-      <div className="ss-actions">
-        <button type="button" disabled={locked || !onDownload} onClick={onDownload}>下载</button>
-        <button type="button" disabled={locked} onClick={() => open("redraw")}>重绘</button>
-        <button type="button" disabled={cannotEdit} onClick={() => onEdit({ card })}>图片编辑</button>
-        <button type="button" disabled={cannotEdit} onClick={() => onEdit({ card, initialTool: "restore_product" })}>商品还原</button>
+      <div role="group" aria-label="图片操作" className="grid grid-cols-3 gap-1 p-2 [&_button]:px-1! [&_button]:text-xs!">
+        <Button variant="ghost" size="sm" type="button" disabled={locked || !onDownload} onClick={onDownload}>下载</Button>
+        <Button variant="ghost" size="sm" type="button" disabled={locked} onClick={() => open("redraw")}>重绘</Button>
+        <Button variant="ghost" size="sm" type="button" disabled={cannotEdit} onClick={() => onEdit({ card })}>图片编辑</Button>
+        <Button variant="ghost" size="sm" type="button" disabled={cannotEdit} onClick={() => onEdit({ card, initialTool: "restore_product" })}>商品还原</Button>
         {allowChangeText && (
-          <button type="button" disabled={cannotEdit} onClick={() => onEdit({ card, initialTool: "change_text" })}>AI 改字</button>
+          <Button variant="ghost" size="sm" type="button" disabled={cannotEdit} onClick={() => onEdit({ card, initialTool: "change_text" })}>AI 改字</Button>
         )}
-        <button type="button" disabled={locked} onClick={() => open("delete")}>删除</button>
+        <Button variant="ghost" size="sm" type="button" disabled={locked} onClick={() => open("delete")}>删除</Button>
         {children}
       </div>
       {dialog && (
         <StudioDialog title={dialog === "redraw" ? "重绘图片" : "删除结果卡"} close={() => setDialog(null)} dismissDisabled={submitting}>
-          <form className="ss-card-action-form" onSubmit={(event) => { event.preventDefault(); void confirm(); }}>
+          <form className="grid gap-4 [&_label]:grid [&_label]:gap-1 [&_select]:h-9 [&_select]:rounded-md [&_select]:border-input" onSubmit={(event) => { event.preventDefault(); mutation.mutate(); }}>
             {dialog === "redraw" ? (
               <>
                 {resolution && (
@@ -93,14 +88,14 @@ export function ResultCardActions({
                 )}
                 <label>
                   附加提示词（选填）
-                  <textarea rows={4} maxLength={ADDITIONAL_PROMPT_MAX_LENGTH} value={prompt} disabled={locked} onChange={(event) => setPrompt(event.target.value)} />
+                  <Textarea rows={4} maxLength={ADDITIONAL_PROMPT_MAX_LENGTH} value={prompt} disabled={locked} onChange={(event) => setPrompt(event.target.value)} />
                 </label>
               </>
             ) : <p>删除「{card.title}」当前结果卡？</p>}
-            {error && <p role="alert">{error}</p>}
-            <button type="submit" className={dialog === "redraw" ? "ss-primary" : undefined} disabled={locked}>
+            {error && <p role="alert">{message(error)}</p>}
+            <Button type="submit" variant={dialog === "redraw" ? "default" : "destructive"} disabled={locked}>
               {dialog === "redraw" ? "确认重绘" : "确认删除"}
-            </button>
+            </Button>
           </form>
         </StudioDialog>
       )}

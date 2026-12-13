@@ -1,6 +1,6 @@
 import { useGuestPreview, GuestPreviewEmptyState } from "../GuestPreviewEmptyState";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { fetchApiResponse } from "../../api/http";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { getJson } from "../../api/http";
 import {
   buildFeedUrl,
   extractThumbnails,
@@ -9,14 +9,20 @@ import {
   mergeFeedPages,
   resolveCardCount,
   resolveItemStatus,
-  type FeedPaginationState,
   type GenerationHistoryFeedItem,
   type GenerationHistoryFeedPage,
   type GenerationHistoryOrigin,
   type GenerationHistoryPipeline,
   type GenerationHistoryPipelineStatus,
 } from "./history-model";
-import "./generation-history.css";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { History, X } from "lucide-react";
+import { useDraftScope } from "../../context/DraftBoundary";
+import { queryKeys } from "../../lib/query";
+import { Badge } from "../shadcn/badge";
+import { Button } from "../shadcn/button";
+import { Input } from "../shadcn/input";
+import { Sheet, SheetContent, SheetTitle, SheetClose } from "../shadcn/sheet";
 
 export type {
   GenerationHistoryFeedItem,
@@ -36,303 +42,110 @@ export interface GenerationHistoryDrawerProps {
   title?: string;
 }
 
-async function fetchFeedPage(
-  url: string,
-  signal: AbortSignal,
-): Promise<GenerationHistoryFeedPage> {
-  const response = await fetchApiResponse(url, { signal });
-  const payload = (await response.json().catch(() => null)) as {
-    data?: GenerationHistoryFeedPage;
-    error?: { message?: string };
-  } | null;
-  if (!response.ok || !payload?.data) {
-    throw new Error(payload?.error?.message ?? `读取生成记录失败 (${response.status})`);
-  }
-  return payload.data;
+export function GenerationHistoryButton({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+  return <Button variant="outline" type="button" disabled={disabled} onClick={onClick} aria-haspopup="dialog">
+    <History />生成记录
+  </Button>;
 }
 
-const DEBOUNCE_MS = 300;
-
-export function GenerationHistoryDrawer({
-  origin,
-  open,
-  onClose,
-  onSelect,
-  currentSuiteId,
-  renderMeta,
-  title = "生成记录",
-}: GenerationHistoryDrawerProps) {
+export function GenerationHistoryDrawer(props: GenerationHistoryDrawerProps) {
   const { guest } = useGuestPreview();
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const sentinelRef = useRef<HTMLDivElement>(null);
-  const requestSeqRef = useRef(0);
-  const abortRef = useRef<AbortController | null>(null);
-  const loadingMoreRef = useRef(false);
-
-  const [keywordInput, setKeywordInput] = useState("");
-  const [debouncedKeyword, setDebouncedKeyword] = useState("");
-  const [pagination, setPagination] = useState<FeedPaginationState>({
-    items: [],
-    total: 0,
-    offset: 0,
-    hasMore: false,
-  });
-  const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState("");
-  const [loadMoreError, setLoadMoreError] = useState("");
-  const { items, total, offset, hasMore } = pagination;
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!open || !dialog) return;
-    if (!dialog.open) dialog.showModal();
-    return () => {
-      if (dialog.open) dialog.close();
-    };
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) {
-      abortRef.current?.abort();
-      abortRef.current = null;
-      setKeywordInput("");
-      setDebouncedKeyword("");
-      return;
-    }
-    const timer = setTimeout(() => {
-      setDebouncedKeyword(keywordInput);
-    }, DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [open, keywordInput]);
-
-  const loadPage = useCallback(
-    async (nextOffset: number, reset: boolean, keyword: string) => {
-      if (!reset && loadingMoreRef.current) return;
-      if (reset) {
-        abortRef.current?.abort();
-        setLoading(true);
-        setError("");
-        setLoadMoreError("");
-        loadingMoreRef.current = false;
-        setLoadingMore(false);
-      } else {
-        loadingMoreRef.current = true;
-        setLoadingMore(true);
-        setLoadMoreError("");
-      }
-
-      const seq = ++requestSeqRef.current;
-      const controller = new AbortController();
-      abortRef.current = controller;
-
-      try {
-        const url = buildFeedUrl({
-          origin,
-          keyword,
-          limit: GENERATION_HISTORY_PAGE_SIZE,
-          offset: nextOffset,
-        });
-        const page = await fetchFeedPage(url, controller.signal);
-        if (seq !== requestSeqRef.current) return;
-
-        setPagination((prev) => mergeFeedPages(prev.items, page, reset));
-      } catch (err) {
-        if (controller.signal.aborted || seq !== requestSeqRef.current) return;
-        const text = err instanceof Error ? err.message : "读取生成记录失败，请重试";
-        if (reset) {
-          setError(text);
-          setPagination({ items: [], total: 0, offset: 0, hasMore: false });
-        } else {
-          setLoadMoreError(text);
-        }
-      } finally {
-        if (seq === requestSeqRef.current) {
-          if (reset) setLoading(false);
-          else {
-            loadingMoreRef.current = false;
-            setLoadingMore(false);
-          }
-        }
-      }
-    },
-    [origin],
-  );
-
-  useEffect(() => {
-    if (!open || guest) return;
-    void loadPage(0, true, debouncedKeyword);
-  }, [open, origin, debouncedKeyword, loadPage]);
-
-  useEffect(() => {
-    if (!open || !hasMore || loading || loadingMore || error || loadMoreError) return;
-    const sentinel = sentinelRef.current;
-    const root = bodyRef.current;
-    if (!sentinel || !root || typeof IntersectionObserver === "undefined") return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          void loadPage(offset, false, debouncedKeyword);
-        }
-      },
-      { root, rootMargin: "120px" },
-    );
-    observer.observe(sentinel);
-    return () => observer.disconnect();
-  }, [open, hasMore, loading, loadingMore, error, loadMoreError, offset, debouncedKeyword, loadPage]);
-
-  if (!open) return null;
-
-  const trimmedKeyword = debouncedKeyword.trim();
-
-  return (
-    <dialog
-      ref={dialogRef}
-      className="gh-drawer"
-      aria-label={title}
-      onCancel={(e) => {
-        e.preventDefault();
-        onClose();
-      }}
-      onClick={(e) => {
-        if (e.target === dialogRef.current) onClose();
-      }}
-    >
-      <header className="gh-header">
-        <div className="gh-header-title">
-          <h2>{title}</h2>
-          {!loading && !error && total > 0 && <span className="gh-total">共 {total} 条</span>}
-        </div>
-        <button type="button" className="gh-close" onClick={onClose} aria-label="关闭">
-          ×
-        </button>
+  return <Sheet open={props.open} onOpenChange={open => { if (!open) props.onClose(); }}>
+    <SheetContent aria-describedby={undefined} className="max-w-[490px] overflow-hidden">
+      <header className="flex items-center justify-between">
+        <SheetTitle className="m-0 text-lg">{props.title ?? "生成记录"}</SheetTitle>
+        <SheetClose asChild><Button variant="ghost" size="icon" aria-label="关闭"><X /></Button></SheetClose>
       </header>
+      {guest ? <GuestPreviewEmptyState name="生成记录" description="查看历史批次并继续创作。" />
+        : <HistoryPages key={props.origin} {...props} />}
+    </SheetContent>
+  </Sheet>;
+}
 
-      <div className="gh-search">
-        <input
-          type="search"
-          aria-label="搜索生成记录"
-          placeholder="搜索批次名称…"
-          value={keywordInput}
-          onChange={(e) => setKeywordInput(e.target.value)}
-        />
-        {keywordInput && (
-          <button
-            type="button"
-            className="gh-search-clear"
-            onClick={() => {
-              setKeywordInput("");
-              setDebouncedKeyword("");
-            }}
-          >
-            清空
-          </button>
-        )}
-      </div>
+function HistoryPages({ origin, onSelect, onClose, currentSuiteId, renderMeta }: GenerationHistoryDrawerProps) {
+  const scope = useDraftScope();
+  const body = useRef<HTMLDivElement>(null);
+  const sentinel = useRef<HTMLDivElement>(null);
+  const [input, setInput] = useState("");
+  const [keyword, setKeyword] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setKeyword(input.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [input]);
+  const clear = () => { setInput(""); setKeyword(""); };
 
-      <div ref={bodyRef} className="gh-body">
-        {guest ? <GuestPreviewEmptyState name="生成记录" description="查看历史批次并继续创作。" /> : loading ? (
-          <p className="gh-state" role="status">
-            正在加载生成记录…
-          </p>
-        ) : error ? (
-          <div className="gh-error" role="alert">
-            <p>{error}</p>
-            <button type="button" onClick={() => void loadPage(0, true, debouncedKeyword)}>
-              重试
-            </button>
-          </div>
-        ) : items.length === 0 ? (
-          <div className="gh-empty">
-            <p>{trimmedKeyword ? "未找到匹配的生成记录" : "暂无生成记录"}</p>
-            {trimmedKeyword && (
-              <button
-                type="button"
-                onClick={() => {
-                  setKeywordInput("");
-                  setDebouncedKeyword("");
-                }}
-              >
-                清空搜索
-              </button>
-            )}
-          </div>
-        ) : (
-          <>
-            <ul className="gh-list" aria-label="生成记录列表">
-              {items.map((item) => {
-                const thumbs = extractThumbnails(item, 4);
-                const status = resolveItemStatus(item);
-                const count = resolveCardCount(item);
-                const timeLabel = formatHistoryTime(item.suite.createdAt);
-                const isCurrent = Boolean(currentSuiteId && item.suite.id === currentSuiteId);
-                const meta = renderMeta?.(item);
-                return (
-                  <li key={item.suite.id}>
-                    <button
-                      type="button"
-                      className={`gh-item${isCurrent ? " is-current" : ""}`}
-                      aria-current={isCurrent ? "true" : undefined}
-                      data-history-item={item.suite.id}
-                      data-current={isCurrent ? "true" : undefined}
-                      onClick={() => {
-                        onSelect(item.suite.id);
-                        onClose();
-                      }}
-                    >
-                      <span className="gh-collage" data-count={thumbs.length} aria-hidden="true">
-                        {thumbs.length === 0 ? (
-                          <span>无图</span>
-                        ) : (
-                          thumbs.map((src, idx) => (
-                            <img key={`${item.suite.id}-thumb-${idx}`} src={src} alt="" loading="lazy" />
-                          ))
-                        )}
-                      </span>
-                      <span className="gh-item-body">
-                        <span className="gh-item-top">
-                          <strong className="gh-item-name">{item.suite.name}</strong>
-                          <span className="gh-status" data-status={status.tone}>
-                            {status.tone === "running" && <span className="gh-status-dot" aria-hidden="true" />}
-                            {status.label}
-                          </span>
-                        </span>
-                        <span className="gh-item-meta">
-                          {isCurrent && <span className="gh-current-badge">当前</span>}
-                          {meta}
-                          <span className="gh-meta-count">{item.suite.origin === "viral_video" ? `已完成 ${item.completedCount ?? 0}/${count} 条` : `${count} 张`}</span>
-                          {timeLabel && <time dateTime={item.suite.createdAt}>{timeLabel}</time>}
-                        </span>
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+  const { data, error, isPending, isFetching, hasNextPage, fetchNextPage, refetch } = useInfiniteQuery({
+    queryKey: queryKeys.historyPages(scope, origin, keyword),
+    queryFn: ({ pageParam }) => getJson<GenerationHistoryFeedPage>(buildFeedUrl({
+      origin, keyword, limit: GENERATION_HISTORY_PAGE_SIZE, offset: pageParam,
+    })),
+    initialPageParam: 0,
+    getNextPageParam(page) {
+      const next = page.offset + page.items.length;
+      return page.items.length && next < page.total ? next : undefined;
+    },
+    retry: false,
+    gcTime: 0,
+  });
+  const items = data?.pages.reduce<GenerationHistoryFeedItem[]>((rows, page) => mergeFeedPages(rows, page, false).items, []) ?? [];
+  useEffect(() => {
+    if (!sentinel.current || !hasNextPage || isFetching || error || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) void fetchNextPage({ cancelRefetch: false });
+    }, { root: body.current, rootMargin: "120px" });
+    observer.observe(sentinel.current);
+    return () => observer.disconnect();
+  }, [hasNextPage, isFetching, error, fetchNextPage, items.length, keyword]);
 
-            {loadMoreError && (
-              <div className="gh-load-more-error" role="alert">
-                <span>{loadMoreError}</span>
-                <button type="button" onClick={() => void loadPage(offset, false, debouncedKeyword)}>
-                  重试
-                </button>
-              </div>
-            )}
-
-            {loadingMore && (
-              <p className="gh-footer-status" role="status">
-                正在加载更多…
-              </p>
-            )}
-
-            {hasMore && !loadMoreError && <div ref={sentinelRef} className="gh-sentinel" aria-hidden="true" />}
-
-            {!hasMore && items.length > 0 && <p className="gh-footer-end">已显示全部记录</p>}
-          </>
-        )}
-      </div>
-    </dialog>
-  );
+  return <>
+    <div className="flex items-center gap-2 whitespace-nowrap">
+      <Input type="search" aria-label="搜索生成记录" placeholder="搜索批次名称…" value={input} onChange={e => setInput(e.target.value)} />
+      {input && <Button variant="ghost" onClick={clear}>清空</Button>}
+      {data && <span className="text-xs text-muted-foreground">共 {data.pages[0].total} 条</span>}
+    </div>
+    <div ref={body} role="region" aria-label="历史批次" className="min-h-0 overflow-y-auto text-center text-sm">
+      {isPending ? <p role="status">正在加载生成记录…</p> : items.length ? (
+        <ul className="m-0 grid list-none gap-2 p-0" aria-label="生成记录列表">
+          {items.map(item => {
+            const thumbs = extractThumbnails(item, 4);
+            const status = resolveItemStatus(item);
+            const count = resolveCardCount(item);
+            const current = item.suite.id === currentSuiteId;
+            return <li key={item.suite.id} className="min-w-0">
+              <Button variant="outline" className="h-auto w-full justify-start gap-3 rounded-xl p-3 text-left aria-current:border-primary aria-current:bg-muted"
+                data-history-item={item.suite.id} data-current={current || undefined} aria-current={current || undefined}
+                onClick={() => { onSelect(item.suite.id); onClose(); }}>
+                <span aria-hidden="true" className="grid size-16 shrink-0 auto-rows-fr place-items-center gap-0.5 overflow-hidden rounded-md bg-muted text-xs data-[multiple=true]:grid-cols-2"
+                  data-multiple={thumbs.length > 1}>
+                  {thumbs.length ? thumbs.map((src, index) =>
+                    <img key={index} className="size-full min-h-0 object-cover" src={src} loading="lazy" alt="" />) : "无图"}
+                </span>
+                <span className="grid min-w-0 flex-1 gap-2">
+                  <span className="flex items-center justify-between gap-2">
+                    <strong className="truncate">{item.suite.name}</strong>
+                    <Badge className="shrink-0" data-status={status.tone} variant={status.tone === "failed" ? "destructive" :
+                      status.tone === "completed" ? "success" : status.tone === "paused" ? "warning" : "secondary"}>{status.label}</Badge>
+                  </span>
+                  <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                    {current && <Badge>当前</Badge>}
+                    {renderMeta?.(item)}
+                    <span>{item.suite.origin === "viral_video" ? `已完成 ${item.completedCount ?? 0}/${count} 条` : `${count} 张`}</span>
+                    <time dateTime={item.suite.createdAt}>{formatHistoryTime(item.suite.createdAt)}</time>
+                  </span>
+                </span>
+              </Button>
+            </li>;
+          })}
+        </ul>
+      ) : !error && <>
+        <p>{keyword ? "未找到匹配的生成记录" : "暂无生成记录"}</p>
+        {keyword && <Button variant="outline" onClick={clear}>清空搜索</Button>}
+      </>}
+      {error ? <div role="alert"><p>{error.message}</p>
+        <Button variant="outline" onClick={() => data ? void fetchNextPage() : void refetch()}>重试</Button>
+      </div> : hasNextPage ? <div ref={sentinel}>
+        <Button variant="ghost" disabled={isFetching} onClick={() => void fetchNextPage()}>{isFetching ? "正在加载更多…" : "加载更多"}</Button>
+      </div> : !!items.length && <p className="pt-3 text-xs text-muted-foreground">已显示全部记录</p>}
+    </div>
+  </>;
 }

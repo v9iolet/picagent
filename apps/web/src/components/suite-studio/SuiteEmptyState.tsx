@@ -1,4 +1,4 @@
-import "./suite-empty-state.css";
+import { Card } from "../shadcn/card";
 
 interface ShowcaseSlot {
   id: string;
@@ -43,22 +43,22 @@ const GRID_SLOTS: readonly ShowcaseSlot[] = [
 
 export function SuiteEmptyState() {
   return (
-    <div className="ss-showcase-empty">
-      <header className="ss-showcase-head">
+    <div className="mx-auto mt-[5vh] grid max-w-[980px] justify-items-center gap-6 text-center">
+      <header className="grid gap-3 [&_h2]:text-3xl">
         <h2>AI 商品套图</h2>
-        <p className="ss-showcase-subtitle">
+        <p className="text-muted-foreground [&_strong]:text-foreground">
           上传商品图，AI 即刻生成 <strong>符合多电商平台规范</strong> 的高转化率商品套图。
         </p>
       </header>
 
-      <div className="ss-showcase-board" role="group" aria-label="AI 商品套图生成实例">
-        <figure className="ss-showcase-hero">
-          <span className="ss-showcase-badge">{HERO_SLOT.badge}</span>
+      <Card className="w-full grid-cols-1 items-center justify-items-center gap-5 rounded-2xl p-6 text-left xl:grid-cols-[1fr_auto_1.1fr] [&_figure]:relative [&_figure]:m-0 [&_figure]:aspect-square [&_figure]:w-full [&_figure]:overflow-hidden [&_figure]:rounded-xl [&_figure]:border [&_figure]:border-solid [&_figure]:border-border [&_img]:size-full [&_img]:object-cover [&_figcaption]:absolute [&_figcaption]:top-2 [&_figcaption]:left-2 [&_figcaption]:rounded-full [&_figcaption]:bg-white/90 [&_figcaption]:px-2.5 [&_figcaption]:py-1 [&_figcaption]:text-xs [&_figcaption]:font-medium [&_figcaption]:shadow-sm" role="group" aria-label="AI 商品套图生成实例">
+        <figure className="max-w-[420px]">
+          <figcaption>{HERO_SLOT.badge}</figcaption>
           <img src={HERO_SLOT.src} alt={HERO_SLOT.alt} />
         </figure>
 
-        <div className="ss-showcase-arrow" aria-hidden="true">
-          <svg viewBox="0 0 44 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <div className="w-10 rotate-90 text-muted-foreground xl:rotate-0" aria-hidden="true">
+          <svg className="w-full" viewBox="0 0 44 32" fill="none" xmlns="http://www.w3.org/2000/svg">
             <path
               d="M5 24C14 25 24 21 34 10"
               stroke="currentColor"
@@ -75,17 +75,17 @@ export function SuiteEmptyState() {
           </svg>
         </div>
 
-        <div className="ss-showcase-grid">
+        <div className="grid w-full max-w-[480px] grid-cols-2 gap-3">
           {GRID_SLOTS.map((slot) => (
-            <figure key={slot.id} className="ss-showcase-card">
-              <span className="ss-showcase-badge">{slot.badge}</span>
+            <figure key={slot.id}>
+              <figcaption>{slot.badge}</figcaption>
               <img src={slot.src} alt={slot.alt} />
             </figure>
           ))}
         </div>
-      </div>
+      </Card>
 
-      <small className="ss-showcase-footnote">
+      <small className="text-xs text-muted-foreground">
         真实流水线套图生成实例 · 在左侧上传商品原图即可开始创作
       </small>
     </div>

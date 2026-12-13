@@ -208,7 +208,7 @@ export function AplusResultCards({
         );
       })}
       {preview && (
-        <StudioDialog title={`${APLUS_SIZE_PRESETS[preview].name}详情长图`} close={() => setPreview(null)} className="aplus-long-image">
+        <StudioDialog title={`${APLUS_SIZE_PRESETS[preview].name}详情长图`} close={() => setPreview(null)} className="ss-dialog aplus-long-image">
           <div className="aplus-action-form">
             <button type="button" disabled={working} onClick={() => downloadLongImage(preview)}>下载详情长图</button>
             {dialogError && <p role="alert">{dialogError}</p>}
@@ -219,7 +219,7 @@ export function AplusResultCards({
         </StudioDialog>
       )}
       {singlePreview && (
-        <StudioDialog title={singlePreview.title} close={() => setSinglePreview(null)}>
+        <StudioDialog className="ss-dialog" title={singlePreview.title} close={() => setSinglePreview(null)}>
           <img className="ss-zoom" src={singlePreview.url} alt={singlePreview.title} />
         </StudioDialog>
       )}

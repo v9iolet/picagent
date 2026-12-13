@@ -1,3 +1,8 @@
+import { suiteConfigSchema } from "@picagent/shared/creation-schemas";
+import { useZodForm } from "../../lib/form";
+import { Button } from "../shadcn/button";
+import { Textarea } from "../shadcn/textarea";
+import { Badge } from "../shadcn/badge";
 import { useGuestPreview } from "../GuestPreviewEmptyState";
 import { type OriginalPreview } from "../../hooks/usePendingOriginals";
 import { ResolutionCostNote } from "../ResolutionCostNote";
@@ -58,6 +63,7 @@ export function ConfigPanel({
   remove,
   generate,
 }: Props) {
+  const form = useZodForm(suiteConfigSchema, { values: { ...c } });
   const { guest } = useGuestPreview();
   const [showLayouts, setShowLayouts] = useState(false);
   const [showProductCardPicker, setShowProductCardPicker] = useState(false);
@@ -80,7 +86,7 @@ export function ConfigPanel({
     choices: readonly (string | { value: string; label: string })[],
   ) {
     return (
-      <label>
+      <label className="grid min-w-0 gap-1.5 text-xs text-muted-foreground">
         {label}
         <select aria-label={label} value={c[key]} onChange={(e) => update({ [key]: e.target.value })}>
           {choices.map((choice) => {
@@ -92,16 +98,15 @@ export function ConfigPanel({
     );
   }
   return (
-    <aside className="ss-panel" aria-label="套图配置">
-      <fieldset className="ss-scroll" disabled={busy}>
-        <div className="ss-eyebrow">SUITE STUDIO</div>
-        <h1>商品套图</h1>
+    <aside className="flex min-h-0 flex-col border-0 border-r border-solid border-border bg-card [&_h2]:text-sm [&_section]:grid [&_section]:gap-2.5 [&_select]:h-9 [&_select]:w-full [&_select]:rounded-md [&_select]:border [&_select]:border-solid [&_select]:border-input [&_select]:bg-card [&_select]:px-2 [&_select]:text-foreground [&_small]:text-xs [&_small]:text-muted-foreground" aria-label="套图配置">
+      <fieldset className="m-0 flex min-w-0 flex-1 flex-col gap-5 border-0 p-5 lg:overflow-y-auto [&>section]:shrink-0" disabled={busy}>
+        <h1 className="text-lg">商品套图</h1>
         <StudioProductImageUpload reorder={reorder} images={images} busy={busy} canUpload={canUpload} upload={upload} onUploadError={onUploadError} remove={remove} />
         <section>
           <h2>生成设置</h2>
-          <div className="ss-fields">
-            <div className="ss-field-wrap">
-              <div className="ss-field-head">
+          <div className="grid grid-cols-[1.5fr_1fr] gap-3 [&_select]:text-sm!">
+            <div className="grid gap-1.5">
+              <div className="flex items-center gap-1 text-xs text-muted-foreground">
                 <label htmlFor={platformSelectId}>平台</label>
                 {profile && (
                   <InfoTip
@@ -132,10 +137,10 @@ export function ConfigPanel({
             {select("目标市场", "targetMarket", ["美国", "中国", "英国", "德国", "法国", "日本", "其他"])}
             {select("语言", "outputLanguage", SUPPORTED_OUTPUT_LANGUAGES)}
             {select("比例", "aspectRatio", options.aspectRatios)}
-            {select("分辨率", "size", options.sizes)}
             {select("视觉风格", "visualStyle", VISUAL_STYLES.map(({ id, name }) => ({ value: id, label: name })))}
+            {select("分辨率", "size", options.sizes)}
           </div>
-          <ResolutionCostNote size={c.size} className="ss-note" />
+          <ResolutionCostNote size={c.size} className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900" />
         </section>
         <section>
           {hasProductCard && c.productCardSummary ? (
@@ -154,7 +159,7 @@ export function ConfigPanel({
           ) : (
             <ProductCardTrigger disabled={busy} onClick={() => setShowProductCardPicker(true)} />
           )}
-          <div className="ss-selling-points-heading">
+          <div className="flex items-center gap-1">
             <h2>{hasProductCard ? "补充卖点 & 本次生成要求（选填）" : "商品卖点 & 生成要求"}</h2>
             <InfoTip
               id={sellingPointsHelpId}
@@ -168,7 +173,7 @@ export function ConfigPanel({
               }
             />
           </div>
-          <textarea
+          <Textarea className="resize-y text-sm! leading-5!"
             rows={6}
             aria-label="商品卖点与生成要求"
             placeholder={hasProductCard ? supplementalSellingPointsPlaceholder : sellingPointsPlaceholder}
@@ -178,15 +183,15 @@ export function ConfigPanel({
         </section>
         <section>
           <h2>套图结构配置</h2>
-          <div className="ss-segments">
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
             {(["smart", "custom"] as const).map((mode) => (
-              <button key={mode} aria-pressed={c.mode === mode} onClick={() => update({ mode })}>
+              <button className="cursor-pointer rounded-md border-0 bg-transparent py-1.5 aria-pressed:bg-card aria-pressed:font-semibold aria-pressed:shadow-sm" key={mode} aria-pressed={c.mode === mode} onClick={() => update({ mode })}>
                 {mode === "smart" ? "智能匹配" : "自定义配置"}
               </button>
             ))}
           </div>
           {c.mode === "smart" ? (
-            <p className="ss-help">根据商品原图与可用事实，智能规划主图及最多 6 张详情图。</p>
+            <p className="text-xs text-muted-foreground">根据商品原图与可用事实，智能规划主图及最多 6 张详情图。</p>
           ) : (
             (Object.keys(SUITE_CATEGORY_GROUPS) as SuiteCategoryGroupCode[]).map((key) => {
               const group = SUITE_CATEGORY_GROUPS[key],
@@ -209,25 +214,25 @@ export function ConfigPanel({
               };
               return (
                 <Fragment key={key}>
-                  <div className="ss-counter">
+                  <div className="flex items-center justify-between gap-3 py-1 [&_small]:block">
                     <div>
                       <strong>{name}</strong>
-                      {key === "other" && <em>AI智能匹配</em>}
+                      {key === "other" && <Badge className="ml-1" variant="secondary">AI智能匹配</Badge>}
                       <small>
                         {group.description}
                         {key === "other" ? "，张数为上限。" : ""}
                       </small>
                     </div>
-                    <div className="ss-stepper">
-                      <button
+                    <div className="flex shrink-0 items-center gap-2 [&_output]:min-w-4 [&_output]:text-center">
+                      <Button variant="outline" size="sm"
                         aria-label={"减少" + name}
                         disabled={value <= (key === "main" ? 1 : 0)}
                         onClick={() => step(-1)}
                       >
                         −
-                      </button>
+                      </Button>
                       <output aria-label={name + "张数"}>{value}</output>
-                      <button
+                      <Button variant="outline" size="sm"
                         aria-label={"增加" + name}
                         disabled={
                           value >= max ||
@@ -237,30 +242,29 @@ export function ConfigPanel({
                         onClick={() => step(1)}
                       >
                         ＋
-                      </button>
+                      </Button>
                     </div>
                   </div>
                   {key === "selling_points" && (
-                    <button
+                    <Button variant="outline" size="sm"
                       type="button"
                       ref={layoutEntry}
-                      className="ss-layout-entry"
+                      className="h-auto justify-start gap-2 py-2 text-left [&_small]:block"
                       aria-label="选择卖点图版式参考"
                       aria-describedby={c.sellingPointLayouts.length ? `${layoutsHelpId} ${layoutCountId}` : layoutsHelpId}
                       aria-haspopup="dialog"
                       disabled={value === 0}
                       onClick={() => setShowLayouts(true)}
                     >
-                      <span className="ss-layout-entry-icon" aria-hidden="true">?</span>
                       <span>
                         <strong>选择卖点图版式参考</strong>
                         <small id={layoutsHelpId}>每种版式用于一张卖点图</small>
                       </span>
                       {c.sellingPointLayouts.length > 0 && (
-                        <span id={layoutCountId} className="ss-layout-entry-badge">已选 {c.sellingPointLayouts.length} 个版式</span>
+                        <span id={layoutCountId} className="ml-auto rounded bg-muted px-1 text-xs">已选 {c.sellingPointLayouts.length} 个版式</span>
                       )}
-                      <span className="ss-layout-entry-arrow" aria-hidden="true">›</span>
-                    </button>
+                      <span className="ml-auto text-lg" aria-hidden="true">›</span>
+                    </Button>
                   )}
                 </Fragment>
               );
@@ -269,7 +273,7 @@ export function ConfigPanel({
         </section>
         <section>
           <h2>附加功能</h2>
-          <label className="ss-switch">
+          <label className="flex cursor-pointer items-center justify-between gap-2 [&_input]:size-4 [&_input]:accent-primary">
             商品上架文案生成
             <input
               type="checkbox"
@@ -302,10 +306,10 @@ export function ConfigPanel({
           })
         }
       />
-      <footer>
-        <button className="ss-primary" disabled={busy || !guest && (!images.length || !profile)} onClick={generate}>
+      <footer className="shrink-0 border-0 border-t border-solid border-border p-4">
+        <Button className="w-full" size="lg" disabled={busy || !guest && (!images.length || !profile)} onClick={form.handleSubmit(generate, () => onUploadError("请检查套图配置。"))}>
           {c.listingCopy ? "一键生成套图与商品上架文案" : "一键生成套图"}（{count}张）
-        </button>
+        </Button>
       </footer>
     </aside>
   );

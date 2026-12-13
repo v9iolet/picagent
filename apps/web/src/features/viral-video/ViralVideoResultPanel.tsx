@@ -2,7 +2,7 @@ import { ModelSettingsMessage } from "../../pages/shared";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { inFlight, viralVideoApi, type ViralBatchState, type ViralTask } from "../../api/viral-video";
 import { suiteApi } from "../../api/suites";
-import { GenerationHistoryDrawer } from "../../components/generation-history/GenerationHistoryDrawer";
+import { GenerationHistoryButton, GenerationHistoryDrawer } from "../../components/generation-history/GenerationHistoryDrawer";
 import { StudioProgressBar } from "../../components/suite-studio/StudioProgressBar";
 import { usePolling } from "../../hooks/usePolling";
 import { ViralVideoResultCard, type PreviewMode, type TaskActions } from "./ViralVideoResultCard";
@@ -159,9 +159,7 @@ export function ViralVideoResultPanel({
           </div>
         ) : null}
         <div className="vv-row">
-          <button type="button" onClick={() => setHistory(true)}>
-            生成记录
-          </button>
+          <GenerationHistoryButton onClick={() => setHistory(true)} />
           {batch?.completedCount ? (
             <a href={viralVideoApi.exportUrl(batch.suiteId)} download>
               打包下载 ZIP

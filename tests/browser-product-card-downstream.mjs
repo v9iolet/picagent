@@ -384,7 +384,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   await configPanel
     .getByRole("heading", { name: "补充卖点 & 本次生成要求（选填）", exact: true })
     .waitFor();
-  assert.equal(await configPanel.locator(".ss-thumb").count(), 0, "Supplier image must not enter suite input images");
+  assert.equal(await configPanel.getByRole("group", { name: /^已选原图 / }).count(), 0, "Supplier image must not enter suite input images");
   assert.ok((await configPanel.locator("section").first().textContent())?.includes("0 / 6"));
 
   // Open detail dialog from SelectedProductCardBar and verify 7+4 facts
@@ -400,7 +400,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
 
   // Locally upload 1 product photo, fill 1 supplemental sentence, enable listing copy, and generate
   await configPanel.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
-  await configPanel.locator(".ss-thumb").first().waitFor();
+  await configPanel.getByRole("group", { name: /^已选原图 / }).first().waitFor();
   await configPanel
     .getByRole("textbox", { name: "商品卖点与生成要求" })
     .fill("主图突出不锈钢金属拉丝质感，整体光线清透明亮");
@@ -587,7 +587,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   assert.equal(await configPanel.locator("[data-selected-product-card-bar]").count(), 0);
 
   await configPanel.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
-  await configPanel.locator(".ss-thumb").first().waitFor();
+  await configPanel.getByRole("group", { name: /^已选原图 / }).first().waitFor();
   await configPanel
     .getByRole("textbox", { name: "商品卖点与生成要求" })
     .fill("手工便携咖啡磨豆机\n陶瓷磨芯可水洗，30 档研磨刻度");

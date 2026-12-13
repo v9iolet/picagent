@@ -27,6 +27,7 @@ export interface GenerationHistoryFeedCard {
 export interface GenerationHistoryFeedItem {
   suite: ApiSuite;
   pipeline: GenerationHistoryPipeline | null;
+  listingCopy?: { status: string } | null;
   card: GenerationHistoryFeedCard | null;
   thumbnails?: string[];
   taskCount?: number;

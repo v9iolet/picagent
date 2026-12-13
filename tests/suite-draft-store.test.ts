@@ -162,8 +162,9 @@ test("clear() resets both workspace storage and LAST_SUITE_STORAGE_KEY and memor
   const store = createSuiteWorkspaceStore(storage);
 
   store.hydrateFromServer("batch-clear-1", { ...initialConfig, sellingPoints: "卖点" }, true);
-  store.setMemoryCache({ suiteId: "batch-clear-1", state: null, images: [] });
-  assert.ok(store.getMemoryCache("batch-clear-1"));
+  store.selection.setState({ excluded: ["photo-1"] });
+  assert.equal(store.store.getState().activeSuiteId, "batch-clear-1");
+  assert.deepEqual(store.selection.getState().excluded, ["photo-1"]);
   assert.equal(storage.getItem(LAST_SUITE_STORAGE_KEY), "batch-clear-1");
   assert.ok(storage.getItem(SUITE_WORKSPACE_STORAGE_KEY));
 
@@ -173,7 +174,8 @@ test("clear() resets both workspace storage and LAST_SUITE_STORAGE_KEY and memor
   assert.equal(cleared.hasLocalConfigEdits, false);
   assert.equal(cleared.clone, false);
   assert.deepEqual(cleared.config, initialConfig);
-  assert.equal(store.getMemoryCache("batch-clear-1"), null);
+  assert.deepEqual(store.store.getState(), cleared);
+  assert.deepEqual(store.selection.getState().excluded, []);
   assert.equal(storage.getItem(LAST_SUITE_STORAGE_KEY), null);
   assert.equal(storage.getItem(SUITE_WORKSPACE_STORAGE_KEY), null);
 });

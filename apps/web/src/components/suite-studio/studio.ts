@@ -113,14 +113,14 @@ export const studioApi = {
     keyword?: string;
     limit?: number;
     offset?: number;
-  } = {}) =>
+  } = {}, signal?: AbortSignal) =>
     json<GenerationHistoryFeedPage>(
       buildFeedUrl({
         origin: params.origin ?? "suite_studio",
         keyword: params.keyword,
         limit: params.limit ?? 10,
         offset: params.offset ?? 0,
-      }),
+      }), undefined, signal,
     ),
   start: (
     source: { suiteId: string } | { cloneFrom: { suiteId: string; imageIds: string[] } },

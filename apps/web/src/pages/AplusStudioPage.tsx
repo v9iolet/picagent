@@ -12,7 +12,7 @@ import {
 import { ApiHttpError, createIdempotencyKey, fetchApiResponse, productCardsApi, suiteApi, type ApiImage } from "../api/client";
 import { modelSettingsReadNotice, usePlatforms, useModelSettings } from "../context/AppConfigContext";
 import { AppShell } from "../components/AppShell";
-import { GenerationHistoryDrawer } from "../components/generation-history/GenerationHistoryDrawer";
+import { GenerationHistoryButton, GenerationHistoryDrawer } from "../components/generation-history/GenerationHistoryDrawer";
 import { formatHistoryTime } from "../components/generation-history/history-model";
 import { toSelectedProductCardSummary } from "../components/product-card-picker/types";
 import { message } from "../components/suite-studio/studio";
@@ -529,7 +529,7 @@ function AplusWorkspace({
               {batchMeta && <small>{batchMeta}</small>}
             </div>
             <div className="ss-results-actions">
-              <button type="button" disabled={Boolean(action)} onClick={() => setHistoryOpen(true)}>生成记录</button>
+              <GenerationHistoryButton disabled={Boolean(action)} onClick={() => setHistoryOpen(true)} />
               {state && <button type="button" disabled={busy} onClick={deleteBatch}>删除批次</button>}
               <button type="button" disabled={Boolean(action)} onClick={() => { pending.clear(); onNew(); }}>＋ 新建</button>
             </div>

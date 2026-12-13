@@ -245,8 +245,8 @@ test("未开启直出的淘宝批次在抽屉按需补生成，保存、复制�
     assert.deepEqual(calls[0].visionImages[0].bytes, await readFile(photo));
     await subtitle.fill("可折叠插脚");
     await drawer.getByRole("button", { name: "保存为新版本", exact: true }).click();
-    await drawer.getByRole("button", { name: /版本 2 · 最新/ }).waitFor();
-    await drawer.getByRole("button", { name: /版本 1/ }).click();
+    await drawer.getByRole("tab", { name: /版本 2 · 最新/ }).waitFor();
+    await drawer.getByRole("tab", { name: /版本 1/ }).click();
     assert.equal(await subtitle.inputValue(), "随身携带，收纳方便");
     assert.equal(await subtitle.evaluate((field) => field.readOnly), true);
     await drawer.getByRole("button", { name: "复制促销副标题", exact: true }).click();
@@ -254,10 +254,10 @@ test("未开启直出的淘宝批次在抽屉按需补生成，保存、复制�
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "随身携带，收纳方便");
     await drawer.getByRole("button", { name: "关闭", exact: true }).click();
     await openDrawer();
-    await drawer.getByRole("button", { name: /版本 2 · 最新/ }).waitFor();
+    await drawer.getByRole("tab", { name: /版本 2 · 最新/ }).waitFor();
     assert.equal(await subtitle.inputValue(), "可折叠插脚");
     await drawer.getByRole("button", { name: "重新生成", exact: true }).click();
-    await drawer.getByRole("button", { name: /版本 3 · 最新/ }).waitFor();
+    await drawer.getByRole("tab", { name: /版本 3 · 最新/ }).waitFor();
     const state = (await app.request("GET", `/api/suites/${suiteId}/studio-state`)).body.data;
     assert.equal(state.listingCopy.id, initial.id);
     assert.equal(state.listingCopy.status, "succeeded");
@@ -308,11 +308,11 @@ test("Etsy 规则升级后仍可查看与复制旧版本的后台搜索词", asy
   await page.goto(batchUrl);
   await openDrawer();
   await drawer.getByRole("button", { name: "重新生成", exact: true }).click();
-  await drawer.getByRole("button", { name: /版本 2 · 最新/ }).waitFor();
+  await drawer.getByRole("tab", { name: /版本 2 · 最新/ }).waitFor();
   assert.equal(await drawer.getByLabel("后台搜索词", { exact: true }).count(), 0);
   assert.equal(await drawer.getByLabel("商品标签 (Tags)", { exact: true }).inputValue(), "charger\n" + "x".repeat(21));
   assert.equal(await drawer.getByText("第 2 条 21 / 20 字符", { exact: true }).getAttribute("data-over-limit"), "true");
-  await drawer.getByRole("button", { name: /版本 1/ }).click();
+  await drawer.getByRole("tab", { name: /版本 1/ }).click();
   const terms = drawer.getByLabel("后台搜索词", { exact: true });
   assert.equal(await terms.inputValue(), "foldable charger");
   assert.equal(await terms.evaluate((field) => field.readOnly), true);
