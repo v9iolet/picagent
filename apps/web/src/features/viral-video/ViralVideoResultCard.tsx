@@ -1,3 +1,6 @@
+import { Play, Maximize2 } from "lucide-react";
+import { Button } from "../../components/shadcn/button";
+import { Card } from "../../components/shadcn/card";
 import { ModelSettingsMessage } from "../../pages/shared";
 import { useEffect, useState } from "react";
 import { currentVersion, inFlight, type ViralTask, type ViralVersion } from "../../api/viral-video";
@@ -11,10 +14,11 @@ export interface TaskActions {
 export function Versions({ task, busy, selectVersion }: TaskActions & { task: ViralTask }) {
   if (task.versions.length < 2) return null;
   return (
-    <div className="vv-row vv-versions" aria-label="视频版本">
+    <div role="group" className="flex flex-wrap gap-1" aria-label="视频版本">
       {task.versions.map((v) => (
-        <button
+        <Button size="sm"
           type="button"
+          variant={task.currentVersionId === v.id ? "default" : "outline"}
           key={v.id}
           aria-pressed={task.currentVersionId === v.id}
           disabled={busy || v.status !== "completed" || task.currentVersionId === v.id}
@@ -22,7 +26,7 @@ export function Versions({ task, busy, selectVersion }: TaskActions & { task: Vi
         >
           v{v.versionNo}
           {inFlight(v) ? " · 生成中" : v.status === "failed" ? " · 失败" : ""}
-        </button>
+        </Button>
       ))}
     </div>
   );
@@ -59,17 +63,17 @@ export function ViralVideoResultCard({
   const latest = task.versions[task.versions.length - 1];
   const types: Record<string, { name: string }> = { ...VIRAL_TYPES, ...VIRAL_SHORT_DRAMA_TYPES };
   return (
-    <article className="vv-card">
+    <Card role="article" aria-label={task.title} className="min-w-0 max-w-[340px] gap-2 p-3 [overflow-wrap:anywhere]">
       <header>
         <small>
           第 {task.ordinal} 条 · {types[task.scriptType]?.name ?? "自定义脚本"}
         </small>
-        <h3>{task.title}</h3>
+        <h3 className="m-0 text-sm">{task.title}</h3>
       </header>
-      <div className="vv-media" style={{ aspectRatio: selected.aspectRatio?.replace(":", "/") }}>
+      <div role="group" aria-label="成片画面" className="relative mx-auto grid max-h-[clamp(240px,39vh,420px)] w-full place-items-center overflow-hidden rounded-lg bg-[#191c22] text-white" style={{ aspectRatio: selected.aspectRatio?.replace(":", "/") }}>
         {selected.videoUrl ? (
           <>
-            <video
+            <video className="absolute inset-0 size-full object-contain"
               src={selected.videoUrl}
               preload="metadata"
               muted
@@ -77,12 +81,12 @@ export function ViralVideoResultCard({
               onMouseEnter={(e) => void e.currentTarget.play().catch(() => {})}
               onMouseLeave={(e) => e.currentTarget.pause()}
             />
-            <button type="button" className="vv-play" aria-label="播放预览" onClick={() => open("script")}>
-              ▶
-            </button>
-            <button type="button" className="vv-full" aria-label="全屏预览" onClick={() => open("script")}>
-              ⛶
-            </button>
+            <Button size="icon" className="absolute size-10 rounded-full bg-black/60" aria-label="播放预览" onClick={() => open("script")}>
+              <Play />
+            </Button>
+            <Button size="icon" className="absolute right-2 bottom-2 bg-black/60" aria-label="全屏预览" onClick={() => open("script")}>
+              <Maximize2 />
+            </Button>
           </>
         ) : (
           <span>{latest.status === "failed" ? "视频生成失败" : "等待成片"}</span>
@@ -90,39 +94,39 @@ export function ViralVideoResultCard({
       </div>
       {inFlight(latest) && <VersionProgress key={latest.id} version={latest} />}
       {latest.status === "failed" && (
-        <p role="alert">
+        <p role="alert" className="m-0 grid gap-2 rounded-md bg-red-50 p-2 text-sm text-red-800">
           <span>生成失败 · <ModelSettingsMessage code={latest.errorCode ?? undefined} message={latest.errorMessage || "视频服务未返回成片"} /></span>
-          <span className="vv-alert-actions">
+          <span className="flex flex-wrap gap-1">
             {Boolean(latest.providerTaskId?.trim()) && (
-              <button type="button" disabled={actions.busy} onClick={sync}>同步上游结果</button>
+              <Button variant="outline" size="sm" type="button" disabled={actions.busy} onClick={sync}>同步上游结果</Button>
             )}
-            <button type="button" disabled={actions.busy} onClick={retry}>原样重试</button>
+            <Button variant="outline" size="sm" type="button" disabled={actions.busy} onClick={retry}>原样重试</Button>
           </span>
         </p>
       )}
       <Versions task={task} {...actions} />
       {task.postCopy && (
-        <div className="vv-copy">
+        <div role="group" aria-label="社媒文案摘要" className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-md bg-muted p-2 [&_button]:col-start-2 [&_button]:row-span-2 [&_button]:row-start-1">
           <strong>{task.postCopy.title}</strong>
           <small>{task.postCopy.hashtags.join(" ")}</small>
-          <button type="button" onClick={() => open("copy")}>
+          <Button variant="outline" size="sm" type="button" onClick={() => open("copy")}>
             查看发布文案
-          </button>
+          </Button>
         </div>
       )}
-      <footer>
-        <button type="button" onClick={() => open("script")}>
+      <footer className="flex flex-wrap items-center gap-1">
+        <Button variant="outline" size="sm" type="button" onClick={() => open("script")}>
           大图预览与改词
-        </button>
+        </Button>
         {selected.videoUrl && (
-          <a href={selected.videoUrl + "?download=1"} download>
+          <Button asChild size="sm" variant="outline"><a href={selected.videoUrl + "?download=1"} download>
             下载 MP4
-          </a>
+          </a></Button>
         )}
-        <button type="button" onClick={() => open("edit")}>
+        <Button size="sm" type="button" onClick={() => open("edit")}>
           改提示词重出
-        </button>
+        </Button>
       </footer>
-    </article>
+    </Card>
   );
 }

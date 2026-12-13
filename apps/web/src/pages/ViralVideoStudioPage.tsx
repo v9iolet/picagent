@@ -1,24 +1,23 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useDraftScope, useStudioStore } from "../context/DraftBoundary";
-import { useGuestPreview, GuestPreviewEmptyState } from "../components/GuestPreviewEmptyState";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { productCardsApi } from "../api/client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useStore } from "zustand";
 import { createGenerationActions } from "../api/http";
 import { viralVideoApi } from "../api/viral-video";
 import { AppShell } from "../components/AppShell";
+import { useGuestPreview, GuestPreviewEmptyState } from "../components/GuestPreviewEmptyState";
 import { toSelectedProductCardSummary } from "../components/product-card-picker/types";
+import { Button } from "../components/shadcn/button";
+import { useDraftScope } from "../context/DraftBoundary";
 import { CreateToolsNav } from "../features/create/CreateToolsNav";
+import { useProduct } from "../features/products/product-queries";
 import { HookLibraryPanel } from "../features/viral-video/hooks/HookLibraryPanel";
 import { ViralVideoConfigPanel } from "../features/viral-video/ViralVideoConfigPanel";
-import {
-  VideoDraftContext, createVideoDraftStore,
-  type Draft,
-} from "../features/viral-video/viral-video-draft-store";
+import { VideoDraftContext, createVideoDraftStore } from "../features/viral-video/viral-video-draft-store";
+import { useVideoHealth } from "../features/viral-video/viral-video-queries";
 import { ViralVideoResultPanel } from "../features/viral-video/ViralVideoResultPanel";
-import "../components/suite-studio/studio.css";
-import "../features/viral-video/studio.css";
+import { queryKeys } from "../lib/query";
 
-const sendGeneration = createGenerationActions();
 const root = "/create/viral-video";
 interface Props {
   suiteId?: string;
@@ -28,156 +27,117 @@ interface Props {
 export default function ViralVideoStudioPage({ suiteId, productCardId }: Props) {
   const navigate = useNavigate();
   const scope = useDraftScope();
-  const store = useStudioStore("viral-video", () => createVideoDraftStore(scope));
-  const { clearDraft, clearDraftSuiteId, readDraft, saveDraft, subscribeDraft } = store;
+  const client = useQueryClient();
+  const [workspace] = useState(() => createVideoDraftStore(scope));
+  const [sendGeneration] = useState(createGenerationActions);
   const { guest, allowAction } = useGuestPreview();
-  const draft = useSyncExternalStore(subscribeDraft, readDraft);
-  const mounted = useRef(false);
+  const draft = useStore(workspace.store);
   const results = useRef<HTMLElement>(null);
-  const activeSuite = suiteId || (!productCardId && draft.suiteId) || undefined;
-  const activeSuiteRef = useRef(activeSuite);
-  activeSuiteRef.current = activeSuite;
-  const busyRef = useRef(false);
-  const [healthAttempt, setHealthAttempt] = useState(0);
-  const [healthError, setHealthError] = useState("");
+  // A late AI suggestion or image read must not replace a newer draft after navigation.
+  const patch = useCallback((value: Parameters<typeof workspace.patch>[0]) => {
+    if (results.current) workspace.patch(value);
+  }, [workspace]);
+  const activeSuite = guest ? undefined : suiteId || (!productCardId && draft.suiteId) || undefined;
   const [tab, setTab] = useState<"result" | "library">(activeSuite ? "result" : "library");
   const [generation, resetPanel] = useState(0);
-  const [busy, setBusy] = useState("");
-  const [loadingCard, setLoadingCard] = useState(Boolean(productCardId));
   const [notice, setNotice] = useState("");
-  const [publicStorage, setPublicStorage] = useState<boolean>();
-  const patch = useCallback((value: Partial<Draft>) => {
-    if (!mounted.current) return;
-    saveDraft({ ...readDraft(), ...value });
-  }, []);
+  const health = useVideoHealth(scope);
+  const binding = useProduct(productCardId);
+  const appliedCard = useRef<string | undefined>(undefined);
+  const route = (suiteId: string) => navigate({ to: "/create/viral-video/$suiteId", params: { suiteId } });
+
+  useEffect(() => { document.title = "爆款视频 · PicAgent"; }, []);
   useEffect(() => {
-    mounted.current = true;
-    document.title = "爆款视频 · PicAgent";
-    const abort = new AbortController();
-    setHealthError("");
-    if (!guest) viralVideoApi
-      .health(abort.signal)
-      .then((result) => setPublicStorage(result.publicMediaStorageEnabled))
-      .catch((err) => {
-        if (!abort.signal.aborted) setHealthError(err.message);
-      });
-    return () => {
-      mounted.current = false;
-      abort.abort();
-    };
-  }, [healthAttempt]);
-  useEffect(() => {
-    setLoadingCard(Boolean(productCardId));
     if (suiteId) patch({ suiteId });
-    if (!productCardId) return;
-    let active = true;
-    patch({ card: null, undoText: null, suiteId });
-    productCardsApi
-      .get(productCardId)
-      .then((card) => {
-        if (!active) return;
-        if (card.status === "published") patch({ card: toSelectedProductCardSummary(card) });
-        else setNotice("指定商品卡已归档，请重新选择。");
-      })
-      .catch((err) => {
-        if (active) setNotice(err.message);
-      })
-      .finally(() => {
-        if (active) setLoadingCard(false);
-      });
-    return () => {
-      active = false;
-    };
+    appliedCard.current = undefined;
+    if (productCardId) patch({ card: null, undoText: null, suiteId });
   }, [suiteId, productCardId, patch]);
   useEffect(() => {
+    if (!productCardId || appliedCard.current === productCardId) return;
+    if (binding.data) appliedCard.current = productCardId;
+    if (binding.error) setNotice(binding.error.message);
+    else if (binding.data?.status === "published") patch({ card: toSelectedProductCardSummary(binding.data) });
+    else if (binding.data) setNotice("指定商品卡已归档，请重新选择。");
+  }, [productCardId, suiteId, binding.data, binding.error, patch]);
+  useEffect(() => {
     setTab(activeSuite ? "result" : "library");
+    results.current?.scrollTo(0, 0);
   }, [activeSuite]);
-  async function perform(label: string, action: () => Promise<void>) {
-    if (busyRef.current || loadingCard) return;
-    busyRef.current = true;
-    setBusy(label);
-    setNotice("");
-    try {
-      await action();
-    } catch (err) {
-      if (mounted.current) setNotice(err instanceof Error ? err.message : "操作失败，请重试");
-    } finally {
-      busyRef.current = false;
-      if (mounted.current) setBusy("");
-    }
-  }
+
+  const operation = useMutation({
+    mutationFn: ({ action }: { label: string; action(): Promise<void> }) => action(),
+    onMutate: () => setNotice(""),
+    onError: error => setNotice(error.message),
+    gcTime: 0,
+  });
+  const busy = operation.isPending ? operation.variables.label :
+    productCardId && binding.isPending ? "正在读取商品卡…" : "";
+
   function reset() {
-    clearDraft();
+    workspace.clearDraft();
     setTab("library");
     setNotice("");
-    resetPanel((n) => n + 1);
+    resetPanel(n => n + 1);
     void navigate({ to: root });
   }
-  function handleDeleted(deletedSuiteId: string) {
-    clearDraftSuiteId(deletedSuiteId);
-    if (!mounted.current || activeSuiteRef.current !== deletedSuiteId) return;
-    setTab("library");
-    setNotice("");
-    void navigate({ to: root });
-  }
-  return (
-    <VideoDraftContext.Provider value={store}><AppShell
-      activeNav="create"
-      crumbs={[{ label: "创建", to: "/create/suite" }, { label: "爆款视频" }]}
-      fullHeight
-      className="ss-shell"
-    >
-      <div className="ss-layout vv-layout">
+
+  return <VideoDraftContext.Provider value={workspace}>
+    <AppShell activeNav="create" crumbs={[{ label: "创建", to: "/create/suite" }, { label: "爆款视频" }]}
+      fullHeight statusText={busy || "工作台就绪"} statusTone={busy ? "running" : "pass"}>
+      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto text-sm max-lg:auto-rows-max lg:grid-cols-[68px_390px_minmax(0,1fr)] lg:overflow-hidden">
         <CreateToolsNav activeTool="viral-video" />
         <ViralVideoConfigPanel
           key={generation}
           draft={draft}
           patch={patch}
-          busy={busy || (loadingCard ? "正在读取商品卡…" : "")}
+          busy={busy}
           notice={notice}
-          healthRetry={healthError ? () => setHealthAttempt((n) => n + 1) : undefined}
-          storageEnabled={publicStorage}
-          perform={perform}
+          healthRetry={health.error ? () => void health.refetch() : undefined}
+          storageEnabled={health.data?.publicMediaStorageEnabled}
+          perform={(label, action) => { if (!busy) operation.mutate({ label, action }); }}
           openLibrary={() => {
             setTab("library");
-            if (window.matchMedia("(max-width: 680px)").matches)
+            results.current?.scrollTo(0, 0);
+            if (window.matchMedia("(max-width: 1023px)").matches)
               results.current?.scrollIntoView({ block: "start" });
           }}
-          submit={async (input) => {
-            const submitted = draft;
-            const next = await sendGeneration(
-              "viral-video",
-              {
-                ...submitted,
-                resolution: input.resolution,
-                durationSeconds: input.durationSeconds,
-                platformRatio: input.platformRatio,
-              },
-              (key) => viralVideoApi.start(input, key),
-            );
-            if (!mounted.current) {
-              if (readDraft() === submitted) saveDraft({ ...submitted, suiteId: next.suiteId });
+          submit={async input => {
+            if (!results.current) return;
+            const next = await sendGeneration("viral-video", {
+              ...draft, resolution: input.resolution, durationSeconds: input.durationSeconds,
+              platformRatio: input.platformRatio,
+            }, key => viralVideoApi.start(input, key));
+            void client.invalidateQueries({ queryKey: queryKeys.history(scope, "viral_video") });
+            if (!results.current) {
+              workspace.rememberSubmittedBatch(draft, next.suiteId);
               return;
             }
+            if (workspace.readDraft().suiteId !== draft.suiteId) return;
             patch({ suiteId: next.suiteId });
-            setTab("result");
-            void navigate({ to: "/create/viral-video/$suiteId", params: { suiteId: next.suiteId } });
+            void route(next.suiteId);
           }}
         />
-        <main ref={results} className="ss-results vv-results">
+        <main ref={results} className="min-w-0 p-4 lg:overflow-y-auto lg:p-5">
           <ViralVideoResultPanel
             key={activeSuite ?? generation}
             suiteId={activeSuite}
             tab={tab}
             setTab={setTab}
-            disabled={Boolean(busy) || loadingCard}
+            disabled={!!busy}
             reset={reset}
-            onDeleted={handleDeleted}
-            select={(id) => void navigate({ to: "/create/viral-video/$suiteId", params: { suiteId: id } })}
-            library={guest ? <><button onClick={() => allowAction()}>管理/新增钩子</button><GuestPreviewEmptyState name="开头钩子库" description="管理并复用自己的视频开场素材。" /></> : <HookLibraryPanel value={draft.hook} onChange={(hook) => patch({ hook })} />}
+            onDeleted={() => {
+              setTab("library");
+              setNotice("");
+              void navigate({ to: root, replace: true });
+            }}
+            select={id => void route(id)}
+            library={guest ? <div className="mx-auto grid max-w-md justify-items-center gap-3 py-6">
+              <GuestPreviewEmptyState name="开头钩子库" description="管理并复用自己的视频开场素材。" />
+              <Button variant="outline" onClick={allowAction}>管理/新增钩子</Button>
+            </div> : <HookLibraryPanel value={draft.hook} onChange={hook => patch({ hook })} />}
           />
         </main>
       </div>
-    </AppShell></VideoDraftContext.Provider>
-  );
+    </AppShell>
+  </VideoDraftContext.Provider>;
 }

@@ -1,3 +1,6 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { createQueryClient } from "@picagent/web/lib/query";
+import "@picagent/web/styles/tailwind.css";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { CreatorMarket, CreatorView } from "@picagent/shared/viral-video-creators";
@@ -12,4 +15,4 @@ function Harness() {
     <CreatorSelectorSection market={market} selected={creator} onChange={select}/>
   </main>;
 }
-createRoot(document.getElementById("root")!).render(<Harness/>);
+createRoot(document.getElementById("root")!).render(<QueryClientProvider client={createQueryClient()}><Harness/></QueryClientProvider>);

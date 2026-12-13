@@ -1,10 +1,18 @@
 import { ModelSettingsMessage } from "../../pages/shared";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { inFlight, viralVideoApi, type ViralBatchState, type ViralTask } from "../../api/viral-video";
+import { useState, type ReactNode } from "react";
+import { viralVideoApi, type ViralTask } from "../../api/viral-video";
 import { suiteApi } from "../../api/suites";
 import { GenerationHistoryButton, GenerationHistoryDrawer } from "../../components/generation-history/GenerationHistoryDrawer";
 import { StudioProgressBar } from "../../components/suite-studio/StudioProgressBar";
-import { usePolling } from "../../hooks/usePolling";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Button } from "../../components/shadcn/button";
+import { Card } from "../../components/shadcn/card";
+import { Input } from "../../components/shadcn/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/shadcn/tabs";
+import { useDraftScope } from "../../context/DraftBoundary";
+import { queryKeys } from "../../lib/query";
+import { useVideoDraftStore } from "./viral-video-draft-store";
+import { useVideoBatch, videoInterval, videoKeys } from "./viral-video-queries";
 import { ViralVideoResultCard, type PreviewMode, type TaskActions } from "./ViralVideoResultCard";
 import { inputLabels, ViralVideoPreviewModal } from "./ViralVideoPreviewModal";
 
@@ -27,71 +35,39 @@ export function ViralVideoResultPanel({
   select(id: string): void;
   disabled: boolean;
 }) {
-  const [batch, setBatch] = useState<ViralBatchState>();
-  const [readError, setReadError] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const scope = useDraftScope();
+  const client = useQueryClient();
+  const workspace = useVideoDraftStore();
+  const query = useVideoBatch(scope, suiteId);
+  const batch = query.data;
+  const running = !!videoInterval(batch);
+  const readError = query.error?.message;
   const [history, setHistory] = useState(false);
   const [title, setTitle] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ id: string; mode: PreviewMode }>();
-  const lock = useRef(false);
-  const sequence = useRef(0);
-  const lifetime = useRef<AbortController>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    lifetime.current = controller;
-    return () => controller.abort();
-  }, []);
-  const running = batch?.run.status === "running" || batch?.tasks.some((t) => t.versions.some(inFlight));
-  usePolling(
-    async (signal) => {
-      const seq = sequence.current;
-      const next = await viralVideoApi.state(suiteId!, signal);
-      if (!signal.aborted && seq === sequence.current) setBatch(next);
+  const key = videoKeys.batch(scope, suiteId);
+  const refreshHistory = () => client.invalidateQueries({ queryKey: queryKeys.history(scope, "viral_video") });
+  const update = useMutation({
+    mutationFn: (action: () => Promise<unknown>) => action(),
+    onMutate: () => client.cancelQueries({ queryKey: key }),
+    onSuccess: async () => {
+      await Promise.all([client.invalidateQueries({ queryKey: key }), refreshHistory()]);
     },
-    {
-      enabled: !!suiteId && !busy && !readError && (!batch || !!running),
-      intervalMs: 3500,
-      initialDelayMs: 0,
-      onError: (err) => setReadError(err instanceof Error ? err.message : "读取批次失败"),
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => suiteApi.delete(id),
+    onMutate: () => client.cancelQueries({ queryKey: key }),
+    onSuccess: (_, id) => {
+      // The deletion can finish after the user navigates away.
+      workspace.clearDraftSuiteId(id);
+      client.removeQueries({ queryKey: key });
+      void refreshHistory();
     },
-    [suiteId],
-  );
-  async function mutate(
-    action: () => Promise<unknown>,
-    after?: () => void,
-    options?: { runAfterOnAbort?: boolean },
-  ) {
-    if (!suiteId || lock.current) return;
-    const signal = lifetime.current!.signal;
-    lock.current = true;
-    sequence.current++;
-    setBusy(true);
-    setError("");
-    try {
-      await action();
-      if (signal.aborted) {
-        if (options?.runAfterOnAbort) after?.();
-        return;
-      }
-      if (after) after();
-      else {
-        try {
-          const next = await viralVideoApi.state(suiteId, signal);
-          if (!signal.aborted) {
-            setBatch(next);
-            setReadError("");
-          }
-        } catch {
-          if (!signal.aborted) setReadError("操作已提交，读取批次失败");
-        }
-      }
-    } catch (err) {
-      if (!signal.aborted) setError(err instanceof Error ? err.message : "操作失败");
-    } finally {
-      lock.current = false;
-      if (!signal.aborted) setBusy(false);
-    }
+  });
+  const busy = update.isPending || remove.isPending;
+  const error = (update.error ?? remove.error)?.message ?? "";
+  function mutate(action: () => Promise<unknown>) {
+    if (suiteId && !busy) update.mutate(action);
   }
   const actions: TaskActions = {
     busy,
@@ -117,15 +93,15 @@ export function ViralVideoResultPanel({
       : Object.values(input?.viralTypes ?? {}).reduce((a, b) => a + b, 0);
   return (
     <>
-      <header>
+      <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
         {batch ? (
-          <div>
+          <div className="min-w-0">
             {title === null ? (
-              <button type="button" title="重命名批次" onClick={() => setTitle(batch.name)}>
+              <Button variant="ghost" className="h-6 max-w-full truncate px-0 text-base font-bold" type="button" title="重命名批次" onClick={() => setTitle(batch.name)}>
                 {batch.name}
-              </button>
+              </Button>
             ) : (
-              <form
+              <form className="flex gap-2"
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (title.trim())
@@ -135,7 +111,7 @@ export function ViralVideoResultPanel({
                     });
                 }}
               >
-                <input
+                <Input
                   autoFocus
                   aria-label="批次名称"
                   value={title}
@@ -144,88 +120,79 @@ export function ViralVideoResultPanel({
                     if (e.key === "Escape") setTitle(null);
                   }}
                 />
-                <button type="submit" disabled={busy || !title.trim()}>
+                <Button variant="outline" type="submit" disabled={busy || !title.trim()}>
                   保存
-                </button>
-                <button type="button" onClick={() => setTitle(null)}>
+                </Button>
+                <Button variant="outline" type="button" onClick={() => setTitle(null)}>
                   取消
-                </button>
+                </Button>
               </form>
             )}
-            <p>
+            <p className="m-0 text-xs text-muted-foreground">
               {inputLabels(batch).join(" · ")} ·{" "}
               <time dateTime={batch.suite.createdAt}>{new Date(batch.suite.createdAt).toLocaleString()}</time>
             </p>
           </div>
         ) : null}
-        <div className="vv-row">
-          <GenerationHistoryButton onClick={() => setHistory(true)} />
+        <div className="flex flex-wrap gap-2">
+          {batch && <Button variant="outline" disabled={busy || query.isFetching} onClick={() => void query.refetch()}>刷新状态</Button>}
+          <GenerationHistoryButton disabled={busy} onClick={() => setHistory(true)} />
           {batch?.completedCount ? (
-            <a href={viralVideoApi.exportUrl(batch.suiteId)} download>
+            <Button variant="outline" asChild><a href={viralVideoApi.exportUrl(batch.suiteId)} download>
               打包下载 ZIP
-            </a>
+            </a></Button>
           ) : (
-            <button type="button" disabled>
+            <Button variant="outline" type="button" disabled>
               打包下载 ZIP
-            </button>
+            </Button>
           )}
-          <button
+          <Button variant="outline"
             type="button"
             disabled={!batch || busy || disabled}
             onClick={() => {
               if (window.confirm("确认删除这个爆款视频批次？")) {
-                const targetId = suiteId!;
-                void mutate(
-                  () => suiteApi.delete(targetId),
-                  () => onDeleted(targetId),
-                  { runAfterOnAbort: true },
-                );
+                remove.mutate(batch!.suiteId, { onSuccess: () => onDeleted(batch!.suiteId) });
               }
             }}
           >
             删除批次
-          </button>
-          <button type="button" disabled={disabled || busy} onClick={reset}>
+          </Button>
+          <Button variant="outline" type="button" disabled={disabled || busy} onClick={reset}>
             ＋ 新建
-          </button>
+          </Button>
         </div>
       </header>
-      <nav className="vv-view-tabs" aria-label="工作区视图">
-        <button type="button" aria-pressed={tab === "result"} onClick={() => setTab("result")}>
-          当前结果
-        </button>
-        <button type="button" aria-pressed={tab === "library"} onClick={() => setTab("library")}>
-          开头钩子库
-        </button>
-      </nav>
-      {error && <p role="alert"><ModelSettingsMessage message={error} /></p>}
-      {tab === "library" ? (
-        library
-      ) : (
-        <>
+      <Tabs value={tab} onValueChange={value => setTab(value as typeof tab)}>
+        <TabsList aria-label="工作区视图" className="bg-transparent p-0">
+          {(["result", "library"] as const).map(key => (
+            <TabsTrigger key={key} value={key} className="cursor-pointer text-[#52525b]! data-[state=active]:bg-[#18181b] data-[state=active]:text-white! data-[state=active]:hover:bg-[#27272a]">
+              {key === "result" ? "当前结果" : "开头钩子库"}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        {error && <p role="alert"><ModelSettingsMessage message={error} /></p>}
+        <TabsContent value="library">{library}</TabsContent>
+        <TabsContent value="result">
           {readError && (
             <p role="alert">
               {readError}{" "}
-              <button
+              <Button variant="outline"
                 type="button"
-                onClick={() => {
-                  setBatch(undefined);
-                  setReadError("");
-                }}
+                onClick={() => void query.refetch()}
               >
                 重新读取批次
-              </button>
+              </Button>
             </p>
           )}
           {!batch && !readError && (suiteId ? <p>正在读取批次…</p> : (
-            <section className="vv-empty" aria-label="视频生成指引">
+            <Card role="region" className="mx-auto mt-8 max-w-md justify-items-center gap-1 px-4 text-sm [&_h2]:text-base" aria-label="视频生成指引">
               <h2>提交后可在这里查看批次进度。</h2>
               <ol>
                 <li>上传商品原图</li>
                 <li>选择创作类型或填写脚本</li>
                 <li>确认参数，点击生成视频</li>
               </ol>
-            </section>
+            </Card>
           ))}
           {batch && (
             <>
@@ -257,13 +224,13 @@ export function ViralVideoResultPanel({
               {script && failed && (
                 <p role="alert">
                   <ModelSettingsMessage code={batch.run.errorCode} message={batch.run.errorMessage || "编剧规划失败"} />{" "}
-                  <button
+                  <Button variant="outline"
                     type="button"
                     disabled={busy}
                     onClick={() => void mutate(() => viralVideoApi.retryScript(batch.suiteId))}
                   >
                     重试编剧规划
-                  </button>
+                  </Button>
                 </p>
               )}
               {!!batch.totalCount && (
@@ -271,12 +238,12 @@ export function ViralVideoResultPanel({
                   已完成 {batch.completedCount} / {batch.totalCount} 条
                 </small>
               )}
-              <div className="vv-grid">
+              <div role="group" aria-label="视频结果列表" className="mt-2 grid grid-cols-[repeat(auto-fill,minmax(min(100%,255px),1fr))] items-start gap-3">
                 {script &&
                   running &&
                   Array.from({ length: count ?? 1 }, (_, i) => (
                     <div
-                      className="vv-skeleton"
+                      className="grid max-h-96 animate-pulse place-items-center rounded-lg bg-muted text-muted-foreground"
                       key={i}
                       style={{ aspectRatio: input?.platformRatio.split("-")[1]?.replace(":", "/") }}
                     >
@@ -296,8 +263,8 @@ export function ViralVideoResultPanel({
               </div>
             </>
           )}
-        </>
-      )}
+        </TabsContent>
+      </Tabs>
       {batch && preview && task && (
         <ViralVideoPreviewModal
           key={task.id}
@@ -310,7 +277,7 @@ export function ViralVideoResultPanel({
             if (next) open(next, "script");
           }}
           regenerate={(text) => void mutate(() => viralVideoApi.regenerate(batch.suiteId, task.id, text))}
-          error={error || readError}
+          error={error || readError || ""}
           {...actions}
         />
       )}

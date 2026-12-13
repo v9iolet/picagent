@@ -1,3 +1,10 @@
+import { Badge } from "../../components/shadcn/badge";
+import { Button } from "../../components/shadcn/button";
+import { Card } from "../../components/shadcn/card";
+import { Dialog, DialogContent, DialogTitle } from "../../components/shadcn/dialog";
+import { Switch } from "../../components/shadcn/switch";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "../../components/shadcn/tabs";
+import { Textarea } from "../../components/shadcn/textarea";
 import { useEffect, useRef, useState } from "react";
 import { currentVersion, inFlight, type ViralBatchState, type ViralTask } from "../../api/viral-video";
 import { VIRAL_LANGUAGES, VIRAL_MARKETS, VIRAL_PLATFORM_RATIOS } from "@picagent/shared/viral-video";
@@ -32,7 +39,6 @@ export function ViralVideoPreviewModal({
   regenerate(text: string): void;
   error: string;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const selected = currentVersion(task);
   const latest = task.versions[task.versions.length - 1];
@@ -40,12 +46,6 @@ export function ViralVideoPreviewModal({
   const [text, setText] = useState(selected.videoPrompt);
   const [loop, setLoop] = useState(false);
   const [feedback, setFeedback] = useState("");
-  useEffect(() => {
-    const el = dialog.current!;
-    el.showModal();
-    if (mode === "edit") editor.current?.focus();
-    return () => el.close();
-  }, [mode]);
   useEffect(() => setText(selected.videoPrompt), [selected.id, selected.videoPrompt]);
   async function copy(value: string, name: string) {
     try {
@@ -65,36 +65,36 @@ export function ViralVideoPreviewModal({
     : [];
   const creator = batch.creatorSnapshot;
   return (
-    <dialog
-      ref={dialog}
-      className="vv-preview"
-      aria-label="视频预览与改词"
-      onCancel={(e) => {
+    <Dialog open onOpenChange={open => { if (!open) close(); }}>
+    <DialogContent className="w-[min(1024px,95vw)] grid-cols-1 gap-3 p-5 text-sm"
+      aria-describedby={undefined} aria-labelledby={undefined} aria-label="视频预览与改词"
+      onOpenAutoFocus={e => {
         e.preventDefault();
-        close();
+        if (mode === "edit") editor.current?.focus();
+        else (e.currentTarget as HTMLElement).focus();
       }}
       onKeyDown={(e) => {
-        if ((e.target as HTMLElement).closest("input,textarea,select,[contenteditable=true],video")) return;
+        if ((e.target as HTMLElement).closest("input,textarea,select,[contenteditable=true],video,[role=tab]")) return;
         if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
           e.preventDefault();
           move(e.key === "ArrowLeft" ? -1 : 1);
         }
       }}
     >
-      <header>
-        <h2>
+      <header className="flex items-center justify-between gap-2">
+        <DialogTitle className="m-0 truncate text-lg">
           {task.ordinal} · {task.title}
-        </h2>
-        <button type="button" aria-label="关闭预览" onClick={close}>
+        </DialogTitle>
+        <Button variant="outline" type="button" aria-label="关闭预览" onClick={close}>
           ×
-        </button>
+        </Button>
       </header>
-      <div className="vv-preview-body">
-        <section className="vv-player">
+      <div className="grid min-w-0 gap-5 md:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
+        <section aria-label="视频播放器" className="grid min-w-0 content-start gap-2">
           {selected.videoUrl ? (
-            <video key={selected.id} src={selected.videoUrl} controls autoPlay loop={loop} playsInline />
+            <video className="h-[min(62vh,620px)] w-full rounded-lg bg-black object-contain" key={selected.id} src={selected.videoUrl} controls autoPlay loop={loop} playsInline />
           ) : (
-            <div className="vv-player-empty">
+            <div className="grid h-60 place-content-center gap-2 rounded-lg bg-muted text-center">
               {latest.status === "failed" ? (
                 <>
                   <strong>视频生成失败</strong>
@@ -103,54 +103,41 @@ export function ViralVideoPreviewModal({
               ) : <span>等待成片</span>}
             </div>
           )}
-          <div className="vv-row">
-            <button type="button" disabled={task === batch.tasks[0]} onClick={() => move(-1)}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <Button variant="outline" type="button" disabled={task === batch.tasks[0]} onClick={() => move(-1)}>
               上一条
-            </button>
-            <label>
-              <input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} />
+            </Button>
+            <label className="flex items-center gap-2">
+              <Switch checked={loop} onCheckedChange={setLoop} />
               循环播放
             </label>
-            <button
+            <Button variant="outline"
               type="button"
               disabled={task === batch.tasks[batch.tasks.length - 1]}
               onClick={() => move(1)}
             >
               下一条
-            </button>
+            </Button>
           </div>
         </section>
-        <section>
-          <nav className="vv-view-tabs" aria-label="视频预览详情">
-            {(
-              [
-                ["script", "分镜与提示词"],
-                ...(post ? [["copy", "社媒发布文案"]] : []),
-                ["snapshot", "生成参数快照"],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                type="button"
-                key={key}
-                aria-pressed={tab === key}
-                onClick={() => setTab(key as typeof tab)}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
-          {tab === "script" && (
-            <>
+        <Tabs className="min-w-0 [overflow-wrap:anywhere] md:max-h-[68vh] md:overflow-y-auto"
+          value={tab} onValueChange={value => setTab(value as typeof tab)}>
+          <TabsList className="max-w-full flex-wrap" aria-label="视频预览详情">
+            <TabsTrigger value="script">分镜与提示词</TabsTrigger>
+            {post && <TabsTrigger value="copy">社媒发布文案</TabsTrigger>}
+            <TabsTrigger value="snapshot">生成参数快照</TabsTrigger>
+          </TabsList>
+          <TabsContent value="script" className="grid content-start gap-2 [&_h3]:m-0 [&_p]:m-0 [&_small]:text-muted-foreground">
               <h3>中文分镜与台词摘要</h3>
               <p>{task.storyboardSummary}</p>
               <Versions task={task} {...actions} />
-              <small className="vv-template">
+              <small>
                 提示词模板 {selected.promptTemplateSnapshot.code} · v
                 {selected.promptTemplateSnapshot.versionNo}
               </small>
               <label>
                 最终视频提示词
-                <textarea
+                <Textarea className="mt-1 resize-y"
                   ref={editor}
                   rows={9}
                   value={text}
@@ -159,17 +146,17 @@ export function ViralVideoPreviewModal({
                 />
               </label>
               <small>{"{{IMAGE_1}} = 第 1 张商品图，{{VIDEO_1}} = 开头钩子视频"}</small>
-              <div className="vv-row">
-                <button type="button" onClick={() => setText(selected.videoPrompt)}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Button variant="outline" type="button" onClick={() => setText(selected.videoPrompt)}>
                   重置为当前版本原词
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
                   disabled={actions.busy || inFlight(latest) || !text.trim()}
                   onClick={() => regenerate(text)}
                 >
                   按修改生成新版本（v{latest.versionNo + 1}）
-                </button>
+                </Button>
               </div>
               {inFlight(latest) && <VersionProgress key={latest.id} version={latest} />}
               {latest.status === "failed" && (
@@ -177,41 +164,38 @@ export function ViralVideoPreviewModal({
                   v{latest.versionNo} 生成失败 · {latest.errorMessage}
                 </p>
               )}
-            </>
-          )}
-          {tab === "copy" && post && (
-            <div className="vv-copy-panel">
+          </TabsContent>
+          {post && <TabsContent value="copy" className="grid content-start gap-3">
               {parts.map(([name, value]) => (
-                <section className="vv-copy-card" key={name}>
-                  <div className="vv-copy-card-head">
+                <Card className="min-w-0 gap-1 p-3" key={name}>
+                  <div className="flex items-center justify-between [&_h3]:m-0 [&_h3]:text-sm">
                     <h3>{name}</h3>
-                    <button type="button" className="vv-copy-btn" onClick={() => void copy(value, name)}>
+                    <Button variant="outline" type="button" size="sm" onClick={() => void copy(value, name)}>
                       复制{name}
-                    </button>
+                    </Button>
                   </div>
                   {name === "#话题标签" ? (
-                    <div className="vv-hashtag-list">
-                      {post.hashtags.map((tag, index) => <span className="vv-hashtag" key={index}>{tag}</span>)}
+                    <div role="group" aria-label="话题标签列表" className="flex flex-wrap gap-2">
+                      {post.hashtags.map((tag, index) => <Badge variant="secondary" key={index}>{tag}</Badge>)}
                     </div>
                   ) : (
-                    <p className={name === "标题" ? "vv-copy-title" : "vv-copy-desc"}>{value}</p>
+                    <p className="m-0 whitespace-pre-wrap">{value}</p>
                   )}
-                </section>
+                </Card>
               ))}
-              <div className="vv-copy-actions">
-                <button
+              <div className="grid gap-1">
+                <Button
                   type="button"
-                  className="vv-copy-all"
+                  className="bg-[#18181b] text-white! hover:bg-[#27272a]"
                   onClick={() => void copy(parts.map((p) => p[1]).join("\n\n"), "完整发布文案")}
                 >
                   一键复制完整发布文案
-                </button>
-                <p role="status" className="vv-copy-feedback">{feedback}</p>
+                </Button>
+                <p role="status" className="m-0 text-center text-xs">{feedback}</p>
               </div>
-            </div>
-          )}
-          {tab === "snapshot" && (
-            <dl>
+          </TabsContent>}
+          <TabsContent value="snapshot">
+            <dl className="grid gap-2 [&_div]:flex [&_div]:justify-between [&_dt]:text-muted-foreground">
               {[
                 ...["目标市场", "视频语言", "平台与比例", "时长"].map((name, i) => [
                   name,
@@ -241,10 +225,11 @@ export function ViralVideoPreviewModal({
                 />
               )}
             </dl>
-          )}
+          </TabsContent>
           {error && <p role="alert">{error}</p>}
-        </section>
+        </Tabs>
       </div>
-    </dialog>
+    </DialogContent>
+    </Dialog>
   );
 }
