@@ -59,6 +59,7 @@ export class BullMQQueueAdapter implements QueueRuntime {
     // Blocking consumers must reconnect indefinitely. API producers fail fast instead.
     this.workerConnection = this.connection.duplicate({ maxRetriesPerRequest: null });
     this.workerConnection.on("error", logError);
+    await this.queues["image-gen"].setGlobalConcurrency(this.config.concurrency["image-gen"]);
     for (const queue of queueNames) {
       const worker = new Worker<QueueJobPayload>(queue, job => this.executor.execute(
         { queue, name: job.name, data: job.data }, job.attemptsMade + 1, job.opts.attempts || 1,
@@ -88,7 +89,7 @@ export class BullMQQueueAdapter implements QueueRuntime {
 
   async enqueueDelayed(queue: QueueName, name: string, data: QueueJobPayload, delay: number) {
     const job = prepare({ queue, name, data });
-    await this.queues[queue].add(name, job.data, { ...this.options(job.data), delay });
+    await this.queues[queue].add(name, job.data, { ...this.options(job.data), delay: Math.max(0, delay) });
   }
 
   async enqueueFlow(parent: QueueJob, children: QueueJob[]) {
@@ -114,9 +115,16 @@ export class BullMQQueueAdapter implements QueueRuntime {
   }
 
   async close() {
-    await Promise.all(this.workers.map(worker => worker.close()));
-    await Promise.all([this.flows.close(), ...Object.values(this.queues).map(queue => queue.close())]);
-    this.workerConnection?.disconnect();
-    this.connection.disconnect();
+    const closeAll = (items: Array<{ close(): Promise<void> }>) =>
+      Promise.allSettled(items.map(async item => item.close()));
+    try {
+      const results = await closeAll(this.workers);
+      results.push(...await closeAll([this.flows, ...Object.values(this.queues)]));
+      const failure = results.find(result => result.status === "rejected");
+      if (failure) throw failure.reason;
+    } finally {
+      this.workerConnection?.disconnect();
+      this.connection.disconnect();
+    }
   }
 }

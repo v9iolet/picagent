@@ -4,7 +4,7 @@ import { MemoryPromptRepository } from "@picagent/core/repositories/memory-promp
 import { parsePromptMarkdown } from "@picagent/core/prompt-library";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { waitUntil } from "@picagent/core/suite-pipeline";
+import { waitUntil } from "./wait-until.js";
 import { createSuiteStudioApp } from "@picagent/api/app";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";

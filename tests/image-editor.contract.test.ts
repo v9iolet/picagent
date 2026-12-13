@@ -3,7 +3,7 @@ import http from "node:http";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import sharp from "sharp";
-import { waitUntil } from "@picagent/core/suite-pipeline";
+import { waitUntil } from "./wait-until.js";
 import { computeOutpaintCanvas } from "@picagent/shared/image-editor";
 import { buildImageEditPrompt, imageEditProductInputs, ImageEditorService, MemoryImageEditorRepository, type EditOperation, type ImageEditCommand, type ImageEditProvider, type ImageSource } from "@picagent/core/image-editor";
 import { createImageEditorApi } from "@picagent/api/image-editor-api";

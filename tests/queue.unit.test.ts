@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { enforceWorkspaceContext, getCurrentActor, workspaceOwnerId } from "@picagent/core/auth/request-actor";
+import { currentRequestId } from "@picagent/core/observability";
 import { loadQueueConfig } from "@picagent/core/config";
 import { AuthError } from "@picagent/core/errors/auth";
 import { InlineTestQueueAdapter } from "@picagent/core/queue/inline";
+import { createStudioJobs } from "@picagent/core/queue/studio-jobs";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { isTransientError, QueueExecutor } from "@picagent/core/queue/runtime";
 import { payload } from "./queue-fixture.js";
 
@@ -87,10 +91,48 @@ test("reject binary, encoded media and unexpected job metadata before scheduling
   }
 });
 
+test("流水线提交遇 ECONNRESET 并写回中断后，不再触发队列自动重试", async t => {
+  const queue = new InlineTestQueueAdapter();
+  t.after(() => queue.close());
+  const suites = new MemorySuiteRepository();
+  const runs = new MemoryPipelineRepository();
+  const suite = await suites.createSuite("中断测试");
+  const now = new Date().toISOString();
+  const { run } = await runs.createRun({
+    id: "run", suiteId: suite.id, idempotencyKey: "key", status: "running", currentPhase: "category_prompting",
+    config: {}, errorCode: null, errorMessage: null, createdAt: now, updatedAt: now, completedAt: null,
+  });
+  const submit = createStudioJobs(queue, suites, runs).pipeline("suite-categories", async () => {});
+  t.mock.method(queue, "enqueue", async () => {
+    throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+  });
+  await assert.rejects(submit(run), error => {
+    assert.equal(isTransientError(error), false);
+    return error instanceof Error && error.message === "PIPELINE_INTERRUPTED";
+  });
+  const failed = await runs.getRun(run.id);
+  assert.equal(failed?.status, "failed");
+  assert.equal(failed?.errorCode, "PIPELINE_INTERRUPTED");
+});
+
 test("only transient provider or network failures retry", () => {
   for (const e of [new Error("LLM_TIMEOUT"), new Error("LLM_HTTP_503"), { status: 429 }, { cause: { code: "ECONNRESET" } }])
     assert.equal(isTransientError(e), true);
   for (const e of [new Error("LLM_HTTP_400"), new Error("LISTING_INVALID_CONTENT"),
     Object.assign(new Error("LLM_NOT_CONFIGURED"), { status: 503 }), new AuthError("UNAUTHORIZED", 401)])
     assert.equal(isTransientError(e), false);
+});
+
+test("inline queue accepts absent optional IDs, clamps negative delay and propagates request context", async () => {
+  const queue = new InlineTestQueueAdapter();
+  const calls: Array<string | undefined> = [];
+  queue.register("llm-plan", "optional", async data => {
+    calls.push(currentRequestId(), data.jobId);
+    assert.match(data.traceContext!.traceparent, /^00-[0-9a-f]{32}-[0-9a-f]{16}-/);
+  });
+  await queue.enqueueDelayed("llm-plan", "optional", { ...payload("optional"), jobId: undefined }, -1);
+  assert.equal((await queue.getQueueMetrics())["llm-plan"].delayed, 0);
+  await queue.close();
+  assert.deepEqual(calls, ["request-1", undefined]);
+  assert.equal(currentRequestId(), undefined);
 });

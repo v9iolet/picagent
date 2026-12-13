@@ -1,16 +1,13 @@
 import { Pool } from "pg";
 import { enforceWorkspaceContext } from "@picagent/core/auth/request-actor";
 import { loadServerConfig } from "@picagent/core/config";
-import { listingOperations } from "@picagent/core/listing-copy-generation";
-import { ModelSettings, PostgresModelSettingsRepository } from "@picagent/core/model-settings";
 import { initializeObservability, shutdownObservability } from "@picagent/core/observability";
 import { BullMQQueueAdapter } from "@picagent/core/queue/bullmq";
 import { queueNames } from "@picagent/core/queue/runtime";
-import { PostgresListingRepository } from "@picagent/core/repositories/postgres-listing-copy-repository";
-import { PostgresPlatformRepository } from "@picagent/core/repositories/postgres-platform-repository";
-import { PostgresPromptRepository } from "@picagent/core/repositories/postgres-prompt-repository";
-import { createModelResolvers } from "@picagent/core/services/model-resolvers";
 import { MinioEndpointClient, MinioStorage } from "@picagent/core/storage/minio-storage";
+
+import { createPostgresStudio } from "@picagent/core/services/postgres-studio";
+import { createStudioServices } from "@picagent/core/services/studio-services";
 
 const config = loadServerConfig();
 if (config.queue.mode !== "bullmq") throw new Error("Worker requires QUEUE_MODE=bullmq and REDIS_URL");
@@ -20,15 +17,9 @@ const pool = new Pool({ ...config.postgres, max: Number(process.env.PG_POOL_MAX)
 let queue: BullMQQueueAdapter | undefined;
 try {
   await pool.query("SELECT 1");
-  const modelSettings = new ModelSettings(new PostgresModelSettingsRepository(pool));
   const storage = new MinioStorage(new MinioEndpointClient(config.minio), config.minio.bucket, 300, config.minio.legacyBucket);
   queue = await BullMQQueueAdapter.connect(config.queue);
-  listingOperations({
-    jobs: new PostgresListingRepository(pool), storage,
-    platforms: new PostgresPlatformRepository(pool),
-    prompts: new PostgresPromptRepository(pool),
-    vision: createModelResolvers({ modelSettings }).resolveVision,
-  }).register(queue);
+  createStudioServices({ ...createPostgresStudio(pool, storage), queue }, "worker");
   await queue.startWorkers();
   const stop = new Promise<void>(resolve => {
     process.once("SIGINT", () => resolve());

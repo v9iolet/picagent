@@ -1,3 +1,4 @@
+import { currentRequestId } from "./observability.js";
 import { randomUUID } from "node:crypto";
 import type { ResponseEnvelope, ErrorEnvelope } from "./types.js";
 
@@ -10,7 +11,7 @@ export interface AppResponse {
 }
 
 export function ok<T>(data: T, status = 200): AppResponse {
-  return { status, body: { data, requestId: randomUUID() } };
+  return { status, body: { data, requestId: currentRequestId() ?? randomUUID() } };
 }
 
 export const now = () => new Date().toISOString();

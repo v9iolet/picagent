@@ -53,9 +53,7 @@ function createBusinessApp(deps: StudioDependencies) {
         (!hasValidUuids(params.suiteId) || !await deps.repository.getSuite(params.suiteId))) return fail("INVALID_SUITE_ID", 404);
     return null;
   } });
-  // Pipeline requests have a workspace owner but no HTTP session.
-  const services = createStudioServices(deps, (method, path, options = {}) =>
-    injectNativeRequest(fastify, method, path, options, deps, undefined, true));
+  const services = createStudioServices(deps);
   const upload = createSuiteUpload(services);
   const viral = createViralPipeline(services);
   registerSuiteLibraryReferences(router, services);

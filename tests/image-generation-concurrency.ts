@@ -8,18 +8,22 @@ import { parseNormalizedPromptMarkdown, parsePromptMarkdown } from "@picagent/co
 import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
 import { MemoryPlatformRepository } from "@picagent/core/repositories/memory-platform-repository";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
-import { waitUntil } from "@picagent/core/suite-pipeline";
+import { waitUntil } from "./wait-until.js";
 import type { PipelineRepository, PromptRepository, SuiteRepository, TaskRepository } from "@picagent/core/types";
 
+import type { BullMQQueueAdapter } from "@picagent/core/queue/bullmq";
+import { createStudioServices } from "@picagent/core/services/studio-services";
+import type { StudioDependencies } from "@picagent/core/app-dependencies";
+
 export async function verifyGenerationConcurrency(repository: SuiteRepository, tasks: TaskRepository,
-  pipelines: PipelineRepository, prompts: PromptRepository, editorRepository: ImageEditorRepository) {
+  pipelines: PipelineRepository, prompts: PromptRepository, editorRepository: ImageEditorRepository, queues?: { producer: BullMQQueueAdapter; worker: BullMQQueueAdapter }) {
   const storage = new MemoryStorage();
   const bytes = await sharp({ create: { width: 32, height: 32, channels: 3, background: "navy" } }).png().toBuffer();
   const source = { bytes, mimeType: "image/png", width: 32, height: 32 };
   let calls = 0;
   let gate = Promise.withResolvers<void>();
   async function edit() { calls++; await gate.promise; return source; }
-  const editor = new ImageEditorService(editorRepository, {
+  const makeEditor = () => new ImageEditorService(editorRepository, {
     name: "mock", version: "1", capabilitiesVersion: "1", edit,
     capabilities: () => ({ imageToImage: true, addText: true, changeText: true, redraw: true, erase: true, outpaint: true, currentVersionInput: true }),
   }, storage, async () => source);
@@ -30,7 +34,8 @@ export async function verifyGenerationConcurrency(repository: SuiteRepository, t
   }
   const [base] = await prompts.importRecords(parsePromptMarkdown("### 产品图转干净产品底图返修提示词\n\n```plain\n白底精修\n```", "prompt.md"));
   await prompts.publishVersion(base.templateVersionId);
-  const app = createSuiteStudioApp({
+  const editor = makeEditor();
+  const deps: StudioDependencies = {
     repository, storage, taskRepository: tasks, pipelineRepository: pipelines, promptRepository: prompts,
     libraryRepository: new MemoryLibraryRepository(), imageEditorApi: createImageEditorApi(editor),
     platformRepository: new MemoryPlatformRepository([{ code: "amazon", name: "Amazon", marketScope: "overseas", sortOrder: 1,
@@ -39,7 +44,12 @@ export async function verifyGenerationConcurrency(repository: SuiteRepository, t
       return { schemaVersion: "aplus-plan-v1", taskName: "水杯", globalPlan: "展示水杯",
         modules: [{ moduleCode: "hero", copyRequirements: "随行", imagePrompts: { "1:1": "展示商品" } }] };
     } },
-  });
+  };
+  if (queues) {
+    createStudioServices({ ...deps, imageEditorApi: createImageEditorApi(makeEditor()), queue: queues.worker }, "worker");
+    await queues.worker.startWorkers();
+  }
+  const app = createSuiteStudioApp({ ...deps, queue: queues?.producer });
   const draft = await repository.createSuite("原图");
   const upload = await app.upload(draft.id, { bytes, mimeType: "image/png", filename: "product.png" });
   assert.equal(upload.status, 201);
@@ -123,4 +133,5 @@ export async function verifyGenerationConcurrency(repository: SuiteRepository, t
   assert.equal((await editorRepository.listChildTasks()).length, 1);
   assert.equal((await editorRepository.listAttempts(childId)).length, 2);
   assert.equal(calls, 7);
+  await app.dispose();
 }

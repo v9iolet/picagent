@@ -44,7 +44,7 @@ test("provider maps conservative size errors, bounds response reads, and redacts
 test("unrelated client errors and server failures retain the generic provider error", async (t) => {
   for (const [status, body] of [[401, "invalid credential"], [429, "rate limit"], [500, "resolution service down"]] as const) {
     t.mock.method(globalThis, "fetch", async () => new Response(body, { status }));
-    await assert.rejects(new GptImageProvider("https://example.test/v1", "test-key").edit(request("generic-error-" + randomUUID())), { message: "IMAGE_PROVIDER_FAILED" });
+    await assert.rejects(new GptImageProvider("https://example.test/v1", "test-key").edit(request("generic-error-" + randomUUID())), { message: "IMAGE_PROVIDER_FAILED", httpStatus: status });
     t.mock.restoreAll();
   }
 });

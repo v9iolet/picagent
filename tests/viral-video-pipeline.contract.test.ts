@@ -19,7 +19,7 @@ import { MemoryPromptRepository } from "@picagent/core/repositories/memory-promp
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
-import { waitUntil } from "@picagent/core/suite-pipeline";
+import { waitUntil } from "./wait-until.js";
 import type { PlanLlmInput, VideoProvider, VideoSubmitRequest } from "@picagent/core/types";
 import { creatorSeeds } from "@picagent/core/viral-video/creator-seeds";
 import { builtinHooks } from "@picagent/core/viral-video/hook-seeds";

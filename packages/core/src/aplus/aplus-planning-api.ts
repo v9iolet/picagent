@@ -1,4 +1,4 @@
-import { runAsWorkspaceOwner, workspaceOwnerId } from "../auth/request-actor.js";
+import { workspaceOwnerId } from "../auth/request-actor.js";
 import { isUuid } from "../http/validators.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -31,7 +31,12 @@ import type {
 import { aplusPlanningView, readAplusRunConfig, validateAplusPlanOutput, type AplusRunConfig } from "./aplus-plan.js";
 import { renderAplusAiWritePrompt, renderAplusPlanPrompt, resolveAplusPromptTemplate } from "./aplus-prompt.js";
 
+import { createStudioJobs, type StudioJobs } from "../queue/studio-jobs.js";
+import { InlineTestQueueAdapter } from "../queue/inline.js";
+import { isTransientError } from "../queue/runtime.js";
+
 interface AplusPlanningDependencies {
+  jobs?: StudioJobs;
   missingCreationModel?(): Promise<AppResponse | null>;
   repository: SuiteRepository;
   storage: StorageAdapter;
@@ -326,15 +331,26 @@ export function createAplusPlanningApi(deps: AplusPlanningDependencies) {
     }, run);
   }
 
-  async function startPlanning(run: SuitePipelineRun, config: AplusRunConfig): Promise<SuitePipelineRun> {
-    let images: InputImage[];
+  const jobs = deps.jobs ?? createStudioJobs(new InlineTestQueueAdapter(), deps.repository, deps.pipelines);
+  const enqueue = jobs.pipeline("aplus-plan", async (run, last) => {
+    if (run.currentPhase !== "aplus_planning") return;
+    const config = readAplusRunConfig(run);
     try {
-      images = await copyInputs(run.suiteId, config.sourceImages);
+      if (!config) throw new Error("PIPELINE_NOT_FOUND");
+      await plan(run, config, await deps.repository.getInputImages(run.suiteId));
+    } catch (error) {
+      if (!last && isTransientError(error)) throw error;
+      await markFailed(run, error);
+    }
+  });
+
+  async function startPlanning(run: SuitePipelineRun, config: AplusRunConfig): Promise<SuitePipelineRun> {
+    try {
+      await copyInputs(run.suiteId, config.sourceImages);
+      await enqueue(run);
     } catch (error) {
       return await markFailed(run, error) ?? run;
     }
-    void runAsWorkspaceOwner(() => plan(run, config, images).catch((error) => markFailed(run, error)))
-      .catch((error) => console.error("A+ 规划状态保存失败", run.id, error));
     return run;
   }
 

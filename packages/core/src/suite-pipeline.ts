@@ -1,5 +1,9 @@
 import { isUuid } from "./http/validators.js";
-import { runAsWorkspaceOwner } from "./auth/request-actor.js";
+import { pipelineJob, type StudioJobs } from "./queue/studio-jobs.js";
+import { isTransientError, type QueueJob } from "./queue/runtime.js";
+import type { PlanGeneration } from "./services/plan-generation.js";
+import type { createBaseGeneration } from "./services/base-generation.js";
+import type { CategoryPromptRepository } from "./types.js";
 import type { ViralVideoRepository, ViralFeedSummary } from "./repositories/viral-video-repository.js";
 import { randomUUID } from "node:crypto";
 import { requiresPureWhiteMainImage } from "@picagent/shared/platform-main-background";
@@ -54,11 +58,11 @@ interface SuitePipelineDependencies {
   pipelineRepository: PipelineRepository;
   listingRepository: ListingRepository;
   hasPlanningModel(): boolean;
-  request(
-    method: string,
-    path: string,
-    options?: { headers?: Record<string, string>; body?: unknown },
-  ): Promise<AppResponse>;
+  jobs: StudioJobs;
+  planGeneration: PlanGeneration;
+  categoryPromptRepository: CategoryPromptRepository;
+  baseGeneration: ReturnType<typeof createBaseGeneration>;
+  generateImages(run: SuitePipelineRun, tasks: SuiteTask[], key: string): Promise<void>;
   startListingCopy(
     runId: string,
     suiteId: string,
@@ -67,40 +71,6 @@ interface SuitePipelineDependencies {
   ): Promise<void>;
   appendConfirmedSnapshot(candidate: PlanSnapshot): Promise<PlanSnapshot>;
   loadSuiteImageEditChildren(tasks: SuiteTask[]): Promise<DeliveryEditChildLike[]>;
-}
-
-export const waitUntil = async <T>(
-  load: () => Promise<T>,
-  done: (value: T) => boolean,
-  timeoutMs = 300_000,
-): Promise<T> => {
-  const started = Date.now();
-  let delayMs = 5;
-  while (Date.now() - started < timeoutMs) {
-    const value = await load();
-    if (done(value)) return value;
-    const remaining = timeoutMs - (Date.now() - started);
-    if (remaining <= 0) break;
-    await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, remaining)));
-    delayMs = Math.min(delayMs * 2, 300);
-  }
-  throw new Error("PIPELINE_TIMEOUT");
-};
-
-export async function pendingImageGeneration(repository: TaskRepository, tasks: SuiteTask[]) {
-  const pendingTasks: SuiteTask[] = [];
-  const activeAttemptIds: string[] = [];
-  for (const task of tasks) {
-    const { versions, attempts } = await repository.listTaskVersions(task.id);
-    if (versions.some((version) => version.isCurrent)) continue;
-    const running = attempts.filter((attempt) => attempt.status === "running");
-    if (running.length) activeAttemptIds.push(...running.map((attempt) => attempt.id));
-    else pendingTasks.push(task);
-  }
-  // A manual redraw may already own a missing card. Observe its result without resubmitting it.
-  const waitForActive = () => Promise.all(activeAttemptIds.map((id) =>
-    waitUntil(() => repository.getAttempt(id), (attempt) => attempt?.status !== "running", 600_000)));
-  return { pendingTasks, waitForActive };
 }
 
 class PipelineError extends Error {
@@ -183,8 +153,16 @@ function normalizeVisualConfig(config: SuitePipelineRun["config"]): SuitePipelin
 }
 
 export function createSuitePipeline(deps: SuitePipelineDependencies) {
-  const { pipelineRepository, listingRepository, request, appendConfirmedSnapshot, loadSuiteImageEditChildren } = deps;
-  const executePipeline = async (run: SuitePipelineRun) => {
+  const { pipelineRepository, listingRepository, jobs, appendConfirmedSnapshot, loadSuiteImageEditChildren } = deps;
+  const enqueueCategories = jobs.pipeline("suite-categories", (run, last) => executePipeline(run, last));
+  // A redelivery after confirmation must rejoin the same category job instead
+  // of starting another round of model calls in the structure job.
+  const enqueue = jobs.pipeline("suite-plan", (run, last) =>
+    run.structureSnapshotId ? enqueueCategories(run) : executePipeline(run, last));
+  jobs.pipeline("suite-after-base", (run, last) =>
+    run.structureSnapshotId ? enqueueCategories(run) : executePipeline(run, last, true));
+
+  async function executePipeline(run: SuitePipelineRun, last: boolean, refined = false) {
     const { suiteId, config } = run;
     try {
       const resumePhase = run.currentPhase;
@@ -203,38 +181,31 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
       if (resumePhase === "base_refining" && refineRequired && deps.promptRepository) {
         const [baseTemplate] = await deps.promptRepository.listPublished("base_refine");
         if (baseTemplate) {
-          const pending = images.filter((image) => !image.currentBaseVersionId);
-          const queue = [...pending];
-          const refineOne = async () => {
-            while (queue.length) {
-              const image = queue.shift()!;
-              const response = await request(
-                "POST",
-                `/api/suites/${suiteId}/input-images/${image.id}/base-generation`,
-                {
-                  headers: { "idempotency-key": `${executionKey}:base:${image.id}` },
-                  body: {
-                    templateVersionId: baseTemplate.templateVersionId,
-                    dynamicInput: {
-                      source_image_ids: image.id,
-                      background_target:
-                        platform?.mainImageBackground === "pure_white_required"
-                          ? "纯白背景 RGB 255，无文字、Logo、水印或装饰"
-                          : "干净白底或浅色背景",
-                    },
+          if (!refined) {
+            const children: QueueJob[] = [];
+            try {
+              for (const image of images.filter(image => !image.currentBaseVersionId)) {
+                const result = await deps.baseGeneration({ suiteId, inputImageId: image.id }, `${executionKey}:base:${image.id}`, {
+                  templateVersionId: baseTemplate.templateVersionId,
+                  dynamicInput: {
+                    source_image_ids: image.id,
+                    background_target: platform?.mainImageBackground === "pure_white_required"
+                      ? "纯白背景 RGB 255，无文字、Logo、水印或装饰" : "干净白底或浅色背景",
                   },
-                },
-              );
-              if (response.status >= 400) throw new Error("BASE_REFINE_FAILED");
-              const attemptId = String(asRecord(asRecord(dataOf(response)).attempt).id ?? "");
-              if (attemptId)
-                await waitUntil(
-                  () => deps.repository.listGenerationAttempts(suiteId, image.id),
-                  (attempts) => attempts.some((attempt) => attempt.id === attemptId && attempt.status !== "running"),
-                );
+                }, children);
+                if (result.status >= 400) throw new PipelineError("BASE_REFINE_FAILED");
+              }
+              if (children.length) {
+                await jobs.queue.enqueueFlow(pipelineJob("suite-after-base", run), children);
+                return;
+              }
+            } catch (error) {
+              await Promise.all(children.map(child => deps.repository.failBaseGeneration(
+                child.data.jobId!, "GENERATION_INTERRUPTED", "精修任务入队失败", now(),
+              )));
+              throw error instanceof PipelineError ? error : new PipelineError("PIPELINE_INTERRUPTED");
             }
-          };
-          await Promise.all([refineOne(), refineOne()]);
+          }
           const failed = (
             await Promise.all(
               images.map(async (image) => {
@@ -312,30 +283,19 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
           selected_detail_categories: JSON.stringify(SMART_SUITE_STRUCTURE_PRESET.selected_detail_categories),
           category_requirements: JSON.stringify(SMART_SUITE_STRUCTURE_PRESET.category_requirements),
         };
-        const planResponse = await request("POST", `/api/suites/${suiteId}/structure-plan`, {
-          headers: { "idempotency-key": `${executionKey}:structure` },
-          body: {
+        const planResponse = await deps.planGeneration.structure({ suiteId }, `${executionKey}:structure`, {
             templateVersionId: structureTemplate.templateVersionId,
             dynamicInput: Object.fromEntries(Object.entries(dynamicInput).filter(([key]) => allowed.has(key))),
             humanInput: {},
             useOriginalImages: resumePhase !== "base_refining",
-          },
-        });
+        }, last);
         checkResponse(planResponse, "STRUCTURE_PLAN_FAILED");
         const planAttemptId = String(asRecord(dataOf(planResponse)).attemptId ?? "");
         if (!planAttemptId) throw new PipelineError("STRUCTURE_PLAN_FAILED");
-        const terminal = await waitUntil(
-          () => request("GET", `/api/plan-attempts/${planAttemptId}`),
-          (response) =>
-            response.status >= 400 || ["succeeded", "failed"].includes(String(asRecord(dataOf(response)).status)),
-        );
-        checkResponse(terminal, "STRUCTURE_PLAN_FAILED");
-        const attempt = asRecord(dataOf(terminal));
-        if (attempt.status === "failed")
-          throw stageError("STRUCTURE_PLAN_FAILED", attempt.errorCode, attempt.errorMessage);
-        const rawView = attempt.snapshot as PlanSnapshot | undefined;
-        if (!rawView) throw new PipelineError("STRUCTURE_PLAN_FAILED");
-        rawSnapshot = await deps.planRepository.getSnapshot(rawView.id);
+        const attempt = await deps.planRepository.getAttempt(planAttemptId);
+        if (!attempt?.snapshotId)
+          throw stageError("STRUCTURE_PLAN_FAILED", attempt?.errorCode, attempt?.errorMessage);
+        rawSnapshot = await deps.planRepository.getSnapshot(attempt.snapshotId);
         if (!rawSnapshot) throw new PipelineError("STRUCTURE_PLAN_FAILED");
         if (rawSnapshot.confirmationStatus !== "confirmed") {
           const structure = rawSnapshot.structure as StructurePlanV2 | null;
@@ -378,11 +338,15 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
         }
       }
       if (!rawSnapshot || rawSnapshot.confirmationStatus !== "confirmed") throw new PipelineError("STRUCTURE_PLAN_FAILED");
-      await pipelineRepository.updateRun(run.id, { structureSnapshotId: rawSnapshot.id, updatedAt: now() });
-
+      if (!run.structureSnapshotId) {
+        const confirmed = await pipelineRepository.updateRun(run.id, {
+          structureSnapshotId: rawSnapshot.id, currentPhase: "category_prompting", updatedAt: now(),
+        });
+        if (confirmed) await enqueueCategories(confirmed);
+        return;
+      }
       if (config.listingCopy === true) {
-        void deps
-          .startListingCopy(run.id, suiteId, config, images)
+        await deps.startListingCopy(run.id, suiteId, config, images)
           .catch(() => console.error("Could not start listing copy for pipeline", run.id));
       }
 
@@ -396,32 +360,14 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
       if (!taskRows.length) {
         await pipelineRepository.updateRun(run.id, { currentPhase: "category_prompting", updatedAt: now() });
         const categoryKey = `${executionKey}:categories`;
-        const categoryResponse = await request("POST", `/api/suites/${suiteId}/category-prompts`, {
-          headers: { "idempotency-key": categoryKey },
-          body: { planSnapshotId: rawSnapshot.id },
-        });
+        const categoryResponse = await deps.planGeneration.categories({ suiteId }, categoryKey, { planSnapshotId: rawSnapshot.id }, last);
         checkResponse(categoryResponse, "CATEGORY_PROMPT_FAILED");
-        const categories = asRecord(dataOf(categoryResponse)).categories;
-        if (!Array.isArray(categories) || !categories.length) throw new PipelineError("CATEGORY_PROMPT_FAILED");
-        const categoryRequests = await waitUntil(
-          async () => {
-            const response = await request("GET", `/api/suites/${suiteId}/category-prompts`);
-            checkResponse(response, "CATEGORY_PROMPT_FAILED");
-            const { requests } = asRecord(dataOf(response));
-            if (!Array.isArray(requests)) return [];
-            return requests.map((row) => asRecord(row)).filter((row) =>
-              typeof row.idempotencyKey === "string" && row.idempotencyKey.startsWith(`${categoryKey}:`),
-            );
-          },
-          (requests) => requests.length === categories.length &&
-            requests.every((row) => row.status === "succeeded" || row.status === "failed"),
-        );
+        const categoryRequests = (await deps.categoryPromptRepository.listRequests(rawSnapshot.id))
+          .filter(row => row.idempotencyKey.startsWith(categoryKey + ":"));
         const failedCategory = categoryRequests.find((row) => row.status === "failed");
         if (failedCategory)
           throw stageError("CATEGORY_PROMPT_FAILED", failedCategory.errorCode, failedCategory.errorMessage);
-        const tasksResponse = await request("POST", `/api/suites/${suiteId}/tasks`, {
-          body: { planSnapshotId: rawSnapshot.id },
-        });
+        const tasksResponse = await deps.planGeneration.materialize({ suiteId }, { planSnapshotId: rawSnapshot.id });
         checkResponse(tasksResponse, "TASK_MATERIALIZATION_FAILED");
         const taskData = dataOf(tasksResponse);
         if (taskData && typeof taskData === "object" && deps.taskRepository) {
@@ -441,52 +387,14 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
         }
       }
       if (!deps.taskRepository || !taskRows.length) throw new PipelineError("TASK_MATERIALIZATION_FAILED");
-      const taskRepository = deps.taskRepository;
-      let batchId: string | undefined;
-      if (resumePhase !== "done") {
-        await pipelineRepository.updateRun(run.id, { currentPhase: "image_generating", updatedAt: now() });
-        const { pendingTasks, waitForActive } = await pendingImageGeneration(taskRepository, taskRows);
-        if (pendingTasks.length) {
-          const generationResponse = await request("POST", `/api/suites/${suiteId}/generation`, {
-            headers: { "idempotency-key": `${executionKey}:images` },
-            body: { taskIds: pendingTasks.map((task) => task.id) },
-          });
-          checkResponse(generationResponse, "IMAGE_GENERATION_FAILED");
-          const data = dataOf(generationResponse);
-          if (!data || typeof data !== "object" || !("batchId" in data) || typeof data.batchId !== "string")
-            throw new PipelineError("IMAGE_GENERATION_FAILED");
-          const id = data.batchId;
-          batchId = id;
-          await waitUntil(
-            () => taskRepository.getBatch(id),
-            (batch) => batch !== null && batch.status !== "running",
-            600_000,
-          );
-        }
-        await waitForActive();
+      const current = await pipelineRepository.updateRun(run.id, { currentPhase: "image_generating", updatedAt: now() });
+      if (current) {
+        const ids = new Set(taskRows.map(t => t.id));
+        const tasks = (await deps.taskRepository.listTasks(suiteId)).filter(t => ids.has(t.id) && t.status !== "archived");
+        await deps.generateImages(current, tasks, executionKey + ":images");
       }
-      const histories = await Promise.all(taskRows.map((task) => taskRepository.listTaskVersions(task.id)));
-      const missing = histories.filter((history) => !history.versions.some((version) => version.isCurrent));
-      const generated = taskRows.length - missing.length;
-      const status = generated === taskRows.length ? "completed" : generated > 0 ? "partial_failed" : "failed";
-      let failure: PipelineError | undefined;
-      if (missing.length) {
-        const batchSlots = batchId
-          ? new Set((await taskRepository.listSlots(suiteId)).filter((slot) => slot.batchId === batchId).map((slot) => slot.id))
-          : null;
-        const failed = missing
-          .map(({ attempts }) => attempts.filter((attempt) =>
-            attempt.status === "failed" && (!batchSlots || batchSlots.has(attempt.slotId)),
-          ).at(-1))
-          .find(Boolean);
-        failure = stageError("IMAGE_GENERATION_FAILED", failed?.errorCode, failed?.errorMessage);
-      }
-      const completedAt = now();
-      await pipelineRepository.updateRun(run.id, {
-        status, currentPhase: "done", errorCode: failure?.code ?? null, errorMessage: failure?.message ?? null,
-        updatedAt: completedAt, completedAt,
-      });
     } catch (error) {
+      if (!last && isTransientError(error)) throw error;
       const failure = error instanceof PipelineError
         ? error
         : stageError("PIPELINE_FAILED", error instanceof Error ? error.message : undefined, undefined);
@@ -631,7 +539,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
             if (renamed) suite = renamed;
           }
         }
-        void runAsWorkspaceOwner(() => executePipeline(run));
+        await enqueue(run);
       }
       return ok({ suiteId: suite.id, pipeline: run }, run.status === "running" ? 202 : 200);
     } catch (error) {
@@ -707,7 +615,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
       if (latest && usedKey(latest)) return ok({ suiteId: suite.id, pipeline: latest }, 202);
       return fail("PIPELINE_ACTION_NOT_ALLOWED", 409);
     }
-    void runAsWorkspaceOwner(() => executePipeline(updated));
+    await enqueue(updated);
     return ok({ suiteId: suite.id, pipeline: updated }, 202);
   }
 

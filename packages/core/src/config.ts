@@ -66,6 +66,7 @@ export function loadQueueConfig() {
   if (!!max !== !!duration) throw new Error("Set both QUEUE_IMAGE_GEN_RATE_MAX and QUEUE_IMAGE_GEN_RATE_DURATION_MS");
   return {
     mode, redisUrl,
+    maxAgeMs: optionalPositiveInteger("QUEUE_RECONCILE_MAX_AGE_MS"),
     prefix: process.env.QUEUE_PREFIX?.trim() || "picagent",
     workerMetricsPort: optionalPositiveInteger("WORKER_METRICS_PORT"),
     concurrency: {

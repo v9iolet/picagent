@@ -5,7 +5,6 @@ import { createSuitePipeline } from "../suite-pipeline.js";
 import { createAplusPlanningApi } from "../aplus/aplus-planning-api.js";
 import { createAplusGenerationApi } from "../aplus/aplus-generation-api.js";
 import { createAplusResultsApi } from "../aplus/aplus-results-api.js";
-import type { AppResponse } from "../api-response.js";
 import { InlineTestQueueAdapter } from "../queue/inline.js";
 import { createListingCopyApi } from "../listing-copy-api.js";
 import { MemoryListingRepository } from "../listing-copy.js";
@@ -25,10 +24,13 @@ import { createTaskLineage } from "./task-lineage.js";
 import { createTaskGeneration } from "./task-generation.js";
 import { createPlanServices } from "./structure-plan.js";
 import { observedPromptLoad } from "./prompt-load.js";
+import { createStudioJobs } from "../queue/studio-jobs.js";
+import { createPlanGeneration } from "./plan-generation.js";
+import { createReverseGeneration } from "./reverse-generation.js";
+import { createBaseGeneration } from "./base-generation.js";
+import { listingOperations } from "../listing-copy-generation.js";
 
-export function createStudioServices(deps: StudioDependencies, request: (
-  method: string, path: string, options?: { headers?: Record<string, string>; body?: unknown },
-) => Promise<AppResponse>) {
+export function createStudioServices(deps: StudioDependencies, role: "api" | "worker" = "api") {
   const { resolveImage, resolveVision } = createModelResolvers(deps);
   const categoryPromptRepository = deps.categoryPromptRepository ?? new MemoryCategoryPromptRepository();
   const pipelineRepository = deps.pipelineRepository ?? new MemoryPipelineRepository();
@@ -46,7 +48,15 @@ export function createStudioServices(deps: StudioDependencies, request: (
     resolveVision,
   });
   const listingRepository = deps.listingRepository ?? new MemoryListingRepository();
-  const queue = deps.queue ?? new InlineTestQueueAdapter({ enforceWorkspaceContext: !!deps.authService });
+  const queue = deps.queue ?? new InlineTestQueueAdapter({
+    enforceWorkspaceContext: !!deps.authService, imageConcurrency: deps.imageGenerationConcurrency, backoffMs: deps.imageRetryDelayMs,
+  });
+  const jobs = createStudioJobs(queue, deps.repository, pipelineRepository, role === "worker");
+  const editor = deps.editor ?? deps.imageEditorApi;
+  editor?.bindQueue?.(queue, jobs.consume);
+  if (role === "worker" && !(queue instanceof InlineTestQueueAdapter)) listingOperations({
+    jobs: listingRepository, storage: deps.storage, platforms: deps.platformRepository, prompts: deps.promptRepository, vision: resolveVision,
+  }).register(queue);
   const listing = createListingCopyApi({ queue, jobs: listingRepository, suites: deps.repository, storage: deps.storage, pipelines: pipelineRepository, plans: deps.planRepository, platforms: deps.platformRepository, prompts: deps.promptRepository, vision: resolveVision });
   const reverseRepository = deps.reverseRepository ?? new MemoryReverseRepository();
   if (deps.libraryRepository instanceof MemoryLibraryRepository) {
@@ -57,16 +67,20 @@ export function createStudioServices(deps: StudioDependencies, request: (
     });
   }
 
-  deps.imageEditorApi?.setRootAccess?.(async (cardId, versionId) => {
+  editor?.setRootAccess?.(async (cardId, versionId) => {
     const tasks = deps.taskRepository;
     const task = await tasks?.getTask(cardId);
     if (!tasks || !task || !await deps.repository.getSuite(task.suiteId)) return false;
     return !versionId || (await tasks.listTaskVersions(cardId)).versions.some(version => version.id === versionId);
   });
 
+  const enqueueReverse = createReverseGeneration(deps, jobs, reverseRepository, resolveVision);
   const planning = createPlanServices(deps, categoryPromptRepository);
   const { loadSuiteImageEditChildren, clearReplicaCardFinalLocks } = createTaskLineage(deps);
-  const createTaskBatch = createTaskGeneration(deps, {
+  const baseGeneration = createBaseGeneration(deps, jobs, resolveImage);
+  const planGeneration = createPlanGeneration(deps, jobs, categoryPromptRepository, resolveVision, planning);
+  const { createTaskBatch, generateImages } = createTaskGeneration(deps, {
+    jobs,
     resolveImage, pipelineRepository, replicaRepository, reverseRepository, clearReplicaCardFinalLocks,
   });
   async function missingCreationModel() {
@@ -83,7 +97,8 @@ export function createStudioServices(deps: StudioDependencies, request: (
     viralVideoRepository,
     replicaRepository, productCardRepository,
     hasPlanningModel: () => Boolean(deps.llmClient || deps.modelSettings), pipelineRepository, listingRepository,
-    startListingCopy: listing.startPipeline, appendConfirmedSnapshot: planning.appendConfirmedSnapshot, loadSuiteImageEditChildren, request,
+    startListingCopy: listing.startPipeline, appendConfirmedSnapshot: planning.appendConfirmedSnapshot, loadSuiteImageEditChildren,
+    jobs, generateImages, planGeneration, categoryPromptRepository, baseGeneration,
   });
   const replicaPipeline = createReplicaPipeline({
     missingCreationModel,
@@ -97,7 +112,7 @@ export function createStudioServices(deps: StudioDependencies, request: (
     libraryRepository: deps.libraryRepository,
     resolveVision,
     resolveImageOptions: async () => (await resolveImage()).imageOptions,
-    request,
+    jobs, generateImages,
   });
   const promptRepository = deps.promptRepository;
   const aplusPrompts = promptRepository && {
@@ -105,6 +120,7 @@ export function createStudioServices(deps: StudioDependencies, request: (
     getPublishedVersion: (versionId: string, stage: PromptStage) => observedPromptLoad(promptRepository, versionId, stage),
   };
   const aplusPlanning = createAplusPlanningApi({
+    jobs,
     missingCreationModel,
     repository: deps.repository,
     storage: deps.storage,
@@ -118,7 +134,7 @@ export function createStudioServices(deps: StudioDependencies, request: (
     planning: aplusPlanning, repository: deps.repository, tasks: deps.taskRepository,
     pipelines: pipelineRepository, prompts: aplusPrompts,
     resolveImageOptions: async () => (await resolveImage()).imageOptions,
-    createBatch: (suiteId, tasks, key) => createTaskBatch(suiteId, tasks, "batch", key),
+    jobs, generateImages,
   });
   const aplusResults = createAplusResultsApi({
     repository: deps.repository, tasks: deps.taskRepository, storage: deps.storage,
@@ -127,7 +143,7 @@ export function createStudioServices(deps: StudioDependencies, request: (
 
   return {
     deps, viralVideoRepository, pipeline, replicaPipeline, aplusPlanning, aplusGeneration, aplusResults,
-    queue, listing, productCards, productCardRepository, productOnboarding, resolveImage, resolveVision,
+    queue, enqueueReverse, planGeneration, baseGeneration, listing, productCards, productCardRepository, productOnboarding, resolveImage, resolveVision,
     categoryPromptRepository, reverseRepository, pipelineRepository, listingRepository,
     loadSuiteImageEditChildren, createTaskBatch, ...planning,
   };

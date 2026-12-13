@@ -154,7 +154,7 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
     // Once a trusted peer has supplied the chain, use its first address as before.
     trustProxy: trust === "auto" ? (address, hop) => hop > 0 || isLoopbackProxy(address) : trust,
   });
-  app.addHook("onClose", async () => business.queue.close());
+  if (!deps.queue) app.addHook("onClose", async () => business.queue.close());
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   app.setErrorHandler(errorHandler);

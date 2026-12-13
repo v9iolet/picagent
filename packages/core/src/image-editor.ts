@@ -1,6 +1,9 @@
 import { isUuid } from "./http/validators.js";
 import { IMAGE_MAX_BYTES } from "./image.js";
-import { workspaceOwnerId, runAsWorkspaceOwner } from "./auth/request-actor.js";
+import type { QueueRuntime } from "./queue/runtime.js";
+import { InlineTestQueueAdapter } from "./queue/inline.js";
+import { retryImageRequest, studioJob, submit } from "./queue/studio-jobs.js";
+import { workspaceOwnerId } from "./auth/request-actor.js";
 import type { ModelChannelSnapshot } from "@picagent/shared/model-settings";
 import type { AplusImageSize, AplusImageVersionMetadata, AplusSizePresetKey } from "@picagent/shared/aplus";
 import { CHANGE_TEXT_MAX_LENGTH, CHANGE_TEXT_MAX_OPERATIONS, computeOutpaintCanvas, isOutpaintRatio, normalizeChangeTextReplacement, type OutpaintRatio } from "@picagent/shared/image-editor";
@@ -579,9 +582,33 @@ function editProviderSnapshot({ name, version, capabilitiesVersion, channel }: I
 }
 
 export class ImageEditorService {
+  private queue?: QueueRuntime;
+  private readonly inlineProviders = new Map<string, ImageEditProvider>();
+
+  bindQueue(queue: QueueRuntime, consume: boolean) {
+    this.queue = queue;
+    if (consume) queue.register("image-gen", "image-edit", async ({ jobId }, { last }) => {
+      if (!jobId || !await this.canAccessAttempt(jobId)) throw new Error("EDIT_SOURCE_NOT_FOUND");
+      const attempt = await this.repository.getAttempt(jobId);
+      if (attempt?.status === "generating") await this.execute(attempt, last);
+    });
+  }
+
+  private async enqueue(attempt: ImageEditAttempt, provider: ImageEditProvider) {
+    if (!this.queue) this.bindQueue(new InlineTestQueueAdapter(), true);
+    if (this.queue instanceof InlineTestQueueAdapter) this.inlineProviders.set(attempt.id, provider);
+    try {
+      await submit(this.queue!, studioJob("image-gen", "image-edit", attempt.id));
+    } catch (error) {
+      this.inlineProviders.delete(attempt.id);
+      await this.repository.failAttempt(attempt.id, "GENERATION_INTERRUPTED", "图片编辑任务入队失败", new Date().toISOString());
+      throw error;
+    }
+  }
+
   constructor(
     private readonly repository: ImageEditorRepository,
-    private readonly provider: ImageEditProvider | (() => Promise<ImageEditProvider | null>),
+    private readonly provider: ImageEditProvider | ((reference?: { channelId: string; modelId: string }) => Promise<ImageEditProvider | null>),
     private readonly storage: StorageAdapter,
     private readonly resolveSource: (versionId: string) => Promise<ImageSource | null>,
     private readonly ocrProvider?: OcrProvider | (() => Promise<OcrProvider | null>),
@@ -590,8 +617,10 @@ export class ImageEditorService {
     private readonly resolveProductInputs?: (versionId: string) => Promise<ReadonlyArray<ImageEditAttachedInput> | null>,
   ) {}
 
-  private async requireProvider() {
-    const provider = typeof this.provider === "function" ? await this.provider() : this.provider;
+  private async requireProvider(snapshot?: EditProviderSnapshot) {
+    const provider = typeof this.provider === "function" ? await this.provider(
+      snapshot?.channel ? { channelId: snapshot.channel.channelId, modelId: snapshot.version } : undefined,
+    ) : this.provider;
     if (!provider) throw new Error("IMAGE_PROVIDER_NOT_CONFIGURED");
     return provider;
   }
@@ -875,7 +904,7 @@ export class ImageEditorService {
       idempotencyKey: input.idempotencyKey, snapshot, childTask, attempt,
       submittedDraft: { sessionId: input.sessionId, operations: draftOperations },
     });
-    if (!result.duplicate) void runAsWorkspaceOwner(() => this.execute(result.attempt, provider));
+    if (!result.duplicate) await this.enqueue(result.attempt, provider);
     return result;
   }
   async retry(attemptId: string, idempotencyKey: string) {
@@ -897,7 +926,7 @@ export class ImageEditorService {
     };
     const childTask = { ...task, status: "generating" as const, errorCode: null, errorMessage: null, updatedAt: attempt.createdAt };
     const result = await this.appendAttempt({ idempotencyKey, snapshot, childTask, attempt });
-    if (!result.duplicate) void runAsWorkspaceOwner(() => this.execute(result.attempt, provider));
+    if (!result.duplicate) await this.enqueue(result.attempt, provider);
     return result;
   }
 
@@ -932,7 +961,7 @@ export class ImageEditorService {
     };
     const childTask = { ...task, status: "generating" as const, errorCode: null, errorMessage: null, updatedAt: attempt.createdAt };
     const result = await this.appendAttempt({ idempotencyKey: input.idempotencyKey, snapshot, childTask, attempt });
-    if (!result.duplicate) void runAsWorkspaceOwner(() => this.execute(result.attempt, provider));
+    if (!result.duplicate) await this.enqueue(result.attempt, provider);
     return result;
   }
   private onVersionCompleted?: ImageEditVersionCompletedListener;
@@ -994,11 +1023,14 @@ export class ImageEditorService {
   }
   private validateRect(rect: Record<string, unknown>) { if (!["x", "y", "width", "height"].every((key) => Number.isFinite(Number(rect[key])))) throw new Error("NORMALIZED_RECT_INVALID"); if (!this.inUnit(Number(rect.x)) || !this.inUnit(Number(rect.y)) || !this.inUnit(Number(rect.width)) || !this.inUnit(Number(rect.height)) || Number(rect.width) <= 0 || Number(rect.height) <= 0 || Number(rect.x) + Number(rect.width) > 1 || Number(rect.y) + Number(rect.height) > 1) throw new Error("NORMALIZED_RECT_INVALID"); }
   private inUnit(value: number) { return Number.isFinite(value) && value >= 0 && value <= 1; }
-  private async execute(attempt: ImageEditAttempt, provider: ImageEditProvider) {
+  private async execute(attempt: ImageEditAttempt, last: boolean) {
+    let generatedImage = false;
     try {
+      const provider = this.inlineProviders.get(attempt.id) ?? await this.requireProvider(attempt.provider);
       const source = await this.resolveSource(attempt.command.sourceVersionId);
       if (!source) throw new Error("SOURCE_VERSION_NOT_FOUND");
       const generated = await provider.edit(attempt.command, source);
+      generatedImage = true;
       const objectKey = `image-edits/${attempt.childTaskId}/versions/${randomUUID()}.png`;
       await this.storage.put({ key: objectKey, bytes: generated.bytes, contentType: generated.mimeType });
       const sha256 = createHash("sha256").update(generated.bytes).digest("hex");
@@ -1009,8 +1041,10 @@ export class ImageEditorService {
         mimeType: generated.mimeType, completedAt: new Date().toISOString(), ...(delivery || {}),
       });
     } catch (error) {
+      if (!generatedImage && retryImageRequest(error, last)) throw error;
       const code = error instanceof Error ? error.message : "IMAGE_EDIT_FAILED";
       await this.repository.failAttempt(attempt.id, code, errorMessages[code] ?? code, new Date().toISOString()).catch(() => undefined);
     }
+    this.inlineProviders.delete(attempt.id);
   }
 }

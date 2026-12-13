@@ -1,5 +1,5 @@
 import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
-import { waitUntil } from "@picagent/core/suite-pipeline";
+import { waitUntil } from "./wait-until.js";
 import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
 import { PostgresPlanRepository } from "@picagent/core/repositories/postgres-plan-repository";
 import assert from "node:assert/strict";

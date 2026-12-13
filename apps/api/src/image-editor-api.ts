@@ -24,6 +24,7 @@ const fail = (code: string, status = 400): ImageEditorApiResponse => {
 
 export function createImageEditorApi(service: ImageEditorService) {
   return {
+    bindQueue: service.bindQueue.bind(service),
     setRootAccess: service.setRootAccess.bind(service),
     async request(method: string, path: string, options: { headers?: Record<string, string | undefined>; body?: unknown } = {}): Promise<ImageEditorApiResponse> {
       const body = options.body && typeof options.body === "object" ? options.body as Record<string, unknown> : {};
