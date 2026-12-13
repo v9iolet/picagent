@@ -130,7 +130,6 @@ export const aplusApi = {
   zipUrl: (id: string) => `${path(id)}/export`,
 };
 
-export const aplusPath = (id: string) => `/create/aplus?suite=${encodeURIComponent(id)}`;
 
 type AplusJob = { id: string; taskId: string; kind: "edit" | "redraw" };
 

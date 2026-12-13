@@ -1,3 +1,4 @@
+import { useNavigate } from "@tanstack/react-router";
 import { ModelSettingsMessage } from "../../pages/shared";
 import { useState } from "react";
 import { createGenerationActions, suiteApi, type ApiPlatformProfile } from "../../api/client";
@@ -171,7 +172,6 @@ type Props = {
   onEdit: (s: StudioState) => void;
   onDelete: (id: string) => void;
   onActivate: (id: string) => void;
-  navigate: (path: string) => void;
 };
 
 export function BatchResults({
@@ -182,8 +182,8 @@ export function BatchResults({
   onEdit,
   onDelete,
   onActivate,
-  navigate,
 }: Props) {
+  const navigate = useNavigate();
   const id = s.suite.id,
     run = s.pipeline,
     c = fromRun(run),
@@ -341,8 +341,8 @@ export function BatchResults({
               >
                 重命名
               </button>
-              <button onClick={() => navigate(`/create/canvas/${id}`)}>进入创作板精修</button>
-              <button onClick={() => navigate(`/create/canvas/${id}?view=gallery`)}>
+              <button onClick={() => void navigate({ to: "/create/canvas/$suiteId", params: { suiteId: id } })}>进入创作板精修</button>
+              <button onClick={() => void navigate({ to: "/create/canvas/$suiteId", params: { suiteId: id }, search: { view: "gallery" } })}>
                 货架预览导出
               </button>
               <button

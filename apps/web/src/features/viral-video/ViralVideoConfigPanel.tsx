@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { useGuestPreview } from "../../components/GuestPreviewEmptyState";
 import { ModelSettingsMessage } from "../../pages/shared";
 import { useOptionalAuth } from "../../context/AuthContext";
@@ -32,7 +33,6 @@ interface Props {
   healthRetry?: () => void;
   notice: string;
   openLibrary(): void;
-  preferences(): void;
   submit(input: Parameters<typeof viralVideoApi.start>[0]): Promise<void>;
 }
 
@@ -45,7 +45,6 @@ export function ViralVideoConfigPanel({
   notice,
   healthRetry,
   openLibrary,
-  preferences,
   submit,
 }: Props) {
   const { guest, allowAction } = useGuestPreview();
@@ -123,15 +122,7 @@ export function ViralVideoConfigPanel({
         {(!auth?.authEnabled || auth.authenticated) && !loading && !model && (
           <p className="vv-banner">
             请先配置默认视频模型。{" "}
-            <a
-              href="/settings/preferences"
-              onClick={(e) => {
-                e.preventDefault();
-                preferences();
-              }}
-            >
-              前往偏好设置
-            </a>
+            <Link to="/settings/preferences">前往偏好设置</Link>
           </p>
         )}
         <ProductOriginals

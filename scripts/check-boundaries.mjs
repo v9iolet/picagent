@@ -15,6 +15,7 @@ const layers = {
 const browserDependencies = new Set([
   "@hookform/resolvers",
   "@tanstack/react-query",
+  "@tanstack/react-router",
   "@tanstack/react-table",
   "@xyflow/react",
   "class-variance-authority",

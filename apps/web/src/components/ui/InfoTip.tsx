@@ -1,7 +1,10 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Tooltip as Primitive } from "radix-ui";
 import { Icon } from "../../pages/shared";
-import { Tooltip, TooltipArrow, TooltipContent, TooltipProvider, TooltipTrigger } from "../shadcn/tooltip";
 import "./InfoTip.css";
+
+const { Root: Tooltip, Arrow: TooltipArrow, Provider: TooltipProvider, Trigger: TooltipTrigger } = Primitive;
+const TooltipContent = lazy(() => import("../shadcn/tooltip").then(module => ({ default: module.TooltipContent })));
 
 export interface InfoTipProps {
   /** Optional short bold heading displayed at the top of the popover */
@@ -66,7 +69,7 @@ export function InfoTip({
             <Icon name="info" />
           </TooltipTrigger>
         </span>
-        <TooltipContent
+        {open && <Suspense fallback={null}><TooltipContent
           id={popoverId}
           container={trigger.current?.closest("dialog[open]")}
           className={["pa-info-popover", popoverClassName].filter(Boolean).join(" ")}
@@ -93,7 +96,7 @@ export function InfoTip({
           {title && <div className="pa-info-popover-title"><Icon name="info" /><span>{title}</span></div>}
           <div className="pa-info-popover-body">{content}</div>
           <TooltipArrow className="pa-info-arrow" width={12} height={6} />
-        </TooltipContent>
+        </TooltipContent></Suspense>}
       </Tooltip>
     </TooltipProvider>
   );

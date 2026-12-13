@@ -10,7 +10,7 @@ import "./AdminUsersPage.css";
 const statuses = [["", "常规列表"], ["active", "仅正常"], ["disabled", "仅已禁用"], ["deleted", "已删除归档"]];
 const date = (value: string | null) => value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "暂无";
 
-export default function AdminUsersPage({ navigate }: { navigate(to: string): void }) {
+export default function AdminUsersPage() {
   const { user } = useAuth();
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
@@ -35,7 +35,7 @@ export default function AdminUsersPage({ navigate }: { navigate(to: string): voi
     return () => abort.abort();
   }, [query, role, status, page, revision]);
   const refresh = () => setRevision(n => n + 1);
-  return <AppShell activeNav="users" navigate={navigate} crumbs={[{ label: "用户管理" }]}>
+  return <AppShell activeNav="users" crumbs={[{ label: "用户管理" }]}>
     <main className="users-page">
       <header><h1>用户管理</h1><button type="button" className="users-primary" onClick={() => setAction({ type: "新建用户" })}>＋ 新建用户</button></header>
       <section className="users-metrics" aria-label="全站账号概览">

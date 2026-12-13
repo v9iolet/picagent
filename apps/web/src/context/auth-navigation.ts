@@ -1,6 +1,4 @@
-import { createContext, type MouseEvent } from "react";
-
-export const NavigationContext = createContext<((url: string) => void) | undefined>(undefined);
+import { type MouseEvent } from "react";
 
 export function navigateOnClick(navigate: (to: string) => void) {
   return (event: MouseEvent<HTMLAnchorElement>) => {
@@ -13,15 +11,20 @@ export function navigateOnClick(navigate: (to: string) => void) {
 }
 
 export type AuthPath = "/login" | "/register" | "/forgot-password";
-export function isAuthPath(path: string): path is AuthPath {
-  return path === "/login" || path === "/register" || path === "/forgot-password";
-}
 
 export function sanitizeNextPath(raw: string | null | undefined): string {
-  if (!raw?.startsWith("/") || raw.startsWith("//") || /[\\\u0000-\u001f\u007f]/.test(raw)) return "/";
-  const url = new URL(raw, "https://picagent.invalid");
-  if (url.pathname.includes("//") || /^\/(?:login|register|forgot-password)/.test(url.pathname)) return "/";
-  return raw;
+  if (typeof raw !== "string" || !raw.startsWith("/") || raw.startsWith("//") || /[\\\u0000-\u001f\u007f]/.test(raw)) return "/";
+  // Router decodes path segments before matching. Reject encoded auth paths
+  // and separators too, while leaving nested query strings and hashes intact.
+  try {
+    const { pathname } = new URL(raw, "https://picagent.invalid");
+    const path = decodeURIComponent(pathname);
+    if (path.includes("//") || /[\\\u0000-\u001f\u007f]/.test(path) ||
+        /^\/(?:login|register|forgot-password)/i.test(path)) return "/";
+    return raw;
+  } catch {
+    return "/";
+  }
 }
 
 export function authLink(path: AuthPath, next: string, reason?: string | null) {
@@ -35,17 +38,13 @@ export function isAdminPath(path: string, params: URLSearchParams) {
 }
 
 const previewPaths = new Set(["/", "/create/suite", "/create/canvas", "/create/replica", "/create/aplus",
-  "/create/viral-video", "/products", "/assets", "/style-library", "/settings", "/settings/preferences"]);
+  "/create/viral-video", "/products", "/assets", "/style-library", "/settings", "/settings/preferences",
+  "/suites/new", "/create/listing-copy", "/reverse"]);
 
 export function isPreviewPath(raw: string) {
   if (sanitizeNextPath(raw) !== raw) return false;
   const { pathname, searchParams } = new URL(raw, "https://picagent.invalid");
   const path = pathname.replace(/\/$/, "") || "/";
   return previewPaths.has(path) && !isAdminPath(path, searchParams)
-    && !(path === "/" && searchParams.has("session"))
-    && !["suite", "productCardId", "selected"].some(key => searchParams.getAll(key).some(value => value.trim()));
-}
-
-export function currentPath() {
-  return location.pathname + location.search + location.hash;
+    && !["session", "suite", "productCardId", "selected"].some(key => searchParams.getAll(key).some(value => value.trim()));
 }

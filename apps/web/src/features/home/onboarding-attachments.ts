@@ -5,10 +5,7 @@ import {
   PRODUCT_ONBOARDING_MAX_TXT_FILES_PER_MESSAGE,
   type ProductOnboardingSession,
 } from "@picagent/shared/product-onboarding";
-import {
-  readSupplierImageFiles,
-  type ProductCardSupplierImageDraft,
-} from "../products/ProductCardEditorForm";
+import type { ProductCardSupplierImageDraft } from "../products/ProductCardEditorForm";
 
 // Reject NUL, disallowed C0 control chars (keeping \t, \n, \r), DEL, and Unicode replacement char.
 const DISALLOWED_TEXT_CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFD]/;
@@ -113,7 +110,9 @@ export async function readComposerSupplierImages(
   existingSessionImages: ProductCardSupplierImageDraft[] = [],
 ): Promise<{ added: ProductCardSupplierImageDraft[]; errors: string[] }> {
   const combinedExisting = [...existingSessionImages, ...pendingImages];
-  const { added, errors } = await readSupplierImageFiles(fileList, combinedExisting);
+  const files = Array.from(fileList);
+  const { readSupplierImageFiles } = await import("../products/ProductCardEditorForm");
+  const { added, errors } = await readSupplierImageFiles(files, combinedExisting);
   const remaining = Math.max(0, PRODUCT_ONBOARDING_MAX_SUPPLIER_IMAGES - combinedExisting.length);
   if (added.length <= remaining) {
     return { added, errors };

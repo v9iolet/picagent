@@ -1,3 +1,4 @@
+import { useNavigate } from "@tanstack/react-router";
 import { useDraftScope, useStudioStore } from "../context/DraftBoundary";
 import { useGuestPreview, GuestPreviewEmptyState } from "../components/GuestPreviewEmptyState";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -22,10 +23,10 @@ const root = "/create/viral-video";
 interface Props {
   suiteId?: string;
   productCardId?: string;
-  navigate(path: string): void;
 }
 
-export default function ViralVideoStudioPage({ suiteId, productCardId, navigate }: Props) {
+export default function ViralVideoStudioPage({ suiteId, productCardId }: Props) {
+  const navigate = useNavigate();
   const scope = useDraftScope();
   const store = useStudioStore("viral-video", () => createVideoDraftStore(scope));
   const { clearDraft, clearDraftSuiteId, readDraft, saveDraft, subscribeDraft } = store;
@@ -110,25 +111,24 @@ export default function ViralVideoStudioPage({ suiteId, productCardId, navigate 
     setTab("library");
     setNotice("");
     resetPanel((n) => n + 1);
-    navigate(root);
+    void navigate({ to: root });
   }
   function handleDeleted(deletedSuiteId: string) {
     clearDraftSuiteId(deletedSuiteId);
     if (!mounted.current || activeSuiteRef.current !== deletedSuiteId) return;
     setTab("library");
     setNotice("");
-    navigate(root);
+    void navigate({ to: root });
   }
   return (
     <VideoDraftContext.Provider value={store}><AppShell
       activeNav="create"
-      navigate={navigate}
       crumbs={[{ label: "创建", to: "/create/suite" }, { label: "爆款视频" }]}
       fullHeight
       className="ss-shell"
     >
       <div className="ss-layout vv-layout">
-        <CreateToolsNav activeTool="viral-video" navigate={navigate} />
+        <CreateToolsNav activeTool="viral-video" />
         <ViralVideoConfigPanel
           key={generation}
           draft={draft}
@@ -138,7 +138,6 @@ export default function ViralVideoStudioPage({ suiteId, productCardId, navigate 
           healthRetry={healthError ? () => setHealthAttempt((n) => n + 1) : undefined}
           storageEnabled={publicStorage}
           perform={perform}
-          preferences={() => navigate("/settings/preferences")}
           openLibrary={() => {
             setTab("library");
             if (window.matchMedia("(max-width: 680px)").matches)
@@ -162,7 +161,7 @@ export default function ViralVideoStudioPage({ suiteId, productCardId, navigate 
             }
             patch({ suiteId: next.suiteId });
             setTab("result");
-            navigate(root + "/" + next.suiteId);
+            void navigate({ to: "/create/viral-video/$suiteId", params: { suiteId: next.suiteId } });
           }}
         />
         <main ref={results} className="ss-results vv-results">
@@ -174,8 +173,8 @@ export default function ViralVideoStudioPage({ suiteId, productCardId, navigate 
             disabled={Boolean(busy) || loadingCard}
             reset={reset}
             onDeleted={handleDeleted}
-            select={(id) => navigate(root + "/" + id)}
-            library={guest ? <><button onClick={() => allowAction(navigate)}>管理/新增钩子</button><GuestPreviewEmptyState name="开头钩子库" description="管理并复用自己的视频开场素材。" /></> : <HookLibraryPanel value={draft.hook} onChange={(hook) => patch({ hook })} />}
+            select={(id) => void navigate({ to: "/create/viral-video/$suiteId", params: { suiteId: id } })}
+            library={guest ? <><button onClick={() => allowAction()}>管理/新增钩子</button><GuestPreviewEmptyState name="开头钩子库" description="管理并复用自己的视频开场素材。" /></> : <HookLibraryPanel value={draft.hook} onChange={(hook) => patch({ hook })} />}
           />
         </main>
       </div>

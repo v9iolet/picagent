@@ -1,3 +1,4 @@
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useGuestPreview, GuestPreviewEmptyState } from "../components/GuestPreviewEmptyState";
 import { canvasExcludedBatch } from "@picagent/shared/canvas-origin";
 import { useEffect, useState } from "react";
@@ -8,7 +9,8 @@ import { Icon } from "./shared";
 import "../components/suite-studio/studio.css";
 import "./CanvasListPage.css";
 
-export function CanvasListPage({ navigate }: { navigate: (to: string) => void }) {
+export function CanvasListPage() {
+  const navigate = useNavigate();
   const { guest, allowAction } = useGuestPreview();
   const [canvases, setCanvases] = useState<ApiSuite[] | null>(null);
   const [loadError, setLoadError] = useState(false);
@@ -26,23 +28,22 @@ export function CanvasListPage({ navigate }: { navigate: (to: string) => void })
   }, [loadVersion]);
 
   async function createCanvas() {
-    if (!allowAction(navigate)) return;
+    if (!allowAction()) return;
     setCreating(true);
     setCreateError("");
     try {
       const canvas = await suiteApi.create("未命名画布", "canvas");
-      navigate(`/create/canvas/${canvas.id}`);
+      void navigate({ to: "/create/canvas/$suiteId", params: { suiteId: canvas.id } });
     } catch (error) {
       setCreateError(error instanceof Error ? error.message : "画布创建失败");
       setCreating(false);
     }
   }
 
-  const href = (canvas: ApiSuite) => `/create/canvas/${canvas.id}`;
   return (
-    <AppShell activeNav="create" crumbs={[{ label: "创建", to: "/create/suite" }, { label: "生图画布" }]} navigate={navigate} fullHeight>
+    <AppShell activeNav="create" crumbs={[{ label: "创建", to: "/create/suite" }, { label: "生图画布" }]} fullHeight>
       <div className="ss-layout canvas-list-layout">
-        <CreateToolsNav activeTool="canvas" navigate={navigate} />
+        <CreateToolsNav activeTool="canvas" />
         <main className="canvas-list">
           <header>
             <h1>生图画布</h1>
@@ -56,15 +57,11 @@ export function CanvasListPage({ navigate }: { navigate: (to: string) => void })
                 <ul aria-label="画布列表">
                   {canvases.filter(canvas => canvas.name.includes(search.trim())).map((canvas) => (
                     <li key={canvas.id}>
-                      <a href={href(canvas)} onClick={(event) => {
-                        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                        event.preventDefault();
-                        navigate(href(canvas));
-                      }}>
+                      <Link to="/create/canvas/$suiteId" params={{ suiteId: canvas.id }}>
                         <span className="canvas-cover">{canvas.coverPreviewUrl ? <img src={canvas.coverPreviewUrl} alt="" loading="lazy" /> : <Icon name="columns" />}</span>
                         <span><strong>{canvas.name}</strong><small>{canvas.origin === "canvas" ? "自由画布" : "商品套图"} · {canvas.taskCount ?? 0} 张任务卡</small></span>
                         <Icon name="arrow-right" />
-                      </a>
+                      </Link>
                     </li>
                   ))}
                 </ul>

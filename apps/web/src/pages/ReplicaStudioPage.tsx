@@ -1,3 +1,4 @@
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useGuestPreview } from "../components/GuestPreviewEmptyState";
 import { createTextStorageStore } from "../lib/draft-storage";
 import { scopedStorage, scopedBlobs } from "../lib/draft-scope";
@@ -43,12 +44,12 @@ const POLL_INTERVAL_MS = 2500;
 export function ReplicaStudioPage({
   suiteId,
   initialProductCardId,
-  navigate,
 }: {
   suiteId?: string;
   initialProductCardId?: string;
-  navigate: (path: string, options?: { replace?: boolean }) => void;
 }) {
+  const navigate = useNavigate();
+  const router = useRouter();
   const scope = useDraftScope();
   const { allowAction } = useGuestPreview();
   const [storage] = useState(() => scopedStorage(scope));
@@ -209,7 +210,7 @@ export function ReplicaStudioPage({
 
     if (!isExplicitReload && targetId === loadedSuiteIdRef.current) {
       if (!suiteId) {
-        navigate(`/create/replica?suite=${encodeURIComponent(targetId)}`, { replace: true });
+        void navigate({ to: "/create/replica", search: { suite: targetId }, replace: true });
       }
       setLoadingBatch(false);
       return;
@@ -236,7 +237,7 @@ export function ReplicaStudioPage({
           lastSuite.write(state.suite.id);
         }
         if (!suiteId) {
-          navigate(`/create/replica?suite=${encodeURIComponent(state.suite.id)}`, { replace: true });
+          void navigate({ to: "/create/replica", search: { suite: state.suite.id }, replace: true });
         }
       })
       .catch((error) => {
@@ -338,10 +339,10 @@ export function ReplicaStudioPage({
     setBatchError("");
     setPageNotice("");
     setLoadingBatch(false);
-    if (suiteId || initialProductCardId || window.location.search) {
-      navigate("/create/replica");
+    if (suiteId || initialProductCardId || router.state.location.searchStr) {
+      void navigate({ to: "/create/replica" });
     }
-  }, [applyState, initialProductCardId, navigate, suiteId]);
+  }, [applyState, initialProductCardId, navigate, router, suiteId]);
 
   const handleBatchDeleted = useCallback(
     (deletedId: string) => {
@@ -353,11 +354,11 @@ export function ReplicaStudioPage({
       setBatchError("");
       setLoadingBatch(false);
       setPageNotice("已删除复刻批次。");
-      if (suiteId === deletedId || window.location.search) {
-        navigate("/create/replica");
+      if (suiteId === deletedId || router.state.location.searchStr) {
+        void navigate({ to: "/create/replica" });
       }
     },
-    [applyState, navigate, suiteId],
+    [applyState, navigate, router, suiteId],
   );
 
   const handleSelectHistory = useCallback(
@@ -369,13 +370,13 @@ export function ReplicaStudioPage({
         setReloadTick((n) => n + 1);
         return;
       }
-      navigate(`/create/replica?suite=${encodeURIComponent(id)}`);
+      void navigate({ to: "/create/replica", search: { suite: id } });
     },
-    [navigate, suiteId],
+    [navigate, router, suiteId],
   );
 
   const handleSubmit = useCallback(async () => {
-    if (!allowAction(navigate)) return;
+    if (!allowAction()) return;
     const submitState = getReplicaSubmitState(references, products, effectiveConfig, submitting);
     if (!submitState.canSubmit) return;
 
@@ -414,13 +415,13 @@ export function ReplicaStudioPage({
       loadedSuiteIdRef.current = undefined;
 
       const stillOnReplicaPage =
-        mountedRef.current && /^\/create\/replica\/?$/.test(window.location.pathname);
+        mountedRef.current && router.matchRoute({ to: "/create/replica" });
       if (!stillOnReplicaPage) return;
 
       if (result.suiteId === suiteId) {
         setReloadTick((n) => n + 1);
       } else {
-        navigate(`/create/replica?suite=${encodeURIComponent(result.suiteId)}`);
+        void navigate({ to: "/create/replica", search: { suite: result.suiteId } });
       }
     } catch (error) {
       if (mountedRef.current) setPageNotice(message(error));
@@ -464,14 +465,13 @@ export function ReplicaStudioPage({
     <AppShell
       activeNav="create"
       crumbs={[{ label: "创建", to: "/create/suite" }, { label: "爆品图复刻" }]}
-      navigate={navigate}
       fullHeight
       className="ss-shell"
       statusText={isRunning ? "复刻进行中" : "工作台就绪"}
       statusTone={isRunning ? "running" : "pass"}
     >
       <div className="ss-layout">
-        <CreateToolsNav activeTool="replica" navigate={navigate} />
+        <CreateToolsNav activeTool="replica" />
         <ReplicaConfigPanel
           references={references}
           products={products}
@@ -543,7 +543,6 @@ export function ReplicaStudioPage({
               state={currentState}
               refresh={refresh}
               onDelete={handleBatchDeleted}
-              navigate={navigate}
             />
           )}
         </main>

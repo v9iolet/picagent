@@ -1,6 +1,7 @@
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useHomeDraft } from "./useHomeDraft";
 import { useGuestPreview, GuestPreviewEmptyState } from "../../components/GuestPreviewEmptyState";
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   productCardsApi,
   productOnboardingApi,
@@ -11,9 +12,6 @@ import {
 import { AppShell } from "../../components/AppShell";
 import { InfoTip } from "../../components/ui/InfoTip";
 import { Icon, ModelSettingsMessage } from "../../pages/shared";
-import {
-  toCreateSupplierImagePayloads,
-} from "../products/ProductCardEditorForm";
 import { OnboardingComposer } from "./OnboardingComposer";
 import {
   formatShortDateTime,
@@ -29,12 +27,11 @@ const QUICK_ENTRIES = [
 ] as const;
 
 export function HomeLandingView({
-  navigate,
   onSessionCreated,
 }: {
-  navigate: (to: string, options?: { replace?: boolean }) => void;
   onSessionCreated: (session: ApiProductOnboardingSession) => void;
 }) {
+  const navigate = useNavigate();
   const { guest, allowAction } = useGuestPreview();
   const draft = useHomeDraft();
   const { message, setMessage, pendingImages, setPendingImages, pendingTxtFiles, setPendingTxtFiles } = draft;
@@ -95,22 +92,19 @@ export function HomeLandingView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [deleteTarget, deleting]);
 
-  const linkTo = (to: string) => (event: MouseEvent<HTMLAnchorElement>) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    navigate(to);
-  };
-
   const handleStartOnboarding = async () => {
     if (creating || draft.restoring) return;
     try { await draft.flush(); } catch { return; }
-    if (!allowAction(navigate)) return;
+    if (!allowAction()) return;
     const trimmed = message.trim();
     if (!trimmed && pendingImages.length === 0 && pendingTxtFiles.length === 0) return;
 
     setCreating(true);
     setCreateError("");
     try {
+      const supplierImages = pendingImages.length
+        ? (await import("../products/ProductCardEditorForm")).toCreateSupplierImagePayloads(pendingImages)
+        : undefined;
       const created = await productOnboardingApi.createSession({
         ...(trimmed ? { message: trimmed } : {}),
         ...(pendingTxtFiles.length > 0
@@ -121,9 +115,7 @@ export function HomeLandingView({
               })),
             }
           : {}),
-        ...(pendingImages.length > 0
-          ? { supplierImages: toCreateSupplierImagePayloads(pendingImages) }
-          : {}),
+        ...(supplierImages ? { supplierImages } : {}),
       });
       await draft.clear();
       onSessionCreated(created);
@@ -153,7 +145,6 @@ export function HomeLandingView({
   return (
     <AppShell
       activeNav="home"
-      navigate={navigate}
       crumbs={[{ label: "首页" }]}
       statusText={creating ? "提取中…" : loadingLists ? "正在同步…" : "实时已同步"}
       statusTone={creating || loadingLists ? "running" : createError || listError ? "error" : "pass"}
@@ -207,11 +198,10 @@ export function HomeLandingView({
 
           <nav className="home-quick-row" aria-label="快捷入口">
             {QUICK_ENTRIES.map((entry) => (
-              <a
+              <Link
                 key={entry.key}
                 className="home-quick-pill"
-                href={entry.to}
-                onClick={linkTo(entry.to)}
+                to={entry.to}
                 data-quick-entry={entry.key}
               >
                 <span className="home-quick-left">
@@ -221,7 +211,7 @@ export function HomeLandingView({
                 <span className="home-quick-arrow" aria-hidden="true">
                   <Icon name="arrow-right" />
                 </span>
-              </a>
+              </Link>
             ))}
           </nav>
         </section>
@@ -270,10 +260,10 @@ export function HomeLandingView({
               )}
             </div>
 
-            <a className="home-view-all-link" href="/products" onClick={linkTo("/products")}>
+            <Link className="home-view-all-link" to="/products">
               <span>查看全部</span>
               <Icon name="arrow-right" />
-            </a>
+            </Link>
           </div>
 
           {guest ? <GuestPreviewEmptyState name="最近商品与草稿会话" description="继续之前的新品建档，或打开已保存的商品卡。" /> : activeTab === "recent" ? (
@@ -297,11 +287,11 @@ export function HomeLandingView({
                       className="home-card-top"
                       role="button"
                       tabIndex={0}
-                      onClick={() => navigate(`/products?selected=${encodeURIComponent(card.id)}`)}
+                      onClick={() => void navigate({ to: "/products", search: { selected: card.id } })}
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
-                          navigate(`/products?selected=${encodeURIComponent(card.id)}`);
+                          void navigate({ to: "/products", search: { selected: card.id } });
                         }
                       }}
                     >
@@ -337,7 +327,7 @@ export function HomeLandingView({
                           type="button"
                           className="btn btn-sm"
                           onClick={() =>
-                            navigate(`/create/suite?productCardId=${encodeURIComponent(card.id)}`)
+                            void navigate({ to: "/create/suite", search: { productCardId: card.id } })
                           }
                         >
                           去套图
@@ -346,7 +336,7 @@ export function HomeLandingView({
                           type="button"
                           className="btn btn-sm"
                           onClick={() =>
-                            navigate(`/create/replica?productCardId=${encodeURIComponent(card.id)}`)
+                            void navigate({ to: "/create/replica", search: { productCardId: card.id } })
                           }
                         >
                           去复刻
@@ -355,7 +345,7 @@ export function HomeLandingView({
                           type="button"
                           className="btn btn-sm"
                           onClick={() =>
-                            navigate(`/create/aplus?productCardId=${encodeURIComponent(card.id)}`)
+                            void navigate({ to: "/create/aplus", search: { productCardId: card.id } })
                           }
                         >
                           生成 A+
@@ -364,7 +354,7 @@ export function HomeLandingView({
                           type="button"
                           className="btn btn-sm"
                           onClick={() =>
-                            navigate(`/create/viral-video?productCardId=${encodeURIComponent(card.id)}`)
+                            void navigate({ to: "/create/viral-video", search: { productCardId: card.id } })
                           }
                         >
                           生成爆款视频
@@ -389,11 +379,11 @@ export function HomeLandingView({
                       className="home-card-top"
                       role="button"
                       tabIndex={0}
-                      onClick={() => navigate(`/?session=${encodeURIComponent(draft.id)}`)}
+                      onClick={() => void navigate({ to: "/", search: { session: draft.id } })}
                       onKeyDown={(event) => {
                         if (event.key === "Enter" || event.key === " ") {
                           event.preventDefault();
-                          navigate(`/?session=${encodeURIComponent(draft.id)}`);
+                          void navigate({ to: "/", search: { session: draft.id } });
                         }
                       }}
                     >
@@ -432,7 +422,7 @@ export function HomeLandingView({
                         <button
                           type="button"
                           className="btn btn-sm btn-primary"
-                          onClick={() => navigate(`/?session=${encodeURIComponent(draft.id)}`)}
+                          onClick={() => void navigate({ to: "/", search: { session: draft.id } })}
                         >
                           继续建档
                         </button>

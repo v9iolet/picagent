@@ -1,3 +1,4 @@
+import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   emptyProductCardFields,
@@ -74,13 +75,12 @@ export function OnboardingSessionView({
   sessionId,
   initialSession,
   onConsumeInitialSession,
-  navigate,
 }: {
   sessionId: string;
   initialSession?: ApiProductOnboardingSession | null;
   onConsumeInitialSession?: () => void;
-  navigate: (to: string, options?: { replace?: boolean }) => void;
 }) {
+  const navigate = useNavigate();
   const matchedInitial = initialSession && initialSession.id === sessionId ? initialSession : null;
 
   const [session, setSession] = useState<ApiProductOnboardingSession | null>(matchedInitial);
@@ -343,11 +343,11 @@ export function OnboardingSessionView({
         draftVersionRef.current > savedVersionRef.current
       ) {
         void flushDraftSave().finally(() => {
-          navigate(to, options);
+          void navigate({ href: to, ...options });
         });
         return;
       }
-      navigate(to, options);
+      void navigate({ href: to, ...options });
     },
     [flushDraftSave, navigate],
   );
@@ -560,7 +560,7 @@ export function OnboardingSessionView({
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => navigate("/")}
+                onClick={() => void navigate({ to: "/" })}
               >
                 返回首页
               </button>
@@ -592,9 +592,7 @@ export function OnboardingSessionView({
                         type="button"
                         className="btn btn-sm btn-primary"
                         onClick={() =>
-                          navigate(
-                            `/create/suite?productCardId=${encodeURIComponent(session.productCardId!)}`,
-                          )
+                          void navigate({ to: "/create/suite", search: { productCardId: session.productCardId! } })
                         }
                       >
                         去生成商品套图
@@ -603,9 +601,7 @@ export function OnboardingSessionView({
                         type="button"
                         className="btn btn-sm"
                         onClick={() =>
-                          navigate(
-                            `/create/replica?productCardId=${encodeURIComponent(session.productCardId!)}`,
-                          )
+                          void navigate({ to: "/create/replica", search: { productCardId: session.productCardId! } })
                         }
                       >
                         去爆品图复刻
@@ -614,9 +610,7 @@ export function OnboardingSessionView({
                         type="button"
                         className="btn btn-sm"
                         onClick={() =>
-                          navigate(
-                            `/create/aplus?productCardId=${encodeURIComponent(session.productCardId!)}`,
-                          )
+                          void navigate({ to: "/create/aplus", search: { productCardId: session.productCardId! } })
                         }
                       >
                         生成 A+
@@ -625,9 +619,7 @@ export function OnboardingSessionView({
                         type="button"
                         className="btn btn-sm"
                         onClick={() =>
-                          navigate(
-                            `/create/viral-video?productCardId=${encodeURIComponent(session.productCardId!)}`,
-                          )
+                          void navigate({ to: "/create/viral-video", search: { productCardId: session.productCardId! } })
                         }
                       >
                         生成爆款视频
@@ -636,9 +628,7 @@ export function OnboardingSessionView({
                         type="button"
                         className="btn btn-sm"
                         onClick={() =>
-                          navigate(
-                            `/products?selected=${encodeURIComponent(session.productCardId!)}`,
-                          )
+                          void navigate({ to: "/products", search: { selected: session.productCardId! } })
                         }
                       >
                         在商品库查看
@@ -648,7 +638,7 @@ export function OnboardingSessionView({
                   <button
                     type="button"
                     className="btn btn-sm"
-                    onClick={() => navigate("/")}
+                    onClick={() => void navigate({ to: "/" })}
                   >
                     继续录入新品
                   </button>
@@ -757,9 +747,7 @@ export function OnboardingSessionView({
                         type="button"
                         className="btn btn-sm"
                         onClick={() =>
-                          navigate(
-                            `/products?selected=${encodeURIComponent(session.productCardId!)}`,
-                          )
+                          void navigate({ to: "/products", search: { selected: session.productCardId! } })
                         }
                       >
                         前往商品库
