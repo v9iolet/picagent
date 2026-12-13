@@ -14,6 +14,9 @@ import type { StudioDependencies } from "@picagent/core/app-dependencies";
 import { AuthError } from "@picagent/core/errors/auth";
 import { DEFAULT_REQUEST_BODY_MAX_BYTES, largeBodyRoutes } from "../request-body-limit.js";
 import { registerAuthRoutes, sessionHeaders } from "../routes/auth-routes.js";
+import type { QueueRuntime } from "@picagent/core/queue/runtime";
+import { runWithRequestTrace } from "@picagent/core/observability";
+import { registerAdminQueueRoutes } from "../routes/admin-queue-routes.js";
 import { registerAdminUserRoutes } from "../routes/admin-user-routes.js";
 import { createStaticAssetHandler } from "./static-assets.js";
 import { requireRouteAccess } from "./request-access.js";
@@ -21,6 +24,7 @@ import { isApiPathname } from "./router.js";
 import { errorHandler, notFound } from "./http-errors.js";
 
 interface BusinessApp {
+  queue: QueueRuntime;
   helpers: { dispose(): Promise<void>; resumeInFlightViralVideoTasks(): Promise<void> };
   usage: ReadMemoryUsage;
   dispatchHttp(method: string, url: URL, headers: RequestHeaders, body: Buffer): Promise<AppResponse>;
@@ -102,6 +106,7 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
     // Once a trusted peer has supplied the chain, use its first address as before.
     trustProxy: trust === "auto" ? (address, hop) => hop > 0 || isLoopbackProxy(address) : trust,
   });
+  app.addHook("onClose", async () => business.queue.close());
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   app.setErrorHandler(errorHandler);
@@ -116,12 +121,21 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
   const serveStatic = createStaticAssetHandler(workspacePath("apps/web/dist"));
   app.after(() => installAccess(app, deps));
   app.register(async api => {
+    // Keep request context when a route moves from the bridge to a native plugin.
+    api.addHook("preHandler", (request, reply, done) => {
+      if (!isApiPathname(request.url.split("?", 1)[0])) return done();
+      runWithRequestTrace(request.id, request.headers, end => {
+        reply.raw.once("close", end);
+        done();
+      });
+    });
     // Authentication and account management accept JSON only. Bound even unexpected multipart payloads.
     api.removeContentTypeParser("multipart/form-data");
     api.addContentTypeParser("*", { parseAs: "buffer" }, (_req, _body, done) => {
       done(Object.assign(new Error("不支持的请求格式"), { statusCode: 415 }));
     });
     api.register(registerAuthRoutes, { deps });
+    api.register(registerAdminQueueRoutes, { queue: business.queue });
     api.register(registerAdminUserRoutes, { service: deps.authService?.adminUsers, usage: business.usage });
     api.get("/api/openapi.json", { schema: { hide: true } }, async (_request, reply) => {
       reply.header("cache-control", "no-store");

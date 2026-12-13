@@ -6,6 +6,7 @@ import { createAplusPlanningApi } from "../aplus/aplus-planning-api.js";
 import { createAplusGenerationApi } from "../aplus/aplus-generation-api.js";
 import { createAplusResultsApi } from "../aplus/aplus-results-api.js";
 import type { AppResponse } from "../api-response.js";
+import { InlineTestQueueAdapter } from "../queue/inline.js";
 import { createListingCopyApi } from "../listing-copy-api.js";
 import { MemoryListingRepository } from "../listing-copy.js";
 import type { PromptStage } from "../prompt-library.js";
@@ -45,7 +46,8 @@ export function createStudioServices(deps: StudioDependencies, request: (
     resolveVision,
   });
   const listingRepository = deps.listingRepository ?? new MemoryListingRepository();
-  const listing = createListingCopyApi({ jobs: listingRepository, suites: deps.repository, storage: deps.storage, pipelines: pipelineRepository, plans: deps.planRepository, platforms: deps.platformRepository, prompts: deps.promptRepository, vision: resolveVision });
+  const queue = deps.queue ?? new InlineTestQueueAdapter({ enforceWorkspaceContext: !!deps.authService });
+  const listing = createListingCopyApi({ queue, jobs: listingRepository, suites: deps.repository, storage: deps.storage, pipelines: pipelineRepository, plans: deps.planRepository, platforms: deps.platformRepository, prompts: deps.promptRepository, vision: resolveVision });
   const reverseRepository = deps.reverseRepository ?? new MemoryReverseRepository();
   if (deps.libraryRepository instanceof MemoryLibraryRepository) {
     deps.libraryRepository.bindSources({
@@ -125,7 +127,7 @@ export function createStudioServices(deps: StudioDependencies, request: (
 
   return {
     deps, viralVideoRepository, pipeline, replicaPipeline, aplusPlanning, aplusGeneration, aplusResults,
-    listing, productCards, productCardRepository, productOnboarding, resolveImage, resolveVision,
+    queue, listing, productCards, productCardRepository, productOnboarding, resolveImage, resolveVision,
     categoryPromptRepository, reverseRepository, pipelineRepository, listingRepository,
     loadSuiteImageEditChildren, createTaskBatch, ...planning,
   };

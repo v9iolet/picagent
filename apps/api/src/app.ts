@@ -140,7 +140,7 @@ function createBusinessApp(deps: StudioDependencies) {
     previewReverseReference: (id, ref, kind, headers) => authenticated(headers, () => previewReverseReference(id, ref, kind)),
     previewReplicaReference: (id, ref, kind, headers) => authenticated(headers, () => services.replicaPipeline.previewReference(id, ref, kind)),
   };
-  return { helpers, usage, guarded, dispatchHttp, dispatchBusinessRequest };
+  return { helpers, usage, queue: services.queue, guarded, dispatchHttp, dispatchBusinessRequest };
 }
 
 export function createFastifyApp(deps: StudioDependencies) {

@@ -54,6 +54,30 @@ function publicMediaEndpoint(raw: string): URL | undefined {
   } catch { return undefined; }
 }
 
+export function loadQueueConfig() {
+  const redisUrl = process.env.REDIS_URL?.trim();
+  const mode = process.env.QUEUE_MODE?.trim() || (redisUrl || process.env.NODE_ENV === "production" ? "bullmq" : "inline");
+  if (mode !== "bullmq" && mode !== "inline") throw new Error("Invalid configuration: QUEUE_MODE");
+  if (mode === "bullmq" && (!redisUrl || !/^rediss?:\/\//.test(redisUrl) || !URL.canParse(redisUrl))) {
+    throw new Error("QUEUE_MODE=bullmq requires a valid REDIS_URL");
+  }
+  const max = optionalPositiveInteger("QUEUE_IMAGE_GEN_RATE_MAX");
+  const duration = optionalPositiveInteger("QUEUE_IMAGE_GEN_RATE_DURATION_MS");
+  if (!!max !== !!duration) throw new Error("Set both QUEUE_IMAGE_GEN_RATE_MAX and QUEUE_IMAGE_GEN_RATE_DURATION_MS");
+  return {
+    mode, redisUrl,
+    prefix: process.env.QUEUE_PREFIX?.trim() || "picagent",
+    workerMetricsPort: optionalPositiveInteger("WORKER_METRICS_PORT"),
+    concurrency: {
+      "llm-plan": positiveInteger("QUEUE_LLM_PLAN_CONCURRENCY", 4),
+      "image-gen": positiveInteger("QUEUE_IMAGE_GEN_CONCURRENCY", 3),
+      "video-submit": positiveInteger("QUEUE_VIDEO_SUBMIT_CONCURRENCY", 2),
+      "video-poll": positiveInteger("QUEUE_VIDEO_POLL_CONCURRENCY", 4),
+    },
+    imageLimiter: max && duration ? { max, duration } : undefined,
+  } as const;
+}
+
 export function loadServerConfig() {
   const endpoint = required("MINIO_ENDPOINT");
   const minioEndpoint = new URL(endpoint);
@@ -66,6 +90,7 @@ export function loadServerConfig() {
     videoTaskTimeoutMs: optionalPositiveInteger("VIDEO_TASK_TIMEOUT_MS"),
     videoPollIntervalMs: optionalPositiveInteger("VIDEO_POLL_INTERVAL_MS"),
     postgres: loadPostgresConfig(),
+    queue: loadQueueConfig(),
     minio: {
       publicEndpoint,
       endPoint: minioEndpoint.hostname.replace(/^\[|\]$/g, ""),

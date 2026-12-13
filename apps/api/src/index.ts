@@ -6,6 +6,9 @@ import { VibeApiVideoProvider } from "@picagent/core/providers/vibeapi-video-pro
 import { createFastifyApp } from "./app.js";
 import { initializeServerAuth } from "@picagent/core/auth/startup";
 import { loadServerConfig } from "@picagent/core/config";
+import { BullMQQueueAdapter } from "@picagent/core/queue/bullmq";
+import { InlineTestQueueAdapter } from "@picagent/core/queue/inline";
+import { listingGenerationKey } from "@picagent/core/listing-copy-generation";
 import { runMigrations } from "@picagent/core/migrations";
 import { GptImageProvider } from "@picagent/core/providers/gpt-image-provider";
 import { ModelSettings, PostgresModelSettingsRepository } from "@picagent/core/model-settings";
@@ -36,7 +39,11 @@ const config = loadServerConfig();
 initializeObservability();
 const pool = new Pool({ ...config.postgres, max: Math.max(6, Number(process.env.PG_POOL_MAX) || 16), connectionTimeoutMillis: 30_000, idleTimeoutMillis: 60_000 });
 const minio = new MinioEndpointClient(config.minio);
-await runMigrations(pool, { recoverStaleAttempts: true });
+const bull = config.queue.mode === "bullmq" ? await BullMQQueueAdapter.connect(config.queue) : undefined;
+await runMigrations(pool, {
+  recoverStaleAttempts: true,
+  listingPending: bull && ((id, revision) => bull.hasPendingJob("llm-plan", listingGenerationKey(id, revision))),
+});
 const authService = await initializeServerAuth(pool);
 try {
   if (!(await minio.bucketExists(config.minio.bucket))) await minio.makeBucket(config.minio.bucket, config.minio.region);
@@ -93,6 +100,7 @@ const imageEditorApi = createImageEditorApi(new ImageEditorService(
 ));
 const app = createFastifyApp({
   authService,
+  queue: bull ?? new InlineTestQueueAdapter({ enforceWorkspaceContext: true }),
   repository: new PostgresSuiteRepository(pool),
   storage,
   modelSettings,

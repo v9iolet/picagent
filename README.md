@@ -4,17 +4,24 @@
 
 ## 本地运行
 
-使用 Node.js 22.18+ 或 24，在仓库根目录按 `.env.example` 配置 `.env` 中的 PostgreSQL 与 MinIO 连接。Corepack 会读取 `package.json` 中锁定的 pnpm 版本。
+使用 Node.js 22.18+ 或 24，在仓库根目录按 `.env.example` 配置 `.env` 中的 PostgreSQL、MinIO 和 Redis 连接。本地编排使用 `PG_HOST=127.0.0.1`，请先填好数据库名、用户、密码和 MinIO 的访问密钥与密钥口令。Corepack 会读取 `package.json` 中锁定的 pnpm 版本。
 
 ```bash
 corepack enable
 pnpm install --frozen-lockfile
+docker compose --env-file .env -f deploy/local/compose.yaml up -d --wait
 pnpm dev:api
+# 等 API 首次迁移完成，在另一个终端启动消费者
+pnpm dev:worker
 # 在另一个终端启动前端开发服务
 pnpm dev:web --host 127.0.0.1 --port 5173
 ```
 
-前端默认把 `/api` 转发到 `http://127.0.0.1:3001`。如果 API 使用其他端口，启动前端时设置 `VITE_API_PROXY_TARGET`。独立的 `pnpm dev:worker` 目前只校验配置、等待停机信号，任务仍由 API 进程执行。
+前端默认把 `/api` 转发到 `http://127.0.0.1:3001`。如果 API 使用其他端口，启动前端时设置 `VITE_API_PROXY_TARGET`。
+
+设置 `REDIS_URL` 或在生产环境时默认使用 BullMQ。API 与 Worker 须使用相同的 PostgreSQL、MinIO、Redis 和 `QUEUE_PREFIX`。上架文案由独立 Worker 从 `llm-plan` 消费，其余业务仍由 API 处理。编译后可用 `node apps/worker/dist/index.js` 启动，收到 SIGTERM 或 SIGINT 会等在途任务写库再退出。离线开发可设置 `QUEUE_MODE=inline`，此时只启动 API 与前端，重启后内存队列会丢失。
+
+本地 Redis 7 使用持久卷、AOF 每秒刷盘及 `maxmemory-policy noeviction`，生产环境也应使用这些设置。四类队列的单进程并发、图片队列限流和可选的 `WORKER_METRICS_PORT` 见 `.env.example`。管理员登录后可访问 `GET /api/admin/queues/metrics` 查看等待、执行、延迟、失败和完成数。API 重启时仅对超过 24 小时且 Redis 中已无待处理任务的运行中文案做中断处理。
 
 启动后，在左侧导航「配置 → 渠道」添加 OpenAI 兼容协议渠道、API Key 与模型 ID（勾选生图 / 多模态能力并按账号分组调整支持的分辨率与比例），随后在「偏好设置」选择默认生图模型与默认多模态视觉模型。
 
@@ -48,14 +55,18 @@ pnpm build
 pnpm test
 # 使用独立测试库运行迁移、平台及认证契约
 PG_DATABASE=picagent_test pnpm test:pg
+# 使用随机前缀测试并清理真实 Redis 队列
+REDIS_CONTRACT_TEST=1 REDIS_URL=redis://127.0.0.1:6379 pnpm test:redis
 # 首次运行浏览器测试前安装 Chromium
 pnpm exec playwright install chromium
 pnpm test:e2e
 ```
 
+新增数据表可以在 `packages/core/src/db/schema/` 内使用 `workbench.table` 声明，用 `createDrizzle(pool)` 接入已有连接池。`pnpm --filter @picagent/core exec drizzle-kit generate` 仅生成草案，需人工检查 `suite_workbench.` 前缀及重复执行的幂等性，再按现有 `db/migrations/` 约定新增 SQL。
+
 `packages/shared` 是浏览器与服务端共用的契约和工具。`apps/web` 和 `packages/core` 都只依赖这个工作区包。`apps/api`、`apps/worker` 还依赖 `packages/core`。跨包导入使用 `@picagent/shared/model-settings` 这样的子路径。开发和离线测试加载源码，生产使用各包的 `dist/`。单独跑源码测试时可执行 `pnpm exec tsx --conditions=development --test tests/auth-service.unit.test.ts`。
 
-`pnpm test` 执行全部 Node 测试文件，真实 PostgreSQL 用例默认跳过，由 `pnpm test:pg` 启用。单票测试仍可使用 `pnpm test:ticket02` 和 `pnpm test:ticket05`。
+`pnpm test` 执行全部 Node 测试文件，真实 PostgreSQL 和 Redis 用例默认跳过，按上面的命令分别启用。单票测试仍可使用 `pnpm test:ticket02` 和 `pnpm test:ticket05`。
 
 提示词与数据脚本的相对路径以仓库根目录为准。`pnpm import-prompts --dry-run` 可预览导入结果。`pnpm seed:validation-rag` 写入验证资料。`pnpm seed:demo` 会向配置的 PostgreSQL 和 MinIO 写入演示数据，优先复用已有的模板版本，缺少的模板以草稿导入，重复执行会复用已有演示套图。
 

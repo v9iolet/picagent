@@ -24,8 +24,10 @@ import type {
   ProductCardRepository,
   ReplicaRepository,
 } from "./types.js";
+import type { QueueRuntime } from "./queue/runtime.js";
 
 export interface StudioDependencies {
+  queue?: QueueRuntime;
   authService?: AuthService;
   trustProxy?: TrustProxy;
   listingRepository?: ListingRepository;

@@ -56,6 +56,8 @@ export function isRegularUser(): boolean {
 let requireWorkspaceContext = false;
 export function enforceWorkspaceContext(enabled = true) { requireWorkspaceContext = enabled; }
 
+export function isWorkspaceContextEnforced() { return requireWorkspaceContext; }
+
 export function runAsWorkspaceOwner<T>(job: () => T): T {
   const owner = workspaceOwnerId();
   return owner ? runWithOwnerUserId(owner, job) : job();
