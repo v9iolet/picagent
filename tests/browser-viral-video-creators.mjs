@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
+import { createServer } from "./offline-vite.mjs";
 import { creatorFixture } from "./viral-video-creator-fixture.js";
 
 test("Chromium 出镜达人选择、跨市场置顶、生成、上传和管理预设", async t => {

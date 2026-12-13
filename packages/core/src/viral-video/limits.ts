@@ -1,0 +1,1 @@
+export const VIRAL_ORIGINAL_MAX_BYTES = 20 * 1024 * 1024;

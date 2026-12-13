@@ -9,7 +9,7 @@ import {
   resolveDeliverySlots,
   type DeliveryEditChildLike,
   type DeliveryTaskLike,
-} from "../shared/workbench-delivery.js";
+} from "@picagent/shared/workbench-delivery";
 
 test("extractCardPromptPreview shows the category description without repetitive prompt constraints", () => {
   const description = "用柔和侧光照亮产品\n右侧留出文字区";

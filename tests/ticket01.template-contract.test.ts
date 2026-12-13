@@ -1,8 +1,8 @@
 import { strict as assert } from "node:assert";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { parseNormalizedPromptMarkdown, validatePromptTemplateContract } from "../server/prompt-library.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
+import { parseNormalizedPromptMarkdown, validatePromptTemplateContract } from "@picagent/core/prompt-library";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
 
 test("V1.1 normalized templates expose the V2 structure contract and isolated category stage", async () => {
   const structure = parseNormalizedPromptMarkdown(await readFile("prompt/normalized/general-structure-plan.md", "utf8"), "prompt/normalized/general-structure-plan.md");

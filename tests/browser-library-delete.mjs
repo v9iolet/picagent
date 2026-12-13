@@ -1,22 +1,22 @@
-// Run with: npx tsx --test tests/browser-library-delete.mjs (offline, no DB or external API calls).
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-library-delete.mjs (offline, no DB or external API calls).
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryReplicaRepository } from "../server/repositories/memory-replica-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryReplicaRepository } from "@picagent/core/repositories/memory-replica-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 async function offlineAssetsApp(t, { extraImages = 0 } = {}) {
-  const sampleProduct = await readFile("public/assets/gan65-product.jpg");
-  const sampleResult = await readFile("public/assets/tokyo-desk-v3.jpg");
+  const sampleProduct = await readFile("apps/web/public/assets/gan65-product.jpg");
+  const sampleResult = await readFile("apps/web/public/assets/tokyo-desk-v3.jpg");
 
   const repository = new MemorySuiteRepository();
   const taskRepository = new MemoryTaskRepository();
@@ -385,8 +385,8 @@ test("画布已绑资源软删除后：节点预览正常、选择器仅展示�
   // 5. Replica studio: no "从资源库选择" button; local upload product + submit succeeds with 201
   await page.goto(url + "create/replica");
   assert.equal(await page.getByRole("button", { name: /资源库选择/ }).count(), 0);
-  await page.getByLabel("上传参考图", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
-  await page.getByLabel("上传产品原图", { exact: true }).setInputFiles("public/assets/tokyo-desk-v3.jpg");
+  await page.getByLabel("上传参考图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
+  await page.getByLabel("上传产品原图", { exact: true }).setInputFiles("apps/web/public/assets/tokyo-desk-v3.jpg");
 
   const createReq = page.waitForResponse(
     (res) => res.request().method() === "POST" && res.url().endsWith("/api/replicas"),
@@ -406,8 +406,8 @@ test("复刻结果区删除一张单卡后：/assets 中该卡生成图消失，
 
   await page.goto(url + "create/replica");
   await page.getByLabel("上传参考图", { exact: true }).setInputFiles([
-    "public/assets/gan65-product.jpg",
-    "public/assets/tokyo-desk-v3.jpg",
+    "apps/web/public/assets/gan65-product.jpg",
+    "apps/web/public/assets/tokyo-desk-v3.jpg",
   ]);
   await page.getByRole("button", { name: "一键复刻（2张）", exact: true }).click();
   await page.waitForURL(/\/create\/replica\?suite=[^&]+/);

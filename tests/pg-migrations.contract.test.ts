@@ -1,11 +1,12 @@
-import { PostgresReverseRepository } from "../server/repositories/postgres-reverse-repository.js";
-import { runWithRequestActor, runWithOwnerUserId } from "../server/auth/request-actor.js";
-import { createModelChannelNetwork } from "../server/providers/model-channel-network.js";
+import { workspacePath } from "@picagent/core/workspace-path";
+import { PostgresReverseRepository } from "@picagent/core/repositories/postgres-reverse-repository";
+import { runWithRequestActor, runWithOwnerUserId } from "@picagent/core/auth/request-actor";
+import { createModelChannelNetwork } from "@picagent/core/providers/model-channel-network";
 import { exerciseAdminUsers } from "./admin-users-contract.js";
 import { exerciseWorkspaceIsolation } from "./workspace-isolation-fixture.js";
-import { VIRAL_TYPES, VIRAL_SHORT_DRAMA_TYPES, isViralLeafType } from "../shared/viral-video.js";
+import { VIRAL_TYPES, VIRAL_SHORT_DRAMA_TYPES, isViralLeafType } from "@picagent/shared/viral-video";
 import { exerciseViralBatch } from "./viral-video-repository.js";
-import { PostgresViralVideoRepository } from "../server/repositories/postgres-viral-video-repository.js";
+import { PostgresViralVideoRepository } from "@picagent/core/repositories/postgres-viral-video-repository";
 import { verifyGenerationConcurrency } from "./image-generation-concurrency.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -13,33 +14,33 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { Client, Pool, escapeIdentifier, type PoolClient, type QueryResultRow } from "pg";
 import sharp from "sharp";
-import { defaultImageOptions } from "../shared/model-settings.js";
-import { createSuiteStudioApp } from "../server/app.js";
-import { loadPostgresConfig } from "../server/config.js";
-import { ImageEditorService } from "../server/image-editor.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import type { ListingImage, ListingJob, ListingVersion } from "../server/listing-copy.js";
-import { ModelSettings, PostgresModelSettingsRepository } from "../server/model-settings.js";
-import { backfillDefaultAdminWorkspace, runMigrations } from "../server/migrations.js";
-import { initializeServerAuth } from "../server/auth/startup.js";
-import { AuthService } from "../server/auth/auth-service.js";
-import { PostgresAuthRepository } from "../server/repositories/postgres-auth-repository.js";
-import { requestImageEditorEdit } from "../server/providers/image-editor-provider.js";
-import { PostgresImageEditorRepository } from "../server/repositories/postgres-image-editor-repository.js";
-import { PostgresLibraryRepository } from "../server/repositories/postgres-library-repository.js";
-import { PostgresTaskRepository } from "../server/repositories/postgres-task-repository.js";
-import { PostgresListingRepository } from "../server/repositories/postgres-listing-copy-repository.js";
-import { PostgresPipelineRepository } from "../server/repositories/postgres-pipeline-repository.js";
-import { PostgresReplicaRepository } from "../server/repositories/postgres-replica-repository.js";
-import { PostgresPromptRepository } from "../server/repositories/postgres-prompt-repository.js";
-import { importPromptRecordsWithPolicy, parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { PostgresPlatformRepository } from "../server/repositories/postgres-platform-repository.js";
-import { PostgresSuiteRepository } from "../server/repositories/postgres-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { waitUntil } from "../server/suite-pipeline.js";
-import type { ImageEditRequest, SuitePipelineRun } from "../server/types.js";
-import { APLUS_MODULES } from "../shared/aplus.js";
-import { resolveAplusPromptTemplate } from "../server/aplus/aplus-prompt.js";
+import { defaultImageOptions } from "@picagent/shared/model-settings";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { loadPostgresConfig } from "@picagent/core/config";
+import { ImageEditorService } from "@picagent/core/image-editor";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import type { ListingImage, ListingJob, ListingVersion } from "@picagent/core/listing-copy";
+import { ModelSettings, PostgresModelSettingsRepository } from "@picagent/core/model-settings";
+import { backfillDefaultAdminWorkspace, runMigrations } from "@picagent/core/migrations";
+import { initializeServerAuth } from "@picagent/core/auth/startup";
+import { AuthService } from "@picagent/core/auth/auth-service";
+import { PostgresAuthRepository } from "@picagent/core/repositories/postgres-auth-repository";
+import { requestImageEditorEdit } from "@picagent/core/providers/image-editor-provider";
+import { PostgresImageEditorRepository } from "@picagent/core/repositories/postgres-image-editor-repository";
+import { PostgresLibraryRepository } from "@picagent/core/repositories/postgres-library-repository";
+import { PostgresTaskRepository } from "@picagent/core/repositories/postgres-task-repository";
+import { PostgresListingRepository } from "@picagent/core/repositories/postgres-listing-copy-repository";
+import { PostgresPipelineRepository } from "@picagent/core/repositories/postgres-pipeline-repository";
+import { PostgresReplicaRepository } from "@picagent/core/repositories/postgres-replica-repository";
+import { PostgresPromptRepository } from "@picagent/core/repositories/postgres-prompt-repository";
+import { importPromptRecordsWithPolicy, parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { PostgresPlatformRepository } from "@picagent/core/repositories/postgres-platform-repository";
+import { PostgresSuiteRepository } from "@picagent/core/repositories/postgres-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { waitUntil } from "@picagent/core/suite-pipeline";
+import type { ImageEditRequest, SuitePipelineRun } from "@picagent/core/types";
+import { APLUS_MODULES } from "@picagent/shared/aplus";
+import { resolveAplusPromptTemplate } from "@picagent/core/aplus/aplus-prompt";
 
 const skip = process.env.PG_CONTRACT_TEST !== "1";
 const timestamp = "2026-01-01T00:00:00.000Z";
@@ -196,7 +197,7 @@ test("066 文案从来源方案继承归属，同键历史反推回填后仍可�
     const plans = new PostgresReverseRepository(pool);
     const legacy = await plans.createPlan("shared");
     const existing = await runWithOwnerUserId(admin, () => plans.createPlan("shared"));
-    await pool.query(await readFile("db/migrations/066_studio_workspace.sql", "utf8"));
+    await pool.query(await readFile(workspacePath("db/migrations/066_studio_workspace.sql"), "utf8"));
     for (let pass = 0; pass < 2; pass++) {
       await backfillDefaultAdminWorkspace(pool, admin);
       await runWithOwnerUserId(admin, async () => {
@@ -311,7 +312,7 @@ test("063 将历史私有记录及渠道归属配置的管理员，保留共享�
       assert.equal(await copyKey(table, columns, other.id), 0, table);
     }
     const beforeRestart = await migrationData(pool, schemas);
-    await pool.query(await readFile("db/migrations/063_workspace_ownership.sql", "utf8"));
+    await pool.query(await readFile(workspacePath("db/migrations/063_workspace_ownership.sql"), "utf8"));
     assert.equal(await auth.ensureDefaultAdmin(), adminId);
     await backfillDefaultAdminWorkspace(pool, adminId);
     assert.deepEqual(await migrationData(pool, schemas), beforeRestart);
@@ -381,7 +382,7 @@ test("030 idempotently allows commercial selling-point text on ebay and tiktok_s
     for (const row of before.rows.filter((entry) => entry.code !== "ebay" && entry.code !== "tiktok_shop")) {
       assert.doesNotMatch(row.source_note, /\[副图卖点文字规范 v1\]/);
     }
-    const migration030 = await readFile("db/migrations/030_platform_detail_selling_point_text.sql", "utf8");
+    const migration030 = await readFile(workspacePath("db/migrations/030_platform_detail_selling_point_text.sql"), "utf8");
     await pool.query(migration030);
     const after = await pool.query<{ code: string; text_strategy: string; source_note: string; updated_at: Date }>(
       "SELECT code, text_strategy, source_note, updated_at FROM suite_workbench.platform_profiles ORDER BY code",
@@ -504,7 +505,7 @@ test("029 upgrades all 16 listing-copy rules, preserves custom banned words and 
       "UPDATE suite_workbench.platform_profiles SET listing_copy_rules = $1 WHERE code = 'etsy'",
       [{ titleMaxLength: 120, maxBulletPoints: 5, supportsSearchTerms: true, searchTermsMaxBytes: 20, forbiddenWords: ["handmade claim"] }],
     );
-    const sql = await readFile("db/migrations/029_listing_copy_platform_rules_v2.sql", "utf8");
+    const sql = await readFile(workspacePath("db/migrations/029_listing_copy_platform_rules_v2.sql"), "utf8");
     await pool.query(sql);
     await pool.query(sql);
     const expected = Object.fromEntries(Object.entries(platformLimits).map(([code, [titleMaxLength, maxBulletPoints, limits]]) => [
@@ -1205,7 +1206,7 @@ test("043 and 050–053 publish all 19 A+ Markdown templates and preserve user p
     const records = await Promise.all(published.map(async ({ template, file }) => {
       assert.ok(template, file);
       const sourceFile = `prompt/normalized/${file}`;
-      const record = parseNormalizedPromptMarkdown(await readFile(sourceFile, "utf8"), sourceFile);
+      const record = parseNormalizedPromptMarkdown(await readFile(workspacePath(sourceFile), "utf8"), sourceFile);
       const versionNo = versionThreeCodes.has(record.code) ? 3 : 2;
       assert.deepEqual(template, { ...record, status: "published", versionNo, usedBy: template.usedBy });
       assert.ok(template.usedBy?.length, file);
@@ -1264,7 +1265,7 @@ test("053 fills the missing video preference and preserves configured defaults o
     const ref = { channelId: (await repository.read()).channels[0].id, modelId: "multimedia" };
     await settings.request("PATCH", path + "/preferences", { image: ref });
     await pool.query("UPDATE suite_workbench.model_settings SET state = state #- '{preferences,video}'");
-    const migration = await readFile("db/migrations/053_aplus_ai_write_tighten.sql", "utf8");
+    const migration = await readFile(workspacePath("db/migrations/053_aplus_ai_write_tighten.sql"), "utf8");
     await pool.query(migration);
     assert.deepEqual((await repository.read()).preferences, { image: ref, vision: null, video: null });
     assert.equal((await settings.request("PATCH", path + "/preferences", { video: ref })).status, 200);
@@ -1365,11 +1366,11 @@ test("PG replica repository normalizes null remark, creates replica tasks, recov
 
     // Importing unchanged replica markdown after 036 v2 seed must match published v2 without creating duplicate v3 drafts
     const composeRecord = parseNormalizedPromptMarkdown(
-      await readFile("prompt/normalized/replica-compose.md", "utf8"),
+      await readFile(workspacePath("prompt/normalized/replica-compose.md"), "utf8"),
       "prompt/normalized/replica-compose.md",
     );
     const highRecord = parseNormalizedPromptMarkdown(
-      await readFile("prompt/normalized/replica-high.md", "utf8"),
+      await readFile(workspacePath("prompt/normalized/replica-high.md"), "utf8"),
       "prompt/normalized/replica-high.md",
     );
     const imported = await prompts.importRecords([composeRecord, highRecord]);
@@ -2078,7 +2079,7 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
       "prompt/normalized/general-repair-design.md",
     ];
     const records = await Promise.all(
-      files.map(async (file) => parseNormalizedPromptMarkdown(await readFile(file, "utf8"), file)),
+      files.map(async (file) => parseNormalizedPromptMarkdown(await readFile(workspacePath(file), "utf8"), file)),
     );
     await importPromptRecordsWithPolicy(prompts, records, { publish: true });
 
@@ -3085,7 +3086,7 @@ test("037 adds source_card_id index and drops created_at index idempotently; PG 
 
 test("038 migration enforces product library and onboarding constraints, cascades, and PostgresProductCardRepository CRUD", { skip }, async () => {
   const { PostgresProductCardRepository } = await import(
-    "../server/repositories/postgres-product-card-repository.js"
+    "@picagent/core/repositories/postgres-product-card-repository"
   );
 
   await withMigratedSchemas(async ({ pool }) => {
@@ -3352,12 +3353,12 @@ test("038 migration enforces product library and onboarding constraints, cascade
 
 test("039 migration extends prompt stages, seeds product.onboarding idempotently, and supports PostgresProductOnboardingRepository", { skip }, async () => {
   const { PostgresProductCardRepository } = await import(
-    "../server/repositories/postgres-product-card-repository.js"
+    "@picagent/core/repositories/postgres-product-card-repository"
   );
   const { PostgresProductOnboardingRepository } = await import(
-    "../server/product-onboarding/index.js"
+    "@picagent/core/product-onboarding/index"
   );
-  const { importPromptRecordsWithPolicy } = await import("../server/prompt-library.js");
+  const { importPromptRecordsWithPolicy } = await import("@picagent/core/prompt-library");
 
   await withMigratedSchemas(async ({ pool }) => {
     const prompts = new PostgresPromptRepository(pool);
@@ -3374,7 +3375,7 @@ test("039 migration extends prompt stages, seeds product.onboarding idempotently
 
     // 2. source_sha256 strictly matches prompt/normalized/product-onboarding.md and import-prompts is idempotent
     const sourcePath = "prompt/normalized/product-onboarding.md";
-    const markdown = await readFile(sourcePath, "utf8");
+    const markdown = await readFile(workspacePath(sourcePath), "utf8");
     const parsedRecord = parseNormalizedPromptMarkdown(markdown, sourcePath);
     const seededRuntime = await prompts.getPublishedVersion(
       published[0].templateVersionId,
@@ -3550,7 +3551,7 @@ test("040 migration upgrades legacy 001..039 database, drops category/sku_code, 
   const { readdir } = await import("node:fs/promises");
   const path = await import("node:path");
   const { PostgresProductCardRepository } = await import(
-    "../server/repositories/postgres-product-card-repository.js"
+    "@picagent/core/repositories/postgres-product-card-repository"
   );
 
   const client = new Client({ ...loadPostgresConfig(), connectionTimeoutMillis: 10_000 });
@@ -3616,7 +3617,7 @@ test("040 migration upgrades legacy 001..039 database, drops category/sku_code, 
     } as unknown as Pool;
 
     // 1. Run migrations 001..039 only, then simulate legacy pre-040 product_cards row and legacy v1 prompt seed
-    const migrationDir = path.resolve("db/migrations");
+    const migrationDir = workspacePath("db/migrations");
     const pre040Files = (await readdir(migrationDir))
       .filter((file) => /^\d{3}_.+\.sql$/.test(file) && file < "040_")
       .sort();
@@ -3672,7 +3673,7 @@ test("040 migration upgrades legacy 001..039 database, drops category/sku_code, 
     // Verify product.onboarding v1 was upgraded in-place to the latest 6+3 prompt & sha256
     const prompts = new PostgresPromptRepository(pool);
     const sourcePath = "prompt/normalized/product-onboarding.md";
-    const parsedRecord = parseNormalizedPromptMarkdown(await readFile(sourcePath, "utf8"), sourcePath);
+    const parsedRecord = parseNormalizedPromptMarkdown(await readFile(workspacePath(sourcePath), "utf8"), sourcePath);
     const published = await prompts.listPublished("product_onboarding");
     assert.equal(published.length, 1);
     assert.equal(published[0].versionNo, 1);
@@ -3759,7 +3760,7 @@ test("055 preserves video batches and template stages on replay and recovers onl
 
     const activeIndex = await pool.query("SELECT indexdef FROM pg_indexes WHERE schemaname=$1 AND indexname='viral_video_versions_active_idx'", [schemas[0]]);
     assert.match(activeIndex.rows[0].indexdef, /WHERE .*status.*'pending'.*'running'/);
-    const migration = await readFile("db/migrations/055_viral_video_foundation.sql", "utf8");
+    const migration = await readFile(workspacePath("db/migrations/055_viral_video_foundation.sql"), "utf8");
     const before = await migrationData(pool, schemas);
     await pool.query(migration);
     await pool.query(migration);
@@ -3808,7 +3809,7 @@ test("056 publishes the 16 normalized viral video templates byte-for-byte and pr
       assert.equal(published.length, stage === "viral_video_type_rule" ? 13 : 1);
       for (const item of published) {
         const path = "prompt/normalized/" + item.code.replaceAll(".", "-") + ".md";
-        const record = parseNormalizedPromptMarkdown(await readFile(path, "utf8"), path);
+        const record = parseNormalizedPromptMarkdown(await readFile(workspacePath(path), "utf8"), path);
         const template = await prompts.getPublishedVersion(item.templateVersionId, stage);
         assert.deepEqual(template, { ...record, versionNo: 1, status: "published", usedBy: item.usedBy });
         records.push(record);
@@ -3831,14 +3832,14 @@ test("056 publishes the 16 normalized viral video templates byte-for-byte and pr
 
 test("057 seeds match memory and replay preserves edits and soft deletion", { skip }, async () => {
   await withMigratedSchemas(async ({pool}) => {
-    const { builtinHooks } = await import("../server/viral-video/hook-seeds.js");
+    const { builtinHooks } = await import("@picagent/core/viral-video/hook-seeds");
     const repo = new PostgresViralVideoRepository(pool);
     const seeds = await repo.listHooks("all", null, 50);
     assert.deepEqual(seeds.map(({ createdAt, ...row }) => row), builtinHooks.map(({ createdAt, ...row }) => row));
     const [edited, removed] = seeds;
     await repo.updateHook(edited.id, {name:"管理员修改"});
     assert.ok(await repo.deleteHook(removed.id));
-    const sql = await readFile("db/migrations/057_viral_video_hook_seeds.sql","utf8");
+    const sql = await readFile(workspacePath("db/migrations/057_viral_video_hook_seeds.sql"),"utf8");
     await pool.query(sql);
     await pool.query(sql);
     assert.equal((await repo.getHook(edited.id))?.name, "管理员修改");
@@ -3848,7 +3849,7 @@ test("057 seeds match memory and replay preserves edits and soft deletion", { sk
 });
 
 test("达人种子与内存一致，重放保留预设维护结果", { skip }, async () => {
-  const { creatorSeeds } = await import("../server/viral-video/creator-seeds.js");
+  const { creatorSeeds } = await import("@picagent/core/viral-video/creator-seeds");
   await withMigratedSchemas(async ({ pool }) => {
     const repo = new PostgresViralVideoRepository(pool);
     const query = { scope: "system" as const, market: null, afterId: null, afterTime: null, limit: 50 };
@@ -3865,7 +3866,7 @@ test("达人种子与内存一致，重放保留预设维护结果", { skip }, a
     await repo.deleteCreator(initial[0].id);
     await pool.query("UPDATE suite_workbench.viral_video_creators SET name='已编辑',external_image_url=$2 WHERE id=$1",
       [initial[1].id, "/viral-video/creators/portrait-2.svg"]);
-    await pool.query(await readFile("db/migrations/058_viral_video_creator_seeds.sql", "utf8"));
+    await pool.query(await readFile(workspacePath("db/migrations/058_viral_video_creator_seeds.sql"), "utf8"));
     assert.equal(await repo.getCreator(initial[0].id), null);
     const edited = await repo.getCreator(initial[1].id);
     assert.equal(edited?.name, "已编辑");
@@ -3911,7 +3912,7 @@ test("爆款视频批次提交、版本写入和重出在 PG 中保持原子性"
 async function loadTicket10Seeds(pool: Pool) {
   await pool.query("DELETE FROM suite_workbench.viral_video_hooks");
   await pool.query("DELETE FROM suite_workbench.viral_video_creators");
-  await pool.query(await readFile("tests/fixtures/viral-video-ticket-10-seeds.sql", "utf8"));
+  await pool.query(await readFile(workspacePath("tests/fixtures/viral-video-ticket-10-seeds.sql"), "utf8"));
 }
 
 test("059 upgrades legacy media and summaries, preserving uploaded and non-builtin records on replay", { skip }, async () => {
@@ -3936,7 +3937,7 @@ test("059 upgrades legacy media and summaries, preserving uploaded and non-built
         is_builtin=(id <> $3), source_kind=CASE WHEN id=$4 THEN 'personal_upload' ELSE source_kind END
         WHERE id=$1`, [seed.id, summary, customCreator.id, personal.id]);
     }
-    const migration = await readFile("db/migrations/059_viral_video_real_seeds.sql", "utf8");
+    const migration = await readFile(workspacePath("db/migrations/059_viral_video_real_seeds.sql"), "utf8");
     await pool.query(migration);
     for (const seed of hooks) {
       const row = await repo.getHook(seed.id);
@@ -3972,13 +3973,13 @@ test("059 upgrades legacy media and summaries, preserving uploaded and non-built
 });
 
 test("060 upgrades Ticket 10 defaults and preserves admin edits across replays", { skip }, async () => {
-  const { builtinHooks } = await import("../server/viral-video/hook-seeds.js");
-  const { creatorSeeds } = await import("../server/viral-video/creator-seeds.js");
+  const { builtinHooks } = await import("@picagent/core/viral-video/hook-seeds");
+  const { creatorSeeds } = await import("@picagent/core/viral-video/creator-seeds");
   await withMigratedSchemas(async ({ pool, schemas }) => {
     const repo = new PostgresViralVideoRepository(pool);
     const query = { scope: "system" as const, market: null, afterId: null, afterTime: null, limit: 50 };
-    const upgrade = await readFile("db/migrations/060_viral_video_vertical_hooks_and_creators.sql", "utf8");
-    const mediaUpgrade = await readFile("db/migrations/059_viral_video_real_seeds.sql", "utf8");
+    const upgrade = await readFile(workspacePath("db/migrations/060_viral_video_vertical_hooks_and_creators.sql"), "utf8");
+    const mediaUpgrade = await readFile(workspacePath("db/migrations/059_viral_video_real_seeds.sql"), "utf8");
     await loadTicket10Seeds(pool);
     await pool.query(mediaUpgrade);
     await pool.query(upgrade);

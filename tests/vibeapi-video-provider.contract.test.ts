@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { afterEach, test, type TestContext } from "node:test";
 import { Agent } from "undici";
-import { createPublicUrlDispatcher } from "../server/providers/public-url-network.js";
-import { VibeApiVideoProvider } from "../server/providers/vibeapi-video-provider.js";
+import { createPublicUrlDispatcher } from "@picagent/core/providers/public-url-network";
+import { VibeApiVideoProvider } from "@picagent/core/providers/vibeapi-video-provider";
 
 const bytes = Buffer.alloc(40);
 bytes.write("ftypisom", 4);

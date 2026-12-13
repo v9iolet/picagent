@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import sharp from "sharp";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { parsePromptMarkdown } from "../server/prompt-library.js";
-import type { LlmClient } from "../server/types.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { parsePromptMarkdown } from "@picagent/core/prompt-library";
+import type { LlmClient } from "@picagent/core/types";
 
 test("retired single-phase POST /api/suites/:id/plan returns 410 without calling LLM", async () => {
   const suites = new MemorySuiteRepository();

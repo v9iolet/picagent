@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID, scryptSync } from "node:crypto";
 import test from "node:test";
-import { AuthService, isSecureRequest, loadAuthServiceOptionsFromEnv, type AuthServiceOptions, type LoginInput } from "../server/auth/auth-service.js";
-import { generateCaptchaCode, hashCaptchaCode, renderCaptchaSvg } from "../server/auth/captcha.js";
-import { hashPassword, verifyPassword } from "../server/auth/password.js";
-import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
+import { AuthService, isSecureRequest, loadAuthServiceOptionsFromEnv, type AuthServiceOptions, type LoginInput } from "@picagent/core/auth/auth-service";
+import { generateCaptchaCode, hashCaptchaCode, renderCaptchaSvg } from "@picagent/core/auth/captcha";
+import { hashPassword, verifyPassword } from "@picagent/core/auth/password";
+import { MemoryAuthRepository } from "@picagent/core/repositories/memory-auth-repository";
 
 const credentials = { username: "operator", password: "test password", captchaCode: " ab2z ", ipAddress: "127.0.0.1" };
 const start = Date.UTC(2026, 0, 1);

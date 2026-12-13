@@ -1,19 +1,19 @@
 import { strict as assert } from "node:assert";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { errorMessages } from "../server/api-errors.js";
-import { parseNormalizedPromptMarkdown, type PromptTemplateRuntime } from "../server/prompt-library.js";
-import { buildReplicaPromptUserContent, DashScopeLlmClient } from "../server/providers/dashscope-llm-client.js";
+import { errorMessages } from "@picagent/core/api-errors";
+import { parseNormalizedPromptMarkdown, type PromptTemplateRuntime } from "@picagent/core/prompt-library";
+import { buildReplicaPromptUserContent, DashScopeLlmClient } from "@picagent/core/providers/dashscope-llm-client";
 import {
   analyzeReplicaPrompts,
   buildReplicaPromptInput,
   parseAndValidateReplicaPromptOutput,
   ReplicaPromptError,
   resolveReplicaPromptTemplate,
-} from "../server/replica/replica-prompt.js";
-import { buildReplicaRolePrefix, resolveReplicaCloneLevel } from "../server/replica/replica-pipeline.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import type { LlmClient, ReplicaPromptLlmInput } from "../server/types.js";
+} from "@picagent/core/replica/replica-prompt";
+import { buildReplicaRolePrefix, resolveReplicaCloneLevel } from "@picagent/core/replica/replica-pipeline";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import type { LlmClient, ReplicaPromptLlmInput } from "@picagent/core/types";
 
 async function loadTemplate(cloneLevel: "compose" | "high"): Promise<PromptTemplateRuntime> {
   const path = cloneLevel === "compose" ? "prompt/normalized/replica-compose.md" : "prompt/normalized/replica-high.md";

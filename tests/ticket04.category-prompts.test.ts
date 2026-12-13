@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryCategoryPromptRepository } from "../server/repositories/memory-category-prompt-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import type { PlanSnapshot } from "../server/types.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryCategoryPromptRepository } from "@picagent/core/repositories/memory-category-prompt-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import type { PlanSnapshot } from "@picagent/core/types";
 
 const image = Buffer.from("fake-image");
 
@@ -37,7 +37,7 @@ async function fixture(outputFor: (category: string, count: number) => unknown, 
   await plans.appendRevision(snapshot);
   const categoryRequests = new MemoryCategoryPromptRepository();
   let calls = 0;
-  const inputs: Array<Parameters<NonNullable<import("../server/types.js").LlmClient["generateCategoryPrompt"]>>[0]> = [];
+  const inputs: Array<Parameters<NonNullable<import("@picagent/core/types").LlmClient["generateCategoryPrompt"]>>[0]> = [];
   const app = createSuiteStudioApp({ repository, storage, promptRepository: prompts, planRepository: plans, categoryPromptRepository: categoryRequests, llmClient: { provider: "fake", model: "qwen-test", isFake: true, async generatePlan() { return {}; }, async generateCategoryPrompt(input) { calls += 1; inputs.push(input); return outputFor(input.categoryCode, input.requestedCount); } } });
   return { app, suite, snapshot, template: published, categoryRequests, inputs, get calls() { return calls; } };
 }

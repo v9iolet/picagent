@@ -1,10 +1,10 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { createSuiteStudioApp } from "../server/app.js";
-import { ok } from "../server/api-response.js";
-import { decodeMultipartFilename, dispatchInputImageUpload, parseMultipartFile } from "../server/multipart.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { ok } from "@picagent/core/api-response";
+import { decodeMultipartFilename, dispatchInputImageUpload, parseMultipartFile } from "@picagent/api/multipart";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 test("decodes UTF-8 multipart filenames sent through a latin1 header parser", () => {
   const mojibakeHeader = Buffer.from("耳机1.jpg", "utf8").toString("latin1");

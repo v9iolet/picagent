@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import type { ViralVideoRepository } from "../server/repositories/viral-video-repository.js";
+import type { ViralVideoRepository } from "@picagent/core/repositories/viral-video-repository";
 
 export async function exerciseViralBatch(repo: ViralVideoRepository, suiteId: string, withImage: boolean) {
   const batch = { suiteId, inputSnapshot: { durationSeconds: 10 }, productCardSnapshot: null,

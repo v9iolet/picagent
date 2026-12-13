@@ -3,9 +3,9 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { resolveModelArchiveMode } from "../server/prompt-archive.js";
-import { DashScopeLlmClient } from "../server/providers/dashscope-llm-client.js";
-import { GptImageProvider } from "../server/providers/gpt-image-provider.js";
+import { resolveModelArchiveMode } from "@picagent/core/prompt-archive";
+import { DashScopeLlmClient } from "@picagent/core/providers/dashscope-llm-client";
+import { GptImageProvider } from "@picagent/core/providers/gpt-image-provider";
 
 const visionBytes = Buffer.from("vision-bytes");
 const sourceBytes = Buffer.from("source-image");

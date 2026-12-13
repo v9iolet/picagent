@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { defaultVideoOptions } from "../shared/model-settings.js";
-import { buildVideoSubmitBody, renderVideoPromptPlaceholders } from "../server/providers/video-protocol.js";
+import { defaultVideoOptions } from "@picagent/shared/model-settings";
+import { buildVideoSubmitBody, renderVideoPromptPlaceholders } from "@picagent/core/providers/video-protocol";
 
 function request(model: string) {
   const baseUrl = "https://gateway.example";

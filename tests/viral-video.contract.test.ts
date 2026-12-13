@@ -1,20 +1,20 @@
 import { createServer, get } from "node:http";
 import { PassThrough } from "node:stream";
 import { once } from "node:events";
-import { writeResponse } from "../server/http/write-response.js";
+import { writeResponse } from "@picagent/api/http/write-response";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { buffer } from "node:stream/consumers";
 import test from "node:test";
-import { createSuiteStudioApp } from "../server/app.js";
-import { storageRangeResponse } from "../server/http/storage-range.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { storageRangeResponse } from "@picagent/api/http/storage-range";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import { exerciseViralBatch } from "./viral-video-repository.js";
-import { parseViralPlatformRatio, validateViralVideoForm, VIRAL_DURATION_PRESETS, VIRAL_MARKET_DEFAULT_LANGUAGE, type ViralVideoForm } from "../shared/viral-video.js";
+import { parseViralPlatformRatio, validateViralVideoForm, VIRAL_DURATION_PRESETS, VIRAL_MARKET_DEFAULT_LANGUAGE, type ViralVideoForm } from "@picagent/shared/viral-video";
 
 test("市场默认语言、平台比例与批次提交边界", () => {
   assert.deepEqual(VIRAL_MARKET_DEFAULT_LANGUAGE, { china: "zh-Hans", north_america: "en", europe: "en",
@@ -167,7 +167,7 @@ for (const disconnect of ["client", "storage"] as const) {
 test("MinIO 仅请求选中的字节并原样返回可读流", async () => {
   const { Readable } = await import("node:stream");
   const { Client } = await import("minio");
-  const { MinioStorage } = await import("../server/storage/minio-storage.js");
+  const { MinioStorage } = await import("@picagent/core/storage/minio-storage");
   const stream = Readable.from([Buffer.alloc(1024)]);
   class FakeMinio extends Client {
     override async statObject(_bucket: string, key: string) {

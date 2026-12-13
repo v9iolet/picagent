@@ -9,7 +9,7 @@ import {
   type AplusPlanInputSummary,
   validateAplusModuleCodes,
   validateAplusSizePresets,
-} from "../shared/aplus.js";
+} from "@picagent/shared/aplus";
 
 test("A+ 默认选中前六个模块，顺序与规格一致", () => {
   assert.equal(APLUS_MODULES.length, 16);

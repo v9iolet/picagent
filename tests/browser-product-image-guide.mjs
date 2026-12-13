@@ -1,17 +1,17 @@
-// Run with: npx tsx --test tests/browser-product-image-guide.mjs (offline, no DB or external API calls).
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-product-image-guide.mjs (offline, no DB or external API calls).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryReplicaRepository } from "../server/repositories/memory-replica-repository.js";
-import { MemoryReverseRepository } from "../server/repositories/memory-reverse-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryReplicaRepository } from "@picagent/core/repositories/memory-replica-repository";
+import { MemoryReverseRepository } from "@picagent/core/repositories/memory-reverse-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 const RULE_1 = "1.可上传同一商品的多视角原图，帮助 AI 更准确还原商品细节。";
 const RULE_2 = "2.最多支持 6 张图片，第一张将作为主图重点参考，建议选择角度最全的一张。";

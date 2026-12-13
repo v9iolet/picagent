@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import sharp from "sharp";
-import { createSuiteStudioApp } from "../server/app.js";
-import { ImageEditorService, type ImageEditorRepository } from "../server/image-editor.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import { parseNormalizedPromptMarkdown, parsePromptMarkdown } from "../server/prompt-library.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPlatformRepository } from "../server/repositories/memory-platform-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { waitUntil } from "../server/suite-pipeline.js";
-import type { PipelineRepository, PromptRepository, SuiteRepository, TaskRepository } from "../server/types.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { ImageEditorService, type ImageEditorRepository } from "@picagent/core/image-editor";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { parseNormalizedPromptMarkdown, parsePromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPlatformRepository } from "@picagent/core/repositories/memory-platform-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { waitUntil } from "@picagent/core/suite-pipeline";
+import type { PipelineRepository, PromptRepository, SuiteRepository, TaskRepository } from "@picagent/core/types";
 
 export async function verifyGenerationConcurrency(repository: SuiteRepository, tasks: TaskRepository,
   pipelines: PipelineRepository, prompts: PromptRepository, editorRepository: ImageEditorRepository) {
@@ -25,7 +25,7 @@ export async function verifyGenerationConcurrency(repository: SuiteRepository, t
   }, storage, async () => source);
   for (const name of ["aplus-plan", "aplus-module-hero", "aplus-image"]) {
     const file = `prompt/normalized/${name}.md`;
-    const [version] = await prompts.importRecords([parseNormalizedPromptMarkdown(await readFile(file, "utf8"), file)]);
+    const [version] = await prompts.importRecords([parseNormalizedPromptMarkdown(await readFile(new URL("../" + file, import.meta.url), "utf8"), file)]);
     await prompts.publishVersion(version.templateVersionId);
   }
   const [base] = await prompts.importRecords(parsePromptMarkdown("### 产品图转干净产品底图返修提示词\n\n```plain\n白底精修\n```", "prompt.md"));

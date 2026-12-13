@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ApiHttpError, deleteJson, getJson, patchJson, postJson, putJson, setUnauthorizedHandler, suiteApi } from "../src/api/client.js";
+import { ApiHttpError, deleteJson, getJson, patchJson, postJson, putJson, setUnauthorizedHandler, suiteApi } from "@picagent/web/api/client.ts";
 
 test("JSON 方法保留请求体、JSON 头和调用方的幂等键", async t => {
   const requests: RequestInit[] = [];

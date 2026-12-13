@@ -3,20 +3,20 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { chromium } from "playwright";
-import { createSuiteStudioApp } from "../server/app.js";
-import { ImageEditorService, MemoryImageEditorRepository } from "../server/image-editor.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import { ModelSettings } from "../server/model-settings.js";
-import { parsePromptMarkdown } from "../server/prompt-library.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryReverseRepository } from "../server/repositories/memory-reverse-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { seedDemoShowcase } from "../server/seed-demo.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { readZipEntries } from "../server/zip.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { ModelSettings } from "@picagent/core/model-settings";
+import { parsePromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryReverseRepository } from "@picagent/core/repositories/memory-reverse-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { seedDemoShowcase } from "@picagent/core/seed-demo";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { readZipEntries } from "@picagent/core/zip";
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -98,8 +98,8 @@ async function startTestServer() {
     imageEditorApi,
   });
 
-  const distDir = path.resolve("dist");
-  const publicDir = path.resolve("public");
+  const distDir = path.resolve("apps/web/dist");
+  const publicDir = path.resolve("apps/web/public");
 
   const readStatic = async (pathname) => {
     const clean = pathname === "/" ? "/index.html" : pathname;

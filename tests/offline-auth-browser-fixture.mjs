@@ -1,10 +1,10 @@
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { AuthService, loadAuthServiceOptionsFromEnv } from "../server/auth/auth-service.js";
-import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { AuthService, loadAuthServiceOptionsFromEnv } from "@picagent/core/auth/auth-service";
+import { MemoryAuthRepository } from "@picagent/core/repositories/memory-auth-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 export async function fixture(t, deps = {}, cacheDir = "node_modules/.vite-browser-auth") {
   let time = Date.now();

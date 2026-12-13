@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { startPolling } from "../src/hooks/usePolling.js";
+import { startPolling } from "@picagent/web/hooks/usePolling.ts";
 
 class Visibility extends EventTarget {
   hidden = false;

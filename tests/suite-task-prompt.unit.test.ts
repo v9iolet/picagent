@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { PURE_WHITE_MAIN_IMAGE_REQUIREMENTS } from "../shared/platform-main-background.js";
-import { applyStyleOverrideToPrompt } from "../shared/workbench-delivery.js";
+import { PURE_WHITE_MAIN_IMAGE_REQUIREMENTS } from "@picagent/shared/platform-main-background";
+import { applyStyleOverrideToPrompt } from "@picagent/shared/workbench-delivery";
 import {
   buildProviderImagePrompt,
   composeSuiteTaskPrompt,
   materializeCategoryPlanItems,
-} from "../server/suite-task-prompt.js";
-import type { CategoryPromptRequest, PlanSnapshot } from "../server/types.js";
+} from "@picagent/core/suite-task-prompt";
+import type { CategoryPromptRequest, PlanSnapshot } from "@picagent/core/types";
 
 test("buildProviderImagePrompt strips safety/fact/non-white platform boilerplate while preserving positive directives", () => {
   const detailFinal = composeSuiteTaskPrompt({

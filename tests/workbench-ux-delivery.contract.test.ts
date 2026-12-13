@@ -1,17 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import sharp from "sharp";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { ImageEditorService, MemoryImageEditorRepository } from "../server/image-editor.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import { MemoryReverseRepository } from "../server/repositories/memory-reverse-repository.js";
-import { MemoryListingRepository } from "../server/listing-copy.js";
-import { seedDemoShowcase } from "../server/seed-demo.js";
-import { readZipEntries } from "../server/zip.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { MemoryReverseRepository } from "@picagent/core/repositories/memory-reverse-repository";
+import { MemoryListingRepository } from "@picagent/core/listing-copy";
+import { seedDemoShowcase } from "@picagent/core/seed-demo";
+import { readZipEntries } from "@picagent/core/zip";
 
 async function tinyPng(color: { r: number; g: number; b: number }): Promise<Buffer> {
   return sharp({ create: { width: 32, height: 32, channels: 4, background: { ...color, alpha: 1 } } }).png().toBuffer();
@@ -518,7 +518,7 @@ test("changing task params while an attempt is reserved cannot change the dispat
 });
 
 test("a tier-only image model dispatches the selected tier without pixel conversion", async (t) => {
-  const { ModelSettings } = await import("../server/model-settings.js");
+  const { ModelSettings } = await import("@picagent/core/model-settings");
   const settings = new ModelSettings({
     read: async () => ({ channels: [{ id: "tier-channel", name: "档位渠道", protocol: "openai-compatible", baseUrl: "https://example.test/v1", apiKey: "dummy-tier-key", models: [{ id: "custom-image", capabilities: ["image"], imageOptions: { sizes: ["1K", "2K"], aspectRatios: ["1:1", "3:4"], sizeMode: "tier" } }] }], preferences: { image: { channelId: "tier-channel", modelId: "custom-image" }, vision: null, video: null } }),
     update: async () => { throw new Error("not used"); },

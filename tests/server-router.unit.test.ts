@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fail } from "../server/api-errors.js";
-import { dataOf, ok } from "../server/api-response.js";
-import { createRouter, decodeParam, requireIdempotencyKey } from "../server/http/router.js";
+import { fail } from "@picagent/core/api-errors";
+import { dataOf, ok } from "@picagent/core/api-response";
+import { createRouter, decodeParam, requireIdempotencyKey } from "@picagent/api/http/router";
 
 test("template routes split the query and decode each captured segment once", async () => {
   const router = createRouter();

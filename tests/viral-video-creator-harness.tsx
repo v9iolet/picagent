@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { CreatorMarket, CreatorView } from "../shared/viral-video-creators";
-import { CreatorSelectorSection } from "../src/features/viral-video/creators/CreatorSelectorSection";
+import type { CreatorMarket, CreatorView } from "@picagent/shared/viral-video-creators";
+import { CreatorSelectorSection } from "@picagent/web/features/viral-video/creators/CreatorSelectorSection.tsx";
 
 function Harness() {
   const [market, setMarket] = useState<CreatorMarket>("china");

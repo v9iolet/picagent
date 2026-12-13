@@ -1,8 +1,8 @@
 import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { HookLibraryPanel } from "../../src/features/viral-video/hooks/HookLibraryPanel";
-import { HookReferenceField } from "../../src/features/viral-video/hooks/HookReferenceField";
-import type { HookView } from "../../shared/viral-video-hooks";
+import { HookLibraryPanel } from "@picagent/web/features/viral-video/hooks/HookLibraryPanel.tsx";
+import { HookReferenceField } from "@picagent/web/features/viral-video/hooks/HookReferenceField.tsx";
+import type { HookView } from "@picagent/shared/viral-video-hooks";
 
 function Example() {
   const [visible, setVisible] = useState(false);

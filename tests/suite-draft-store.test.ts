@@ -6,8 +6,8 @@ import {
   LAST_SUITE_STORAGE_KEY,
   SUITE_WORKSPACE_STORAGE_KEY,
   type StorageLike,
-} from "../src/components/suite-studio/suite-draft-store";
-import { initialConfig, type Config } from "../src/components/suite-studio/studio";
+} from "@picagent/web/components/suite-studio/suite-draft-store.ts";
+import { initialConfig, type Config } from "@picagent/web/components/suite-studio/studio.ts";
 
 function createMemoryStorage(initial: Record<string, string> = {}): StorageLike & { data: Map<string, string> } {
   const data = new Map<string, string>(Object.entries(initial));

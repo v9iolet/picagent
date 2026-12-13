@@ -1,8 +1,8 @@
-// Run with: npx tsx --test tests/browser-selling-point-layouts.mjs
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-selling-point-layouts.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
+import { createServer } from "./offline-vite.mjs";
 
 test("商品套图：选择视觉风格、管理九套版式、缩减张数并提交", async (t) => {
   const vite = await createServer({

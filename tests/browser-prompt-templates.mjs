@@ -1,22 +1,22 @@
-// Run with: npx tsx --test tests/browser-prompt-templates.mjs (no DB, credentials, or external requests).
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-prompt-templates.mjs (no DB, credentials, or external requests).
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
 import {
   importPromptRecordsWithPolicy,
   isNormalizedPromptMarkdown,
   parseNormalizedPromptMarkdown,
   resolvePromptTemplateUsedBy,
-} from "../server/prompt-library.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { APLUS_MODULES } from "../shared/aplus.js";
+} from "@picagent/core/prompt-library";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { APLUS_MODULES } from "@picagent/shared/aplus";
 
 function createPromptBackedLibrary(prompts) {
   const base = new MemoryLibraryRepository();

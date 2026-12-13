@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createEmailSender } from "../server/auth/email-sender.js";
+import { createEmailSender } from "@picagent/core/auth/email-sender";
 
 test("production requires both Resend settings and never logs a code", async t => {
   const log = t.mock.method(console, "info", () => {});

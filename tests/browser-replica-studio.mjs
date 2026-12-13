@@ -1,26 +1,26 @@
-// Run with: npx tsx --test tests/browser-replica-studio.mjs (offline, no DB or external API calls).
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-replica-studio.mjs (offline, no DB or external API calls).
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createServer } from "vite";
+import { createServer } from "./offline-vite.mjs";
 import { chromium } from "playwright";
-import { createSuiteStudioApp } from "../server/app.js";
-import { ImageEditorService, MemoryImageEditorRepository } from "../server/image-editor.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryReplicaRepository } from "../server/repositories/memory-replica-repository.js";
-import { MemoryReverseRepository } from "../server/repositories/memory-reverse-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { readZipEntries } from "../server/zip.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryReplicaRepository } from "@picagent/core/repositories/memory-replica-repository";
+import { MemoryReverseRepository } from "@picagent/core/repositories/memory-reverse-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { readZipEntries } from "@picagent/core/zip";
 
 async function offlineReplicaStudio(t, gates = {}) {
-  const sampleProduct = await readFile("public/assets/gan65-product.jpg");
-  const sampleResult = await readFile("public/assets/tokyo-desk-v3.jpg");
+  const sampleProduct = await readFile("apps/web/public/assets/gan65-product.jpg");
+  const sampleResult = await readFile("apps/web/public/assets/tokyo-desk-v3.jpg");
 
   const repository = new MemorySuiteRepository();
   const storage = new MemoryStorage();
@@ -319,17 +319,17 @@ test("爆品图复刻：路由重定向、配置栏交互、结果区单卡与�
   await page.getByRole("button", { name: "移除参考图 bad.txt" }).click();
 
   // 4. Upload 1st reference image -> button enabled (1张), duplicate rejected, 2nd reference enables styleUnified
-  await refInput.setInputFiles("public/assets/gan65-product.jpg");
+  await refInput.setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await page.getByRole("button", { name: "一键复刻（1张）", exact: true }).waitFor();
   assert.equal(await submitBtn.isDisabled(), false);
 
   // Duplicate check
-  await refInput.setInputFiles("public/assets/gan65-product.jpg");
+  await refInput.setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await page.getByText(/已去重忽略重复参考图/).waitFor();
   assert.equal(await page.locator("[data-ref-item]").count(), 1);
 
   // Upload 2nd distinct reference image
-  await refInput.setInputFiles("public/assets/tokyo-desk-v3.jpg");
+  await refInput.setInputFiles("apps/web/public/assets/tokyo-desk-v3.jpg");
   await page.getByRole("button", { name: "一键复刻（2张）", exact: true }).waitFor();
   assert.equal(await page.locator("[data-ref-item]").count(), 2);
 
@@ -346,8 +346,8 @@ test("爆品图复刻：路由重定向、配置栏交互、结果区单卡与�
   // 5. Product images: local upload only (no resource library picker button) -> hides warning
   assert.equal(await page.getByRole("button", { name: "从资源库选择", exact: true }).count(), 0);
   await page.getByLabel("上传产品原图", { exact: true }).setInputFiles([
-    "public/assets/gan65-product-tight.jpg",
-    "public/assets/tokyo-desk-v3.jpg",
+    "apps/web/public/assets/gan65-product-tight.jpg",
+    "apps/web/public/assets/tokyo-desk-v3.jpg",
   ]);
   await noProductWarn.waitFor({ state: "hidden" });
   assert.equal(await page.locator("[data-product-item]").count(), 2);
@@ -644,7 +644,7 @@ test("爆品图复刻：失败单卡展示错误原因并支持单卡重新生�
   });
 
   await page.goto(url + "create/replica");
-  await page.getByLabel("上传参考图", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+  await page.getByLabel("上传参考图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await page.getByRole("button", { name: "一键复刻（1张）", exact: true }).click();
   await page.waitForURL(/\/create\/replica\?suite=[^&]+/);
 
@@ -735,7 +735,7 @@ test("爆品图复刻：无产品图风格示意角标尺寸正常且 /reverse/:
   });
 
   await page.goto(url + "create/replica");
-  await page.getByLabel("上传参考图", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+  await page.getByLabel("上传参考图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await page.getByText("未上传产品图，结果仅作风格示意", { exact: true }).waitFor({ state: "visible" });
 
   await page.getByRole("button", { name: "一键复刻（1张）", exact: true }).click();
@@ -800,8 +800,8 @@ test("爆品图复刻：切换功能保留草稿（参考图、产品图、顺�
 
   // Upload 2 reference images, fill remarks, and reorder (move 2nd to 1st)
   const refInput = page.getByLabel("上传参考图", { exact: true });
-  await refInput.setInputFiles("public/assets/gan65-product.jpg");
-  await refInput.setInputFiles("public/assets/tokyo-desk-v3.jpg");
+  await refInput.setInputFiles("apps/web/public/assets/gan65-product.jpg");
+  await refInput.setInputFiles("apps/web/public/assets/tokyo-desk-v3.jpg");
   await page.getByRole("button", { name: "一键复刻（2张）", exact: true }).waitFor();
 
   await page.getByLabel("单张参考要求 1", { exact: true }).fill("参考图一局部要求");
@@ -812,8 +812,8 @@ test("爆品图复刻：切换功能保留草稿（参考图、产品图、顺�
   // Upload 2 local product images and reorder so 2nd is 1st
   assert.equal(await page.getByRole("button", { name: "从资源库选择", exact: true }).count(), 0);
   await page.getByLabel("上传产品原图", { exact: true }).setInputFiles([
-    "public/assets/gan65-product-tight.jpg",
-    "public/assets/tokyo-desk-v3.jpg",
+    "apps/web/public/assets/gan65-product-tight.jpg",
+    "apps/web/public/assets/tokyo-desk-v3.jpg",
   ]);
   assert.equal(await page.locator("[data-product-item]").count(), 2);
   await page.getByRole("button", { name: "左移产品图 tokyo-desk-v3.jpg", exact: true }).click();
@@ -924,7 +924,7 @@ test("爆品图复刻：进行中批次切换功能后自动恢复并继续轮�
 
   try {
     await page.goto(url + "create/replica");
-    await page.getByLabel("上传参考图", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+    await page.getByLabel("上传参考图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
     await page.getByLabel("统一复刻要求", { exact: true }).fill("提交后应清空的草稿");
     await page.getByRole("button", { name: "一键复刻（1张）", exact: true }).click();
     await page.waitForURL(/\/create\/replica\?suite=[^&]+/);
@@ -1016,8 +1016,8 @@ test("爆品图复刻：进行中批次切换功能后自动恢复并继续轮�
 
 test("爆品图复刻：配置栏最小宽度下参考图条目与产品图条目不溢出边框", async (t) => {
   const { url, page } = await offlineReplicaStudio(t);
-  const sampleBytes = await readFile("public/assets/gan65-product.jpg");
-  const sampleBytes2 = await readFile("public/assets/tokyo-desk-v3.jpg");
+  const sampleBytes = await readFile("apps/web/public/assets/gan65-product.jpg");
+  const sampleBytes2 = await readFile("apps/web/public/assets/tokyo-desk-v3.jpg");
 
   // 750px viewport triggers @media (max-width: 1000px) -> config panel hits its 265px minimum width
   await page.setViewportSize({ width: 750, height: 900 });
@@ -1115,7 +1115,7 @@ test("爆品图复刻：提交请求在途时切到套图页，返回后不抢�
 
   try {
     await page.goto(url + "create/replica");
-    await page.getByLabel("上传参考图", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+    await page.getByLabel("上传参考图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
     await page.getByLabel("统一复刻要求", { exact: true }).fill("在途提交应清空草稿");
 
     const createResponsePromise = page.waitForResponse(
@@ -1208,15 +1208,15 @@ test("爆品图复刻：刷新页面后恢复已选参考图、产品图、顺�
 
   // Upload 2 reference images, fill per-image remarks, reorder (2nd -> 1st)
   const refInput = page.getByLabel("上传参考图", { exact: true });
-  await refInput.setInputFiles("public/assets/gan65-product.jpg");
-  await refInput.setInputFiles("public/assets/tokyo-desk-v3.jpg");
+  await refInput.setInputFiles("apps/web/public/assets/gan65-product.jpg");
+  await refInput.setInputFiles("apps/web/public/assets/tokyo-desk-v3.jpg");
   await page.getByRole("button", { name: "一键复刻（2张）", exact: true }).waitFor();
   await page.getByLabel("单张参考要求 1", { exact: true }).fill("参考图一保持光影");
   await page.getByLabel("单张参考要求 2", { exact: true }).fill("参考图二顶部留白");
   await page.getByRole("button", { name: "上移参考图 2", exact: true }).click();
 
   // Upload 1 local product image and wait until reading/persisting completes (submit enabled)
-  await page.getByLabel("上传产品原图", { exact: true }).setInputFiles("public/assets/gan65-product-tight.jpg");
+  await page.getByLabel("上传产品原图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product-tight.jpg");
   const submitBtn = page.getByRole("button", { name: "一键复刻（2张）", exact: true });
   await page.waitForFunction(() => {
     const btn = Array.from(document.querySelectorAll("button")).find((el) =>
@@ -1313,7 +1313,7 @@ test("爆品图复刻：刷新页面后恢复已选参考图、产品图、顺�
   assert.equal(await page.getByRole("button", { name: "一键复刻（0张）", exact: true }).isDisabled(), true);
 
   // Upload a draft and clear via "＋ 新建复刻" -> reload stays empty & IDB stays empty
-  await page.getByLabel("上传参考图", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+  await page.getByLabel("上传参考图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await page.getByRole("button", { name: "一键复刻（1张）", exact: true }).waitFor();
   assert.equal(await readIdbBlobCount(), 1);
   await page.getByRole("button", { name: "＋ 新建复刻", exact: true }).click();
@@ -1335,8 +1335,8 @@ test("爆品图复刻：旧草稿中的资源库产品图刷新后自动忽略�
   await page.getByRole("heading", { name: "爆品图复刻", level: 2, exact: true }).waitFor();
 
   // Upload 1 reference + 1 local product
-  await page.getByLabel("上传参考图", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
-  await page.getByLabel("上传产品原图", { exact: true }).setInputFiles("public/assets/gan65-product-tight.jpg");
+  await page.getByLabel("上传参考图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
+  await page.getByLabel("上传产品原图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product-tight.jpg");
   assert.equal(await page.locator("[data-product-item]").count(), 1);
 
   await page.waitForFunction(() => {
@@ -1386,7 +1386,7 @@ test("爆品图复刻：旧草稿中的资源库产品图刷新后自动忽略�
   await fallbackPage.goto(url + "create/replica");
   await fallbackPage.getByRole("heading", { name: "爆品图复刻", level: 2, exact: true }).waitFor();
 
-  await fallbackPage.getByLabel("上传参考图", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+  await fallbackPage.getByLabel("上传参考图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await fallbackPage.getByLabel("统一复刻要求", { exact: true }).fill("无 IndexedDB 仍可正常填写");
   await fallbackPage.getByRole("button", { name: "一键复刻（1张）", exact: true }).waitFor();
   assert.equal(

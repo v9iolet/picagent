@@ -1,21 +1,21 @@
-// Run with: npx tsx --test tests/browser-agent-home.mjs (offline, no DB or external API calls).
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-agent-home.mjs (offline, no DB or external API calls).
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
 import {
   MemoryProductOnboardingRepository,
   PRODUCT_ONBOARDING_SCHEMA_VERSION,
-} from "../server/product-onboarding/index.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+} from "@picagent/core/product-onboarding/index";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 async function seedOnboardingPromptRepository() {
   const prompts = new MemoryPromptRepository();
@@ -275,7 +275,7 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
   assert.equal(await page.locator(".home-pending-txt").count(), 0);
 
   // 3. Upload 1 supplier image + 1 valid .txt through the "+" menu -> start onboarding
-  const imgPath = path.resolve("public/assets/gan65-product.jpg");
+  const imgPath = path.resolve("apps/web/public/assets/gan65-product.jpg");
   const validTxt = {
     name: "supplier-spec.txt",
     mimeType: "text/plain",

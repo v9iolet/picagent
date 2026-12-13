@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildPlanUserContent, DashScopeLlmClient } from "../server/providers/dashscope-llm-client.js";
-import type { PlatformProfile } from "../server/types.js";
+import { buildPlanUserContent, DashScopeLlmClient } from "@picagent/core/providers/dashscope-llm-client";
+import type { PlatformProfile } from "@picagent/core/types";
 
 test("builds a multimodal planning message with the actual image bytes", () => {
   const content = buildPlanUserContent({

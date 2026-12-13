@@ -1,17 +1,17 @@
-// Run with: npx tsx --test tests/browser-generation-history.mjs (offline, in-memory only)
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-generation-history.mjs (offline, in-memory only)
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
-const PHOTO_PATH = "public/assets/gan65-product.jpg";
+const PHOTO_PATH = "apps/web/public/assets/gan65-product.jpg";
 
 async function offlineHistoryFixture(t, { interceptApi } = {}) {
   const sample = await readFile(PHOTO_PATH);

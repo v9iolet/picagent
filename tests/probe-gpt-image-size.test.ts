@@ -5,7 +5,7 @@ import test from "node:test";
 const probe = "scripts/probe-gpt-image-size.ts";
 
 test("probe reports missing PG configuration without exposing values", () => {
-  const run = spawnSync(process.execPath, ["--import", "tsx", probe, "--dry-run"], {
+  const run = spawnSync(process.execPath, ["--conditions=development", "--import", "tsx", probe, "--dry-run"], {
     encoding: "utf8", env: { ...process.env, DOTENV_CONFIG_QUIET: "true", PG_HOST: "", PG_PASSWORD: "sensitive-placeholder" },
   });
   assert.equal(run.status, 1);
@@ -24,7 +24,7 @@ test("high-res dry-run lists only the three authorized pixel sizes and sends no 
         apiKey: "fixture-secret", models: [{id: model, capabilities: ["image"]}]}]
     }}]});
     globalThis.fetch = () => process.exit(90);`;
-  const run = spawnSync(process.execPath, ["--import", "tsx", "--import", `data:text/javascript,${encodeURIComponent(preview)}`, probe, "--case-set", "high-res", "--dry-run"], {
+  const run = spawnSync(process.execPath, ["--conditions=development", "--import", "tsx", "--import", `data:text/javascript,${encodeURIComponent(preview)}`, probe, "--case-set", "high-res", "--dry-run"], {
     encoding: "utf8", env: { ...process.env, DOTENV_CONFIG_QUIET: "true", PG_HOST: "localhost", PG_PORT: "5432",
       PG_USER: "test", PG_DATABASE: "test", PG_PASSWORD: "test" },
   });

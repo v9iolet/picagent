@@ -1,15 +1,15 @@
-// Run with: npx tsx --test tests/browser-product-library.mjs (offline, no DB or external API calls).
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-product-library.mjs (offline, no DB or external API calls).
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { PRODUCT_CARD_NO_EXTRA_ACCESSORIES_TEXT } from "../shared/product-card.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { PRODUCT_CARD_NO_EXTRA_ACCESSORIES_TEXT } from "@picagent/shared/product-card";
 
 async function startOfflineProductLibraryApp(t) {
   const repository = new MemorySuiteRepository();
@@ -168,8 +168,8 @@ test("ProductLibraryPage full lifecycle: clean layout + InfoTip, flat form + on-
   assert.equal(await createModal.isVisible(), true, "Escape must close only InfoTip, keeping create modal open");
 
   // Upload 2 supplier images
-  const imgA = path.resolve("public/assets/gan65-product.jpg");
-  const imgB = path.resolve("public/assets/tokyo-desk-v3.jpg");
+  const imgA = path.resolve("apps/web/public/assets/gan65-product.jpg");
+  const imgB = path.resolve("apps/web/public/assets/tokyo-desk-v3.jpg");
   await createModal.locator('input[type="file"]').setInputFiles([imgA, imgB]);
   await createModal.locator(".pc-supplier-card").nth(1).waitFor({ state: "visible" });
   assert.equal(await createModal.locator(".pc-supplier-card").count(), 2);

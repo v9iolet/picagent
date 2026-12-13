@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { authLink, isPreviewPath } from "../src/context/auth-navigation.js";
+import { authLink, isPreviewPath } from "@picagent/web/context/auth-navigation.ts";
 
 test("返回预览与退出登录共用常规页面规则，资源深链接和管理入口回首页", () => {
   for (const path of ["/", "/create/suite", "/create/replica", "/create/viral-video", "/create/aplus",

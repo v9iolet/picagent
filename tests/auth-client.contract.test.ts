@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { authApi } from "../src/api/auth.js";
-import { ApiHttpError } from "../src/api/http.js";
+import { authApi } from "@picagent/web/api/auth.ts";
+import { ApiHttpError } from "@picagent/web/api/http.ts";
 
 test("邮箱发码客户端按用途提交图形码，保留服务端返回的剩余冷却秒数", async t => {
   const input = { purpose: "bind_email" as const, email: "designer@example.test", captchaId: "challenge", captchaCode: "ABCD" };

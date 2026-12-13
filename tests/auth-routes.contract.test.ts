@@ -1,17 +1,17 @@
 import { seedVersions } from "./workspace-isolation-fixture.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSuiteStudioApp, type AppResponse } from "../server/app.js";
-import { AuthService, loadAuthServiceOptionsFromEnv } from "../server/auth/auth-service.js";
-import { authRequestMeta, trustProxyFromEnv, type ConnectionMeta } from "../server/auth/request-meta.js";
-import { dispatchJsonRequest } from "../server/http/json-request.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import { ImageEditorService, MemoryImageEditorRepository } from "../server/image-editor.js";
-import { dispatchInputImageUpload } from "../server/multipart.js";
-import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createSuiteStudioApp, type AppResponse } from "@picagent/api/app";
+import { AuthService, loadAuthServiceOptionsFromEnv } from "@picagent/core/auth/auth-service";
+import { authRequestMeta, trustProxyFromEnv, type ConnectionMeta } from "@picagent/core/auth/request-meta";
+import { dispatchJsonRequest } from "@picagent/api/http/json-request";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
+import { dispatchInputImageUpload } from "@picagent/api/multipart";
+import { MemoryAuthRepository } from "@picagent/core/repositories/memory-auth-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const listingUpload = "/api/listing-copies/draft/input-images";

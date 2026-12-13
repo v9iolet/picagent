@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { DETAIL_CATEGORIES } from "../shared/suite-categories.js";
-import { PRODUCT_ONBOARDING_SCHEMA_VERSION } from "../server/product-onboarding/index.js";
-import { emptyProductCardFields } from "../shared/product-card.js";
+import { DETAIL_CATEGORIES } from "@picagent/shared/suite-categories";
+import { PRODUCT_ONBOARDING_SCHEMA_VERSION } from "@picagent/core/product-onboarding/index";
+import { emptyProductCardFields } from "@picagent/shared/product-card";
 
 export const productName = "随行杯 A";
 
@@ -40,7 +40,7 @@ export async function startGateway(t) {
     if (previous === undefined) delete process.env.MODEL_ALLOW_PRIVATE_BASE_URL;
     else process.env.MODEL_ALLOW_PRIVATE_BASE_URL = previous;
   });
-  const image = await readFile("public/assets/gan65-product.jpg");
+  const image = await readFile("apps/web/public/assets/gan65-product.jpg");
   const calls = [];
   const server = createServer(async (req, res) => {
     try {

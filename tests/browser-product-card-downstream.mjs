@@ -1,28 +1,28 @@
-// Run with: npx tsx --test tests/browser-product-card-downstream.mjs (offline, no DB or external API calls).
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-product-card-downstream.mjs (offline, no DB or external API calls).
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryProductOnboardingRepository } from "../server/product-onboarding/index.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryCategoryPromptRepository } from "../server/repositories/memory-category-prompt-repository.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryReplicaRepository } from "../server/repositories/memory-replica-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { DETAIL_CATEGORIES } from "../shared/suite-categories.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryProductOnboardingRepository } from "@picagent/core/product-onboarding/index";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryCategoryPromptRepository } from "@picagent/core/repositories/memory-category-prompt-repository";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryReplicaRepository } from "@picagent/core/repositories/memory-replica-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { DETAIL_CATEGORIES } from "@picagent/shared/suite-categories";
 
 async function startOfflineDownstreamApp(t) {
-  const sampleProduct = await readFile("public/assets/gan65-product.jpg");
-  const sampleRef = await readFile("public/assets/tokyo-desk-v3.jpg");
-  const sampleTight = await readFile("public/assets/gan65-product-tight.jpg");
+  const sampleProduct = await readFile("apps/web/public/assets/gan65-product.jpg");
+  const sampleRef = await readFile("apps/web/public/assets/tokyo-desk-v3.jpg");
+  const sampleTight = await readFile("apps/web/public/assets/gan65-product-tight.jpg");
 
   const promptRepository = new MemoryPromptRepository();
   for (const name of [
@@ -423,7 +423,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   await detailDialog.waitFor({ state: "detached" });
 
   // Locally upload 1 product photo, fill 1 supplemental sentence, enable listing copy, and generate
-  await configPanel.getByLabel("上传商品原图").setInputFiles("public/assets/gan65-product.jpg");
+  await configPanel.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await configPanel.locator(".ss-thumb").first().waitFor();
   await configPanel
     .getByRole("textbox", { name: "商品卖点与生成要求" })
@@ -571,8 +571,8 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
 
   // Reference & product upload areas remain untouched and strictly local upload
   assert.equal(await replicaPanel.getByRole("button", { name: "从资源库选择" }).count(), 0);
-  await replicaPanel.getByLabel("上传参考图", { exact: true }).setInputFiles("public/assets/tokyo-desk-v3.jpg");
-  await replicaPanel.getByLabel("上传产品原图", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+  await replicaPanel.getByLabel("上传参考图", { exact: true }).setInputFiles("apps/web/public/assets/tokyo-desk-v3.jpg");
+  await replicaPanel.getByLabel("上传产品原图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await replicaPanel.getByLabel("商品信息").fill("主打黑金商务桌面配色");
   await replicaPanel.getByRole("button", { name: "一键复刻（1张）", exact: true }).click();
 
@@ -610,7 +610,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   await configPanel.getByRole("button", { name: /选择商品信息卡/ }).waitFor();
   assert.equal(await configPanel.locator("[data-selected-product-card-bar]").count(), 0);
 
-  await configPanel.getByLabel("上传商品原图").setInputFiles("public/assets/gan65-product.jpg");
+  await configPanel.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await configPanel.locator(".ss-thumb").first().waitFor();
   await configPanel
     .getByRole("textbox", { name: "商品卖点与生成要求" })
@@ -633,8 +633,8 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   await replicaPanel.getByRole("heading", { name: "商品信息（选填）", exact: true }).waitFor();
   assert.equal(await replicaPanel.locator("[data-selected-product-card-bar]").count(), 0);
 
-  await replicaPanel.getByLabel("上传参考图", { exact: true }).setInputFiles("public/assets/tokyo-desk-v3.jpg");
-  await replicaPanel.getByLabel("上传产品原图", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+  await replicaPanel.getByLabel("上传参考图", { exact: true }).setInputFiles("apps/web/public/assets/tokyo-desk-v3.jpg");
+  await replicaPanel.getByLabel("上传产品原图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await replicaPanel.getByLabel("商品信息").fill("纯手填测试商品：不锈钢手冲壶 600ml");
   await replicaPanel.getByRole("button", { name: "一键复刻（1张）", exact: true }).click();
 

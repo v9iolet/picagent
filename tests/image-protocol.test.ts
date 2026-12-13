@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after, before, type TestContext } from "node:test";
 import sharp from "sharp";
-import { errorMessages } from "../server/api-errors.js";
-import { GptImageProvider, ImageUrlDownloadError } from "../server/providers/gpt-image-provider.js";
-import { detectImageProtocol, imageEndpoint } from "../server/providers/image-protocol.js";
-import type { ImageEditRequest } from "../server/types.js";
-import { defaultImageOptions, resolveImageSize } from "../shared/model-settings.js";
+import { errorMessages } from "@picagent/core/api-errors";
+import { GptImageProvider, ImageUrlDownloadError } from "@picagent/core/providers/gpt-image-provider";
+import { detectImageProtocol, imageEndpoint } from "@picagent/core/providers/image-protocol";
+import type { ImageEditRequest } from "@picagent/core/types";
+import { defaultImageOptions, resolveImageSize } from "@picagent/shared/model-settings";
 
 const workspace = "https://ws-8odv4ivlr01vkob5.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
 const proxy = "https://relay.example.test";

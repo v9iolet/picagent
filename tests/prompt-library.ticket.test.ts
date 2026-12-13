@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { createSuiteStudioApp } from "../server/app.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
 import {
   importPromptRecordsWithPolicy,
   isNormalizedPromptMarkdown,
@@ -9,11 +9,11 @@ import {
   parsePromptMarkdown,
   resolvePromptTemplateUsedBy,
   validateDynamicInput,
-} from "../server/prompt-library.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import type { ImageEditRequest, ImageProvider } from "../server/types.js";
+} from "@picagent/core/prompt-library";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import type { ImageEditRequest, ImageProvider } from "@picagent/core/types";
 
 const png1x1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 
@@ -241,13 +241,13 @@ test("replica_prompt normalized templates parse applicability.cloneLevel, publis
   );
   assert.equal("body" in response.body.data[0], false);
 
-  const migrationSql = await readFile("db/migrations/032_replica_prompt_templates.sql", "utf8");
+  const migrationSql = await readFile(new URL("../db/migrations/032_replica_prompt_templates.sql", import.meta.url), "utf8");
   assert.match(migrationSql, /'replica_prompt'/);
   assert.match(migrationSql, /'replica\.compose'/);
   assert.match(migrationSql, /'replica\.high'/);
   assert.match(migrationSql, /'cloneLevel'/);
 
-  const migrationV2Sql = await readFile("db/migrations/036_replica_prompt_templates_v2.sql", "utf8");
+  const migrationV2Sql = await readFile(new URL("../db/migrations/036_replica_prompt_templates_v2.sql", import.meta.url), "utf8");
   assert.match(migrationV2Sql, /'replica\.compose'/);
   assert.match(migrationV2Sql, /'replica\.high'/);
   assert.match(migrationV2Sql, /replica-v2:/);
