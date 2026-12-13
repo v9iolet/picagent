@@ -1,11 +1,23 @@
-/* Keep legacy styles unlayered. Omit Preflight until the last page migrates. */
-@layer legacy, theme, base, components, utilities;
-@import "tailwindcss/theme.css" layer(theme);
-@import "tailwindcss/utilities.css" layer(utilities);
+@import "tailwindcss";
+
+@layer base {
+  * { border-color: var(--pa-border); }
+  body {
+    font: 13px/1.45 var(--pa-font-sans);
+    color: var(--foreground);
+    background: var(--background);
+    -webkit-font-smoothing: antialiased;
+  }
+  button:not(:disabled) { cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: .55; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  h1, h2, h3, h4 { font-weight: 600; }
+}
 
 @layer theme {
   :root {
-    /* Shared workbench tokens also used by the legacy studio pages. */
+    --accent: var(--pa-accent);
+    --bg: var(--pa-bg);
     --pa-topbar-h: 52px;
     --pa-rail-w: 56px;
     --pa-bg: #FAFAFA;

@@ -1,3 +1,4 @@
+import { RouteState } from "./RouteState";
 import { Button } from "../components/shadcn/button";
 import { lazy, Suspense, useEffect } from "react";
 import {
@@ -9,7 +10,7 @@ import { AppShell } from "../components/AppShell";
 import { AppConfigProvider } from "../context/AppConfigContext";
 import { useAuth } from "../context/AuthContext";
 import { isPreviewPath, sanitizeNextPath } from "../context/auth-navigation";
-import { DraftBoundary, DraftStoresProvider } from "../context/DraftBoundary";
+import { DraftBoundary } from "../context/DraftBoundary";
 import { draftScope } from "../lib/draft-scope";
 import {
   authSearch, boardSearch, canvasSearch, emptySearch, homeSearch, librarySearch, loginSearch,
@@ -32,7 +33,7 @@ const ReversePage = lazy(() => import("../pages/ReversePage").then(module => ({ 
 const AdminUsersPage = lazy(() => import("../pages/AdminUsersPage"));
 const LoginPage = lazy(() => import("../pages/LoginPage").then(module => ({ default: module.LoginPage })));
 
-const loading = <main className="pa-route-state" role="status">正在加载页面…</main>;
+const loading = <RouteState loading>正在加载页面…</RouteState>;
 const root = createRootRouteWithContext<{ auth: ApiAuthSession }>()({
   component: RootLayout,
 });
@@ -96,7 +97,7 @@ const workspace = createRoute({
 function WorkspaceLayout() {
   const { auth } = workspace.useRouteContext();
   return <AppConfigProvider key={draftScope(auth)}>
-    <DraftStoresProvider><Outlet /></DraftStoresProvider>
+    <Outlet />
   </AppConfigProvider>;
 }
 

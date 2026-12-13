@@ -27,7 +27,7 @@ import {
 } from "../product-card-picker/types";
 
 export type Counts = Record<SuiteCategoryGroupCode, number>;
-export interface Config extends ListingConfig {
+export type Config = ListingConfig & {
   aspectRatio: string;
   size: string;
   mode: "smart" | "custom";

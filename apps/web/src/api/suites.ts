@@ -39,8 +39,8 @@ export const suiteApi = {
   list() {
     return getJson<ApiSuite[]>("/api/suites");
   },
-  listCanvases() {
-    return getJson<ApiSuite[]>("/api/suites?view=canvas");
+  listCanvases(signal?: AbortSignal) {
+    return getJson<ApiSuite[]>("/api/suites?view=canvas", { signal });
   },
   get(id: string) {
     return getJson<ApiSuite>(`/api/suites/${encodeURIComponent(id)}`);

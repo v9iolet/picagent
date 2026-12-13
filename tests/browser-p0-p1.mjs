@@ -149,50 +149,50 @@ async function run() {
   try {
     // Compose board (/suites/:suiteId/board): AppShell intact, three-lane layout, style override drawer, before/after compare
     await page.goto(`${baseUrl}/suites/${seeded.suiteId}/board`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".wb-style-card");
-    assert.equal(await page.locator(".pa-rail-item").count(), 6, "Board page must share AppShell rail");
+    await page.waitForSelector("[data-testid=global-style]");
+    assert.equal(await page.locator("[aria-label=主导航] a").count(), 6, "Board page must share AppShell rail");
 
     // Tidy layout and click a task node -> must highlight lineage without snapping back
     await page.getByRole("button", { name: "一键整理布局" }).click();
-    await page.locator(".wb-task-card:not(.wb-edit-child-card)").first().click();
-    assert.ok((await page.locator(".wb-card.is-lineage-active").count()) >= 2, "Selecting task node must highlight lineage");
+    await page.locator("[data-testid=task-card][data-derived=false]").first().click();
+    assert.ok((await page.locator("article[data-lineage=active]").count()) >= 2, "Selecting task node must highlight lineage");
 
     // Open style override drawer and save override
-    await page.locator(".wb-style-card .wb-link-button").click();
-    await page.waitForSelector(".wb-style-drawer");
-    await page.locator(".wb-style-field textarea").fill("高对比度极简暗金科技影棚光效");
+    await page.locator("[data-testid=global-style] button").click();
+    await page.waitForSelector("dialog[aria-labelledby]:has-text('画布风格覆盖')");
+    await page.locator("dialog[aria-labelledby] textarea").fill("高对比度极简暗金科技影棚光效");
     await page.getByRole("button", { name: "保存画布风格覆盖" }).click();
-    await page.waitForSelector(".wb-card-state.is-override");
+    await page.waitForSelector("[data-overridden=true]");
 
     // Open edit-child card preview -> Before/After split slider lightbox
-    await page.locator(".wb-edit-child-card .wb-output-image").click();
-    await page.waitForSelector(".ba-compare-stage");
-    assert.ok(await page.locator(".ba-handle").isVisible(), "Edit child lightbox must show Before/After slider");
+    await page.locator("[data-testid=task-card][data-derived=true] [data-testid=task-preview]").click();
+    await page.waitForSelector("[data-testid=compare-stage]");
+    assert.ok(await page.locator("[role=slider][aria-label=编辑前后对比滑块]").isVisible(), "Edit child lightbox must show Before/After slider");
     await page.keyboard.press("Escape");
 
     // Open Konva image editor -> local contrast preview toggle without mutating snapshot contract
-    await page.locator(".wb-task-card:not(.wb-edit-child-card) .wb-card-edit").first().click();
-    await page.waitForSelector(".wb-editor-modal");
-    await page.locator(".wb-editor-tools button", { hasText: "添加文本" }).click();
+    await page.locator("[data-testid=task-card][data-derived=false] [data-testid=edit-image]").first().click();
+    await page.waitForSelector("dialog[aria-label=图片编辑器]");
+    await page.locator("[data-testid=editor-tools] button", { hasText: "添加文本" }).click();
     assert.ok(await page.getByRole("button", { name: "深色预览" }).isVisible(), "Text preview contrast toggle must be visible");
     await page.getByRole("button", { name: "浅色预览" }).click();
     await page.getByRole("button", { name: "关闭图片编辑器" }).click();
 
     // Delivery Gallery view: exits ReactFlow, storefront + grid toggle, read-only, ZIP download works
     await page.getByRole("tab", { name: "成品展示板" }).click();
-    await page.waitForSelector(".dg-root");
+    await page.waitForSelector("[aria-label=成品交付视图]");
     assert.equal(await page.locator(".react-flow").count(), 0, "Gallery mode must be decoupled from ReactFlow");
-    assert.ok(await page.locator(".dg-shelf-hero").isVisible(), "Storefront preview hero must render");
-    assert.ok(await page.locator(".dg-long-canvas").isVisible(), "Detail seamless long canvas must render");
+    assert.ok(await page.locator("[aria-label=主图轮播预览]").isVisible(), "Storefront preview hero must render");
+    assert.ok(await page.locator("[data-testid=detail-stream]").isVisible(), "Detail seamless long canvas must render");
     await page.getByText("冻结提示词快照（只读）").click();
-    const galleryText = await page.locator(".dg-root").innerText();
+    const galleryText = await page.locator("[aria-label=成品交付视图]").innerText();
     assert.match(galleryText, /编辑终版/, "Merged edit-final badge must appear in delivery view");
     assert.match(galleryText, /模板版本/, "Delivery inspector must display template version");
     assert.doesNotMatch(galleryText, /单卡生成|保存提示词|编辑图片/, "Delivery view must remain strictly read-only");
 
     // Switch to grouped grid view
     await page.getByRole("tab", { name: "分组网格清单" }).click();
-    await page.waitForSelector(".dg-grid-view");
+    await page.waitForSelector("[data-testid=delivery-grid]");
 
     // Verify ZIP download endpoint from browser context
     const zipResponse = await page.request.get(`${baseUrl}/api/suites/${seeded.suiteId}/delivery/export`);
@@ -202,13 +202,13 @@ async function run() {
 
     // ReversePage: Unified AppShell, read-only archive banner, prompt viewer, no write entry points
     await page.goto(`${baseUrl}/reverse/${seeded.reversePlanId}`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".reverse-layout");
-    await page.waitForSelector(".reverse-summary-pills");
-    assert.equal(await page.locator(".pa-rail-item").count(), 6, "ReversePage must share AppShell rail");
-    const upgradeBanner = page.locator(".reverse-upgrade-banner");
+    await page.waitForSelector("[data-testid=reverse-plan]");
+    await page.waitForSelector("[aria-label=视觉结构与真值边界摘要]");
+    assert.equal(await page.locator("[aria-label=主导航] a").count(), 6, "ReversePage must share AppShell rail");
+    const upgradeBanner = page.locator("[data-testid=upgrade-banner]");
     assert.ok(await upgradeBanner.isVisible(), "ReversePage must display read-only upgrade banner");
     assert.ok(await upgradeBanner.locator('a[href="/create/replica"]').isVisible(), "Upgrade banner must link to /create/replica");
-    assert.ok(await page.locator(".reverse-summary-pills").isVisible(), "ReversePage must show summary pills");
+    assert.ok(await page.locator("[aria-label=视觉结构与真值边界摘要]").isVisible(), "ReversePage must show summary pills");
     const promptTextarea = page.locator("textarea[readonly]");
     assert.ok(await promptTextarea.isVisible(), "Read-only prompt textarea must be visible");
     assert.ok((await promptTextarea.inputValue()).trim().length > 0, "Read-only prompt textarea must be non-empty");
@@ -219,12 +219,12 @@ async function run() {
     // ImageAssetsPage (/assets): Unified AppShell, image-only gallery, single click updates inspector
     await page.goto(`${baseUrl}/assets`, { waitUntil: "networkidle" });
     await page.getByRole("main", { name: "图片库" }).waitFor();
-    assert.equal(await page.locator(".pa-rail-item").count(), 6, "ImageAssetsPage must share AppShell rail");
+    assert.equal(await page.locator("[aria-label=主导航] a").count(), 6, "ImageAssetsPage must share AppShell rail");
 
     // PromptTemplatesPage (/templates): Unified AppShell, stage filter, compact template cards + draft lifecycle
     await page.goto(`${baseUrl}/templates`, { waitUntil: "networkidle" });
     await page.waitForSelector('[data-testid="template-card"]');
-    assert.equal(await page.locator(".pa-rail-item").count(), 6, "PromptTemplatesPage must share AppShell rail");
+    assert.equal(await page.locator("[aria-label=主导航] a").count(), 6, "PromptTemplatesPage must share AppShell rail");
     const filterText = await page.getByRole("region", { name: "模板筛选" }).innerText();
     assert.match(filterText, /执行阶段/, "Template page must show execution stage filter");
     assert.match(filterText, /爆品图反推/, "Template stage filter must include reverse_prompt");
@@ -242,7 +242,7 @@ async function run() {
     // ModelSettingsPage: Unified AppShell intact
     await page.goto(`${baseUrl}/settings`, { waitUntil: "networkidle" });
     await page.getByRole("main", { name: "配置" }).waitFor();
-    assert.equal(await page.locator(".pa-rail-item").count(), 6, "ModelSettingsPage must share AppShell rail");
+    assert.equal(await page.locator("[aria-label=主导航] a").count(), 6, "ModelSettingsPage must share AppShell rail");
 
     assert.deepEqual(errors, [], `No uncaught page errors expected, got: ${errors.join("; ")}`);
     console.log("PASS: All P0 & P1 Playwright E2E assertions succeeded.");

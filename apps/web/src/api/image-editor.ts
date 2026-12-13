@@ -14,11 +14,11 @@ export const imageEditorApi = {
   translateImageTexts(body: { targetLanguage: string; items: Array<{ id: string; text: string }>; preserveBrandTerms?: boolean }) {
     return postJson<{ targetLanguage: string; translations: Array<{ id: string; originalText: string; translatedText: string }>; model: string; channelName: string | null }>("/api/image-editor/translate-text", body);
   },
-  imageEditorCapabilities() {
-    return getJson<{ provider: { name: string; version: string; capabilitiesVersion: string; channel?: ModelChannelSnapshot } | null; capabilities: Record<string, boolean>; outpaintRatios?: OutpaintRatio[] }>("/api/image-editor/capabilities");
+  imageEditorCapabilities(signal?: AbortSignal) {
+    return getJson<{ provider: { name: string; version: string; capabilitiesVersion: string; channel?: ModelChannelSnapshot } | null; capabilities: Record<string, boolean>; outpaintRatios?: OutpaintRatio[] }>("/api/image-editor/capabilities", { signal });
   },
-  getImageEditDraft(sessionId: string, sourceVersionId: string) {
-    return getJson<{ sessionId: string; operations: Array<Record<string, unknown>>; summary: string; productInputs: ApiImageEditProductInput[] }>(`/api/image-editor/sessions/${encodeURIComponent(sessionId)}?sourceVersionId=${encodeURIComponent(sourceVersionId)}`);
+  getImageEditDraft(sessionId: string, sourceVersionId: string, signal?: AbortSignal) {
+    return getJson<{ sessionId: string; operations: Array<Record<string, unknown>>; summary: string; productInputs: ApiImageEditProductInput[] }>(`/api/image-editor/sessions/${encodeURIComponent(sessionId)}?sourceVersionId=${encodeURIComponent(sourceVersionId)}`, { signal });
   },
   uploadImageEditRestoreInput(sessionId: string, sourceVersionId: string, file: File) {
     const body = new FormData();

@@ -1,13 +1,13 @@
+import { RouteState } from "./RouteState";
 import { lazy, Suspense } from "react";
 import { AuthProvider } from "../context/AuthContext";
-import "./App.css";
 
 // Fetch the router and its validators while the session request is in flight.
 const SessionRouter = lazy(() => import("./SessionRouter"));
 
 export function App() {
   return <AuthProvider>
-    <Suspense fallback={<main className="pa-route-state" role="status">正在验证登录状态…</main>}>
+    <Suspense fallback={<RouteState loading>正在验证登录状态…</RouteState>}>
       <SessionRouter />
     </Suspense>
   </AuthProvider>;

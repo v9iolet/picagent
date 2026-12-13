@@ -18,7 +18,7 @@ test("编辑已提交但回包丢失时，原样点击复用子卡，改动提�
     else await route.fulfill({ response });
   });
   for (const changePrompt of [false, true]) {
-    await page.locator(".wb-task-card:not(.wb-edit-child-card) .wb-card-edit").click();
+    await page.locator("[data-testid=task-card][data-derived=false] [data-testid=edit-image]").click();
     const area = dialog.getByLabel("调整要求");
     await area.fill("浅蓝色背景");
     const lost = page.waitForEvent("requestfailed", (request) => request.url().endsWith("/submit"));

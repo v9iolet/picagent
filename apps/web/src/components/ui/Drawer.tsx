@@ -29,15 +29,15 @@ export function Drawer({
       onClose={onClose}
       dismissDisabled={dismissDisabled}
       closeOnBackdrop={closeOnBackdrop}
-      backdropClassName={`pa-drawer-backdrop ${backdropClassName}`}
-      className={`pa-drawer ${className}`}
+      backdropClassName={`justify-items-end p-0 ${backdropClassName}`}
+      className={`flex h-full max-w-[460px] flex-col rounded-none ${className}`}
     >
-      <header>
+      <header className="flex shrink-0 items-start justify-between border-b p-5 [&_h2]:text-lg [&_h2]:font-semibold [&_span]:text-muted-foreground">
         <div>
           {eyebrow && <span>{eyebrow}</span>}
           <SheetTitle id={titleId ?? id}>{title}</SheetTitle>
         </div>
-        <SheetClose aria-label={closeLabel} disabled={dismissDisabled}><Icon name="x" /></SheetClose>
+        <SheetClose className="grid size-8 place-items-center rounded-md hover:bg-muted" aria-label={closeLabel} disabled={dismissDisabled}><Icon name="x" /></SheetClose>
       </header>
       {children}
     </ModalFrame>

@@ -62,15 +62,15 @@ export function AppShell({
 
   const tone = guest ? "preview" : statusTone;
   return (
-    <div className={cn("pa-shell min-h-screen bg-background text-foreground", fullHeight ? "pa-shell-full h-screen overflow-hidden" : "h-screen overflow-y-auto", className)}>
+    <div className={cn("min-h-screen bg-background text-foreground", fullHeight && "h-dvh min-h-0 overflow-hidden", className)}>
       <header className="fixed inset-x-0 top-0 z-40 grid h-(--pa-topbar-h) grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-0 border-b border-solid border-border bg-card pr-4">
         <div className="flex min-w-0 items-center gap-4">
-          <Link className="pa-brand flex h-(--pa-topbar-h) shrink-0 items-center gap-2 px-4 text-sm" to="/" onClick={linkTo} title="PicAgent 首页">
+          <Link className="flex h-(--pa-topbar-h) shrink-0 items-center gap-2 px-4 text-sm" to="/" onClick={linkTo} title="PicAgent 首页">
             <BrandLogo size={26} />
             <strong>PicAgent</strong>
           </Link>
           <Separator orientation="vertical" />
-          <nav className="pa-breadcrumbs flex min-w-0 gap-2 text-muted-foreground" aria-label="面包屑">
+          <nav className="flex min-w-0 gap-2 text-muted-foreground" aria-label="面包屑">
             {crumbs.map(({ label, ...link }, index) => (
               <span className="flex min-w-0 items-center gap-2" key={index}>
                 {index > 0 && <span className="text-input" aria-hidden="true">/</span>}
@@ -81,7 +81,7 @@ export function AppShell({
           </nav>
         </div>
         <div>{centerSlot}</div>
-        <div className="pa-topbar-right flex min-w-0 items-center justify-end gap-2.5">
+        <div className="flex min-w-0 items-center justify-end gap-2.5">
           {rightSlot}
           <Badge variant={tone === "running" ? "warning" : tone === "error" ? "destructive" : "secondary"}
             className="h-7 min-w-0 gap-1.5 rounded-full px-3" role="status" title={guest ? undefined : statusText}>
@@ -101,8 +101,8 @@ export function AppShell({
       <aside className="fixed bottom-0 left-0 top-(--pa-topbar-h) z-35 flex w-(--pa-rail-w) flex-col items-center gap-1 overflow-y-auto border-0 border-r border-solid border-border bg-card py-2.5" aria-label="主导航">
         {navItems.map(item => (
           <Link key={item.key} to={item.to} className={cn(
-            "pa-rail-item flex min-h-12 w-11 flex-col items-center justify-center gap-1 rounded-md text-[11px] font-medium transition-colors [&_svg]:size-[18px]!",
-            activeNav === item.key ? "is-active bg-primary text-primary-foreground!" : "text-muted-foreground! hover:bg-muted hover:text-foreground!",
+            "flex min-h-12 w-11 flex-col items-center justify-center gap-1 rounded-md text-[11px] font-medium transition-colors [&_svg]:size-[18px]!",
+            activeNav === item.key ? "bg-primary text-primary-foreground!" : "text-muted-foreground! hover:bg-muted hover:text-foreground!",
           )} aria-current={activeNav === item.key ? "page" : undefined}
             activeOptions={{ exact: true }} onClick={linkTo} title={item.key === "users" ? "用户管理" : item.label}>
             <Icon name={item.icon} />
@@ -110,7 +110,7 @@ export function AppShell({
           </Link>
         ))}
       </aside>
-      <div className={cn("ml-(--pa-rail-w) min-h-screen min-w-0 pt-(--pa-topbar-h)", fullHeight && "pa-content-full flex h-screen flex-col overflow-hidden")}>
+      <div className={cn("ml-(--pa-rail-w) min-h-screen min-w-0 pt-(--pa-topbar-h)", fullHeight && "flex h-dvh min-h-0 flex-col overflow-hidden")}>
         {auth?.authEnabled && auth.authenticated && (activeNav === "home" || activeNav === "create") &&
           <MissingModelNotice required={activeNav === "home" ? ["vision"]
             : pathname.startsWith("/create/viral-video") ? ["vision", "video"] : ["vision", "image"]} />}

@@ -4,6 +4,10 @@ import { ApiHttpError } from "../api/http";
 import type { DraftScope } from "./draft-scope";
 
 export const queryKeys = {
+  canvases: (scope: DraftScope) => ["canvases", scope] as const,
+  canvas: (scope: DraftScope, id: string) => ["canvas", scope, id] as const,
+  reverse: (scope: DraftScope, id: string) => ["reverse", scope, id] as const,
+  editor: (scope: DraftScope, taskId: string, versionId: string) => ["editor", scope, taskId, versionId] as const,
   history: (scope: DraftScope, origin: string) => ["history", scope, origin] as const,
   historyPages: (scope: DraftScope, origin: string, keyword: string) => [...queryKeys.history(scope, origin), "pages", keyword] as const,
   latestSuite: (scope: DraftScope) => [...queryKeys.history(scope, "suite_studio"), "latest"] as const,

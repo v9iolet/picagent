@@ -155,75 +155,75 @@ async function run() {
   try {
     // Workbench Compose Board: MiniMap, filter strip, custom task modal, smart batch button, batch param sync, version compare modal
     await page.goto(`${baseUrl}/suites/${seeded.suiteId}/board`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".wb-filter-strip");
+    await page.waitForSelector("[aria-label=画布卡片筛选]");
     assert.ok(await page.locator(".react-flow__minimap").isVisible(), "MiniMap must render in compose canvas");
 
     // Filter strip dims non-matching nodes
-    await page.locator(".wb-filter-strip button", { hasText: /编辑子卡/ }).click();
-    await page.locator(".wb-card.is-lineage-dim").first().waitFor();
-    await page.locator(".wb-filter-strip button", { hasText: /全部/ }).click();
+    await page.locator("[aria-label=画布卡片筛选] button", { hasText: /编辑子卡/ }).click();
+    await page.locator("article[data-lineage=dim]").first().waitFor();
+    await page.locator("[aria-label=画布卡片筛选] button", { hasText: /全部/ }).click();
 
     // Custom task card creation
     await page.getByRole("button", { name: "+ 新建任务卡" }).click();
-    await page.waitForSelector(".wb-custom-task-form");
-    await page.locator(".wb-quick-chips button", { hasText: "居家生活场景图" }).click();
+    await page.waitForSelector("[data-testid=custom-task]");
+    await page.locator("[data-testid=suggestions] button", { hasText: "居家生活场景图" }).click();
     await page.getByRole("button", { name: "加入创作画布" }).click();
     await page.waitForSelector('button:has-text("生成待完成 (1)")');
 
     // Batch parameter sync in inspector
     await page.getByRole("button", { name: /同步参数到全部/ }).click();
-    await page.waitForSelector('.suite-toast:has-text("已将比例/尺寸/清晰度同步至")');
+    await page.waitForSelector('[role=status][data-tone]:has-text("已将比例/尺寸/清晰度同步至")');
 
     // Multi-version compare modal on seeded card
-    await page.locator(".wb-task-card:not(.wb-edit-child-card)").first().click();
+    await page.locator("[data-testid=task-card][data-derived=false]").first().click();
     await page.getByRole("button", { name: /版本对比/ }).click();
-    await page.waitForSelector(".vc-modal");
-    assert.ok((await page.locator(".vc-card").count()) >= 1, "Version compare modal must display version cards");
+    await page.waitForSelector("dialog[aria-labelledby=vc-title]");
+    assert.ok((await page.locator("dialog[aria-labelledby=vc-title] article").count()) >= 1, "Version compare modal must display version cards");
     await page.getByRole("button", { name: "关闭版本对比" }).click();
 
     // Konva Image Editor: zoom, hold compare, quick chips, outpaint visual preview, cross-border batch translation
-    await page.locator(".wb-task-card:not(.wb-edit-child-card) .wb-card-edit").first().click();
-    await page.waitForSelector(".wb-editor-modal");
+    await page.locator("[data-testid=task-card][data-derived=false] [data-testid=edit-image]").first().click();
+    await page.waitForSelector("dialog[aria-label=图片编辑器]");
 
     // Zoom controls
     await page.getByRole("button", { name: "放大画布" }).click();
-    assert.match(await page.locator(".wb-zoom-controls").innerText(), /125%/, "Zoom should increase to 125%");
+    assert.match(await page.locator("[aria-label=画布缩放控制]").innerText(), /125%/, "Zoom should increase to 125%");
     await page.getByRole("button", { name: "125%" }).click();
-    assert.match(await page.locator(".wb-zoom-controls").innerText(), /100%/, "Clicking zoom % should reset to 100%");
+    assert.match(await page.locator("[aria-label=画布缩放控制]").innerText(), /100%/, "Clicking zoom % should reset to 100%");
 
     // Inpaint quick directive + hold compare button
-    await page.locator(".wb-editor-tools button", { hasText: "局部重绘" }).click();
+    await page.locator("[data-testid=editor-tools] button", { hasText: "局部重绘" }).click();
     assert.ok(await page.getByRole("button", { name: "按住看原图" }).isVisible(), "Hold-to-compare button must appear in mask mode");
-    await page.locator(".wb-quick-chips button").first().click();
-    assert.ok((await page.locator('.wb-editor-options textarea').first().inputValue()).length > 0, "Clicking quick chip must populate redraw prompt");
+    await page.locator("[data-testid=suggestions] button").first().click();
+    assert.ok((await page.locator('[data-testid=editor-options] textarea').first().inputValue()).length > 0, "Clicking quick chip must populate redraw prompt");
 
     // Outpaint proportional frame preview
-    await page.locator(".wb-editor-tools button", { hasText: "扩图" }).click();
-    assert.ok(await page.locator(".wb-outpaint-frame").isVisible(), "Outpaint proportional frame preview must render");
-    assert.ok(await page.locator(".wb-outpaint-origin img").isVisible(), "Outpaint origin image anchor must render");
+    await page.locator("[data-testid=editor-tools] button", { hasText: "扩图" }).click();
+    assert.ok(await page.locator("[data-testid=outpaint-frame]").isVisible(), "Outpaint proportional frame preview must render");
+    assert.ok(await page.locator("[data-testid=outpaint-origin] img").isVisible(), "Outpaint origin image anchor must render");
 
     // Cross-border one-click image translation inside change_text
-    await page.locator(".wb-editor-tools button", { hasText: "编辑文字" }).click();
+    await page.locator("[data-testid=editor-tools] button", { hasText: "编辑文字" }).click();
     await page.getByRole("button", { name: "一键翻译", exact: true }).waitFor();
     await page.getByLabel("翻译目标语言").selectOption("日语");
     await page.getByRole("button", { name: "一键翻译", exact: true }).click();
     await page.waitForFunction(() => {
-      const inputs = Array.from(document.querySelectorAll(".wb-text-edit-row textarea"));
+      const inputs = Array.from(document.querySelectorAll("[data-testid=text-edit] textarea"));
       return inputs.some((el) => el.value.includes("65W 超急速充電"));
     });
-    assert.deepEqual(await page.locator(".wb-text-edit-row textarea").evaluateAll((fields) => fields.map((field) => field.value)), ["65W 超急速充電", "折りたたみプラグ・携帯設計"]);
+    assert.deepEqual(await page.locator("[data-testid=text-edit] textarea").evaluateAll((fields) => fields.map((field) => field.value)), ["65W 超急速充電", "折りたたみプラグ・携帯設計"]);
     await page.getByRole("button", { name: "关闭图片编辑器" }).click();
 
     // Delivery Gallery View: mobile 390px toggle, compliance pre-check card, multi-platform export bar + ZIP verification
     await page.getByRole("tab", { name: "成品展示板" }).click();
-    await page.waitForSelector(".dg-export-bar");
-    assert.ok(await page.locator(".dg-compliance-card").isVisible(), "Compliance pre-check card must render");
+    await page.waitForSelector("[aria-label=多平台导出规格配置]");
+    assert.ok(await page.locator("[aria-label=平台交付合规预检]").isVisible(), "Compliance pre-check card must render");
     assert.ok(await page.getByRole("button", { name: "下载当前单张原图" }).isVisible(), "Single image download button must render");
 
     // Mobile 390px storefront toggle
     await page.getByRole("button", { name: "手机端 390px" }).click();
-    assert.ok(await page.locator(".dg-storefront.is-mobile").isVisible(), "Mobile storefront preview mode must activate");
-    assert.ok(await page.locator(".dg-long-canvas.is-mobile").isVisible(), "Mobile detail long canvas frame must activate");
+    assert.ok(await page.locator("[data-testid=storefront][data-device=mobile]").isVisible(), "Mobile storefront preview mode must activate");
+    assert.ok(await page.locator("[data-testid=detail-stream][data-device=mobile]").isVisible(), "Mobile detail long canvas frame must activate");
 
     // Select Taobao preset -> auto enables stitched detail + JPEG
     await page.getByLabel("平台规格预设").selectOption("taobao");

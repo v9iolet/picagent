@@ -14,18 +14,18 @@ export const libraryApi = {
   createPromptTemplate(body: z.output<typeof templateCreateSchema>) {
     return postJson<ApiPromptTemplateCopy>("/api/prompt-templates", body, { idempotent: true });
   },
-  listPromptTemplates(stage?: ApiPromptTemplate["stage"], status?: "published" | "draft" | "retired" | "all") {
+  listPromptTemplates(stage?: ApiPromptTemplate["stage"], status?: "published" | "draft" | "retired" | "all", signal?: AbortSignal) {
     const search = new URLSearchParams();
     if (stage) search.set("stage", stage);
     if (status) search.set("status", status);
     const qs = search.toString();
-    return getJson<ApiPromptTemplate[]>(qs ? `/api/prompt-templates?${qs}` : "/api/prompt-templates");
+    return getJson<ApiPromptTemplate[]>(qs ? `/api/prompt-templates?${qs}` : "/api/prompt-templates", { signal });
   },
   getPromptTemplateVersion(versionId: string) {
     return getJson<ApiPromptTemplateCopy>(`/api/prompt-templates/${encodeURIComponent(versionId)}`);
   },
-  copyPromptTemplate(templateVersionId: string, stage?: ApiPromptTemplate["stage"]) {
-    return getJson<ApiPromptTemplateCopy>(`/api/prompt-templates/${encodeURIComponent(templateVersionId)}/copy${stage ? `?stage=${encodeURIComponent(stage)}` : ""}`);
+  copyPromptTemplate(templateVersionId: string, stage?: ApiPromptTemplate["stage"], signal?: AbortSignal) {
+    return getJson<ApiPromptTemplateCopy>(`/api/prompt-templates/${encodeURIComponent(templateVersionId)}/copy${stage ? `?stage=${encodeURIComponent(stage)}` : ""}`, { signal });
   },
   listPromptTemplateVersions(templateId: string) {
     return getJson<ApiPromptTemplateCopy[]>(`/api/prompt-templates/${encodeURIComponent(templateId)}/versions`);
@@ -42,15 +42,15 @@ export const libraryApi = {
   retirePromptTemplate(versionId: string) {
     return postJson<ApiPromptTemplateCopy>(`/api/prompt-templates/${encodeURIComponent(versionId)}/retire`, undefined, { idempotent: true });
   },
-  listLibraryResources(params: { resourceType?: ApiLibraryResourceType; scope?: "image"; stage?: ApiPromptTemplate["stage"]; suiteId?: string; query?: string; page?: number; pageSize?: number; status?: "draft" | "published" | "archived" | "retired" } = {}) {
+  listLibraryResources(params: { resourceType?: ApiLibraryResourceType; scope?: "image"; stage?: ApiPromptTemplate["stage"]; suiteId?: string; query?: string; page?: number; pageSize?: number; status?: "draft" | "published" | "archived" | "retired" } = {}, signal?: AbortSignal) {
     const search = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) {
       if (value !== undefined && value !== "") search.set(key, String(value));
     }
-    return getJson<{ items: ApiLibraryResource[]; total: number; page: number; pageSize: number }>(`/api/library/resources?${search.toString()}`);
+    return getJson<{ items: ApiLibraryResource[]; total: number; page: number; pageSize: number }>(`/api/library/resources?${search.toString()}`, { signal });
   },
-  getLibraryResource(resourceId: string) {
-    return getJson<ApiLibraryResource>(`/api/library/resources/${encodeURIComponent(resourceId)}`);
+  getLibraryResource(resourceId: string, signal?: AbortSignal) {
+    return getJson<ApiLibraryResource>(`/api/library/resources/${encodeURIComponent(resourceId)}`, { signal });
   },
   listLibraryReferences(suiteId: string, targetType?: "plan" | "task", targetId?: string) {
     const search = new URLSearchParams();

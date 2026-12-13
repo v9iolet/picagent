@@ -778,7 +778,7 @@ test("爆品图复刻：无产品图风格示意角标尺寸正常且 /reverse/:
   // Verify /reverse/:id renders historical read-only plan with reference image, read-only prompt, and no write controls
   await page.goto(url + `reverse/${legacyPlanId}`);
   assert.equal(new URL(page.url()).pathname, `/reverse/${legacyPlanId}`);
-  await page.locator(".reverse-upgrade-banner").waitFor({ state: "visible" });
+  await page.locator("[data-testid=upgrade-banner]").waitFor({ state: "visible" });
   const readonlyPrompt = page.locator("textarea[readonly]");
   await readonlyPrompt.waitFor({ state: "visible" });
   assert.match(await readonlyPrompt.inputValue(), /历史反推只读提示词/);

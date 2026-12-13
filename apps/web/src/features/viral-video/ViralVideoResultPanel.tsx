@@ -67,7 +67,10 @@ export function ViralVideoResultPanel({
   const busy = update.isPending || remove.isPending;
   const error = (update.error ?? remove.error)?.message ?? "";
   function mutate(action: () => Promise<unknown>) {
-    if (suiteId && !busy) update.mutate(action);
+    if (suiteId && !busy) {
+      remove.reset();
+      update.mutate(action);
+    }
   }
   const actions: TaskActions = {
     busy,
@@ -151,6 +154,7 @@ export function ViralVideoResultPanel({
             disabled={!batch || busy || disabled}
             onClick={() => {
               if (window.confirm("确认删除这个爆款视频批次？")) {
+                update.reset();
                 remove.mutate(batch!.suiteId, { onSuccess: () => onDeleted(batch!.suiteId) });
               }
             }}

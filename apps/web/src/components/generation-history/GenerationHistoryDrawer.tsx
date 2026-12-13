@@ -76,9 +76,13 @@ function HistoryPages({ origin, onSelect, onClose, currentSuiteId, renderMeta }:
 
   const { data, error, isPending, isFetching, hasNextPage, fetchNextPage, refetch } = useInfiniteQuery({
     queryKey: queryKeys.historyPages(scope, origin, keyword),
-    queryFn: ({ pageParam }) => getJson<GenerationHistoryFeedPage>(buildFeedUrl({
-      origin, keyword, limit: GENERATION_HISTORY_PAGE_SIZE, offset: pageParam,
-    })),
+    queryFn: async ({ pageParam, signal }) => {
+      // Skip dispatch when an observer is immediately detached (StrictMode remount).
+      await Promise.resolve();
+      signal.throwIfAborted();
+      const url = buildFeedUrl({ origin, keyword, limit: GENERATION_HISTORY_PAGE_SIZE, offset: pageParam });
+      return getJson<GenerationHistoryFeedPage>(url, { signal });
+    },
     initialPageParam: 0,
     getNextPageParam(page) {
       const next = page.offset + page.items.length;

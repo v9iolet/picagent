@@ -200,10 +200,10 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
   await page.goto(`${baseUrl}/`, { waitUntil: "networkidle" });
   assert.equal(new URL(page.url()).pathname, "/", "Root / must stay on HomePage");
 
-  const navLabels = await page.locator(".pa-rail-item span").allInnerTexts();
+  const navLabels = await page.locator("[aria-label=主导航] a span").allInnerTexts();
   assert.deepEqual(navLabels, ["首页", "创建", "商品库", "图片库", "模板库", "配置"]);
-  await page.locator('.pa-rail-item.is-active[href="/"]').waitFor({ state: "visible" });
-  assert.equal(await page.locator(".pa-brand").getAttribute("href"), "/");
+  await page.locator('[aria-label=主导航] a[aria-current=page][href="/"]').waitFor({ state: "visible" });
+  assert.equal(await page.getByTitle("PicAgent 首页").getAttribute("href"), "/");
 
   // Verify de-AI-ified hero heading, InfoTip popover, 6 compact quick entry pills, and no drafts tab when N=0
   await page.getByRole("heading", { name: "新品信息建档", exact: true }).waitFor({ state: "visible" });
@@ -366,16 +366,16 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
     "Initial session transition from POST /sessions must not fire redundant GET /sessions/:id",
   );
 
-  // 4. Regression assertion 2: edit name on right form and IMMEDIATELY click .pa-brand (<500ms) ->
+  // 4. Regression assertion 2: edit name on right form and IMMEDIATELY click the PicAgent home link (<500ms) ->
   // must flush PATCH /draft before leaving and display updated name in segmented "未完成建档草稿" tab
   await nameInput.fill("星河真空保温随行杯 500ml（旗舰版）");
-  await page.locator(".pa-brand").click();
+  await page.getByTitle("PicAgent 首页").click();
   await page.waitForFunction(
     () => window.location.pathname === "/" && !new URLSearchParams(window.location.search).get("session"),
   );
   assert.ok(
     apiCalls.some((c) => c.method === "PATCH" && c.path === `/api/product-onboarding/sessions/${sessionId}/draft`),
-    "Navigating via .pa-brand immediately after editing must flush PATCH /draft",
+    "Navigating via the PicAgent home link immediately after editing must flush PATCH /draft",
   );
 
   const draftsTab = page.locator('[data-home-tab="drafts"]');
@@ -508,7 +508,7 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
   );
 
   // Clicking top-left PicAgent brand returns to "/" HomePage
-  await page.locator(".pa-brand").click();
+  await page.getByTitle("PicAgent 首页").click();
   await page.waitForFunction(() => window.location.pathname === "/" && window.location.search === "");
 
   // Published session is no longer in drafts (drafts tab hidden), and appears in "最近商品卡"

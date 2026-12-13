@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Tooltip as Primitive } from "radix-ui";
 import { Icon } from "../../pages/shared";
-import "./InfoTip.css";
 
 const { Root: Tooltip, Arrow: TooltipArrow, Provider: TooltipProvider, Trigger: TooltipTrigger } = Primitive;
 const TooltipContent = lazy(() => import("../shadcn/tooltip").then(module => ({ default: module.TooltipContent })));
@@ -48,11 +47,11 @@ export function InfoTip({
       <Tooltip open={open} onOpenChange={next => {
         if (mode !== "pinned") setMode(next ? "hover" : null);
       }}>
-        <span className={`pa-info-anchor ${className}`.trim()}>
+        <span className={`relative inline-flex shrink-0 items-center align-middle ${className}`.trim()}>
           <TooltipTrigger
             ref={trigger}
             type="button"
-            className={`pa-info-trigger${open ? " is-open" : ""}`}
+            className="grid size-5 place-items-center rounded-full text-zinc-400 hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground [&_svg]:size-3.5"
             aria-label={label ?? (title ? `${title}说明` : "查看说明")}
             aria-expanded={open}
             aria-controls={open ? popoverId : undefined}
@@ -72,7 +71,7 @@ export function InfoTip({
         {open && <Suspense fallback={null}><TooltipContent
           id={popoverId}
           container={trigger.current?.closest("dialog[open]")}
-          className={["pa-info-popover", popoverClassName].filter(Boolean).join(" ")}
+          className={["z-[140] w-[292px] max-w-[calc(100vw-24px)] border border-input text-left font-normal leading-relaxed", popoverClassName].filter(Boolean).join(" ")}
           side={placement}
           sideOffset={2}
           arrowPadding={8}
@@ -93,9 +92,9 @@ export function InfoTip({
             trigger.current?.focus({ preventScroll: true });
           }}
         >
-          {title && <div className="pa-info-popover-title"><Icon name="info" /><span>{title}</span></div>}
-          <div className="pa-info-popover-body">{content}</div>
-          <TooltipArrow className="pa-info-arrow" width={12} height={6} />
+          {title && <div className="mb-1 flex items-center gap-1.5 font-semibold"><Icon name="info" /><span>{title}</span></div>}
+          <div className="wrap-anywhere text-secondary-foreground">{content}</div>
+          <TooltipArrow className="fill-card stroke-input" width={12} height={6} />
         </TooltipContent></Suspense>}
       </Tooltip>
     </TooltipProvider>

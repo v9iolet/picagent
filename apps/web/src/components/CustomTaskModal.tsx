@@ -2,6 +2,7 @@ import { ResolutionCostNote } from "./ResolutionCostNote";
 import { useState, type FormEvent } from "react";
 import type { ApiImage } from "../api/client";
 import type { ImageOptions } from "@picagent/shared/model-settings";
+import { Button } from "./shadcn/button";
 import { Drawer } from "./ui/Drawer";
 
 const QUICK_SCENES = [
@@ -75,40 +76,38 @@ export function CustomTaskModal({
       closeLabel="关闭新增任务卡"
       onClose={onClose}
       dismissDisabled={saving}
-      className="wb-style-drawer"
-      backdropClassName="wb-style-drawer-backdrop"
     >
-      <form className="wb-custom-task-form" onSubmit={(event) => void handleSubmit(event)}>
-        <div className="wb-style-drawer-body">
-          <div className="wb-quick-chips-block">
+      <form data-testid="custom-task" className="flex flex-1 flex-col" onSubmit={(event) => void handleSubmit(event)}>
+        <div className="grid grid-cols-1 gap-4 p-5 [&_input]:rounded-md [&_input]:border [&_input]:p-2 [&_select]:min-w-0 [&_select]:rounded-md [&_select]:border [&_select]:p-2 [&_textarea]:rounded-md [&_textarea]:border [&_textarea]:p-2">
+          <div className="grid gap-2">
             <span>快速电商场景模板</span>
-            <div className="wb-quick-chips">
+            <div data-testid="suggestions" className="flex flex-wrap gap-2 text-xs [&_button]:rounded-full [&_button]:border [&_button]:px-3 [&_button]:py-1 [&_button:hover]:bg-muted">
               {QUICK_SCENES.map((scene) => (
                 <button type="button" key={scene.label} onClick={() => applyPreset(scene)}>{scene.label}</button>
               ))}
             </div>
           </div>
-          <div className="wb-custom-row">
-            <label className="wb-style-field">
+          <div className="grid grid-cols-2 gap-3">
+            <label className="grid grid-cols-1 gap-1.5">
               <span>坑位类型</span>
               <select value={imageType} onChange={(event) => { const next = event.target.value as "main" | "detail"; setImageType(next); setRatio(next === "main" ? "1:1" : "3:4"); }}>
                 <option value="main">主图</option>
                 <option value="detail">详情页</option>
               </select>
             </label>
-            <label className="wb-style-field">
+            <label className="grid grid-cols-1 gap-1.5">
               <span>画面比例</span>
               <select value={preferred(imageOptions.aspectRatios, ratio)} onChange={(event) => setRatio(event.target.value)}>
                 {imageOptions.aspectRatios.map((option) => <option key={option}>{option}</option>)}
               </select>
             </label>
-            <label className="wb-style-field">
+            <label className="grid grid-cols-1 gap-1.5">
               <span>分辨率</span>
               <select value={effectiveSize} onChange={(event) => setSize(event.target.value)}>
                 {imageOptions.sizes.map((option) => <option key={option}>{option}</option>)}
               </select>
             </label>
-            <label className="wb-style-field">
+            <label className="grid grid-cols-1 gap-1.5">
               <span>清晰度</span>
               <select value={quality} onChange={(event) => setQuality(event.target.value)}>
                 <option value="low">低</option>
@@ -117,13 +116,13 @@ export function CustomTaskModal({
               </select>
             </label>
           </div>
-          <ResolutionCostNote size={effectiveSize} className="wb-resolution-note" />
-          <label className="wb-style-field">
+          <ResolutionCostNote size={effectiveSize} className="text-xs text-amber-800" />
+          <label className="grid grid-cols-1 gap-1.5">
             <span>任务标题 *</span>
             <input value={title} onChange={(event) => setTitle(event.target.value)} placeholder="例如：黑五促销主图 / 包装清单图" />
           </label>
           {inputImages.length > 0 && (
-            <label className="wb-style-field">
+            <label className="grid grid-cols-1 gap-1.5">
               <span>参考商品底图</span>
               <select value={sourceInputImageId} onChange={(event) => setSourceInputImageId(event.target.value)}>
                 <option value="">稍后绑定</option>
@@ -133,15 +132,15 @@ export function CustomTaskModal({
               </select>
             </label>
           )}
-          <label className="wb-style-field">
+          <label className="grid grid-cols-1 gap-1.5">
             <span>生图提示词 *</span>
             <textarea rows={5} value={promptDraft} onChange={(event) => setPromptDraft(event.target.value)} placeholder="描述画面主体、光影、场景与禁止项；提交生成时将自动叠加当前生效的全局风格卡。" />
           </label>
-          {error && <p className="wb-custom-error" role="alert">{error}</p>}
+          {error && <p className="text-destructive" role="alert">{error}</p>}
         </div>
-        <footer>
+        <footer className="sticky bottom-0 mt-auto flex justify-end gap-3 border-t bg-card p-4">
           <button type="button" disabled={saving} onClick={onClose}>取消</button>
-          <button type="submit" className="wb-primary-action" disabled={saving}>{saving ? "创建中…" : "加入创作画布"}</button>
+          <Button type="submit" disabled={saving}>{saving ? "创建中…" : "加入创作画布"}</Button>
         </footer>
       </form>
     </Drawer>

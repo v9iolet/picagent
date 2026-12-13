@@ -251,6 +251,9 @@ test("ReversePage is read-only with upgrade banner and WorkbenchBoardPage skips 
   const workbenchPage = await readFile("apps/web/src/pages/WorkbenchBoardPage.tsx", "utf8");
   for (const origin of ["replica", "aplus", "viral_video"]) assert.ok(canvasExcludedBatch(origin));
   for (const origin of [undefined, "canvas", "suite_studio"]) assert.equal(canvasExcludedBatch(origin), undefined);
-  assert.match(workbenchPage, /const studioManaged = Boolean\(canvasExcludedBatch\(workbench\?\.suite\.origin\)\)/);
-  assert.match(workbenchPage, /usePolling\(reload, \{\s*enabled: !studioManaged && Boolean\(ordinaryTaskRunning \|\| editChildRunning\)/);
+  assert.match(workbenchPage, /useQuery\(canvasQuery\(scope, suiteId\)\)/);
+  const query = await readFile("apps/web/src/features/canvas/canvas-query.ts", "utf8");
+  assert.match(query, /const studioManaged = Boolean\(canvasExcludedBatch\(workbench\?\.suite\.origin\)\)/);
+  assert.match(query, /refetchInterval: query => canvasInterval\(query.state.data\)/);
+  assert.match(query, /!studioManaged && \(ordinaryTaskRunning \|\| editChildRunning\) \? 1800 : false/);
 });

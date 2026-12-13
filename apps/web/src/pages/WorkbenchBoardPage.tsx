@@ -1,9 +1,18 @@
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { canvasExcludedBatch } from "@picagent/shared/canvas-origin";
 import { useToast } from "../components/ui/ToastProvider";
-import { usePolling } from "../hooks/usePolling";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { createStore, useStore } from "zustand";
+import { useDraftScope } from "../context/DraftBoundary";
+import { useModelSettings } from "../context/AppConfigContext";
+import { canvasQuery } from "../features/canvas/canvas-query";
+import { queryKeys } from "../lib/query";
+import { Button, buttonVariants } from "../components/shadcn/button";
+import { Drawer } from "../components/ui/Drawer";
+import { Modal } from "../components/ui/Modal";
+import { cn } from "../lib/utils";
 import { ResolutionCostNote } from "../components/ResolutionCostNote";
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { applyNodeChanges, Background, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider, type Edge, type Node, type NodeProps, type Viewport, useNodesState, useReactFlow } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { defaultImageOptions } from "@picagent/shared/model-settings";
@@ -17,7 +26,7 @@ import {
   type LaneLayoutOptions,
   type ResolvedDeliverySlot,
 } from "@picagent/shared/workbench-delivery";
-import { createGenerationActions, modelSettingsApi, suiteApi, type ApiCanvasLayout, type ApiImageEditSelection, type ApiLibraryResource, type ApiPromptTemplateCopy, type ApiProductMaterialRef, type ApiSuiteTask, type ApiTaskVersion, type ApiWorkbench } from "../api/client";
+import { createGenerationActions, suiteApi, type ApiCanvasLayout, type ApiImageEditSelection, type ApiLibraryResource, type ApiPromptTemplateCopy, type ApiProductMaterialRef, type ApiSuiteTask, type ApiTaskVersion, type ApiWorkbench } from "../api/client";
 import { AppShell } from "../components/AppShell";
 import { BeforeAfterLightbox, type LightboxPreview } from "../components/BeforeAfterLightbox";
 import { CustomTaskModal } from "../components/CustomTaskModal";
@@ -29,7 +38,6 @@ import { Icon, ImageWithState } from "./shared";
 import type { DraftOperation } from "../features/image-editor/ImageEditorModal";
 import { LazyImageEditorModal } from "../features/image-editor/LazyImageEditorModal";
 import { versionGenerationPrompt } from "../features/image-editor/versionGenerationPrompt";
-import "./WorkbenchBoardPage.css";
 
 export { LazyImageEditorModal as ImageEditorModal };
 export type { ImageEditorTaskInput, ImageEditorVersionInput } from "../features/image-editor/ImageEditorModal";
@@ -131,35 +139,36 @@ function BoardCard({ id, data }: NodeProps<BoardNode>) {
     }
   }, [data.version?.id, selectedVersionId, versionIds]);
 
-  const highlightClass = data.isHighlighted ? "is-lineage-active" : data.isDimmed ? "is-lineage-dim" : "";
+  const lineage = data.isHighlighted ? "active" : data.isDimmed ? "dim" : undefined;
+  const card = "relative grid gap-2 rounded-xl border bg-card p-3 shadow-sm transition-shadow data-[lineage=active]:border-blue-500 data-[lineage=active]:ring-2 data-[lineage=active]:ring-blue-200 data-[lineage=dim]:opacity-45 [&_h3]:text-sm [&_h3]:wrap-anywhere";
 
   if (data.kind === "style") {
     return (
-      <article className={`wb-card wb-style-card ${highlightClass}`}>
+      <article data-testid="global-style" data-lineage={lineage} className={cn(card, "w-64 bg-amber-50 [&_p]:wrap-anywhere")}>
         <Handle type="source" position={Position.Right} />
-        <div className="wb-card-topline">
-          <span className="wb-card-kicker">STYLE GUIDE</span>
-          <span className={`wb-card-state ${data.styleOverridden ? "is-override" : "is-active"}`}>
+        <div className="flex items-center justify-between">
+          <span className="text-[10px] font-bold tracking-widest text-muted-foreground">STYLE GUIDE</span>
+          <span data-overridden={!!data.styleOverridden} className="rounded-full bg-card px-2 py-1 text-xs data-[overridden=true]:text-amber-800">
             {data.freeStyle ? "自由风格" : data.styleOverridden ? "已覆盖原计划" : "原计划风格"}
           </span>
         </div>
         <h3>全局风格卡</h3>
         <p>{data.styleGuide}</p>
-        <div className="wb-card-note">
+        <div className="flex items-center gap-1 text-xs text-secondary-foreground">
           <Icon name="check" />
           {data.styleOverridden ? "仅作用于后续新提交生图，不篡改历史快照" : data.freeStyle ? "风格可编辑" : "已按计划冻结；点击编辑可前向微调"}
         </div>
-        <button type="button" className="wb-link-button nodrag nopan" onClick={(event) => { event.stopPropagation(); onEditStyle(); }}>编辑</button>
+        <button type="button" className="nodrag nopan justify-self-end rounded-md border bg-card px-3 py-1 hover:bg-muted" onClick={(event) => { event.stopPropagation(); onEditStyle(); }}>编辑</button>
       </article>
     );
   }
 
   if (data.kind === "base" || data.kind === "reverse-ref") {
     return (
-      <article className={`wb-card wb-base-card ${highlightClass}`}>
+      <article data-lineage={lineage} className={cn(card, "w-56 [&_p]:truncate")}>
         <Handle type="source" position={Position.Right} />
-        <span className="wb-card-kicker">{data.kind === "reverse-ref" ? "REFERENCE IMAGE" : data.originalImage ? "ORIGINAL IMAGE" : "BASE IMAGE"}</span>
-        <button className="wb-image-button nodrag nopan" type="button" onClick={(event) => { event.stopPropagation(); if (data.imageUrl) onPreview({ url: data.imageUrl, title: data.title, subtitle: data.subtitle }); }}>
+        <span className="text-[10px] font-bold tracking-widest text-muted-foreground">{data.kind === "reverse-ref" ? "REFERENCE IMAGE" : data.originalImage ? "ORIGINAL IMAGE" : "BASE IMAGE"}</span>
+        <button className="nodrag nopan h-[220px] min-h-[220px] overflow-hidden rounded-lg" type="button" onClick={(event) => { event.stopPropagation(); if (data.imageUrl) onPreview({ url: data.imageUrl, title: data.title, subtitle: data.subtitle }); }}>
           <ImageWithState src={data.imageUrl} alt={data.title} loading="lazy" retryable={false} />
         </button>
         <h3>{data.title}</h3>
@@ -176,21 +185,21 @@ function BoardCard({ id, data }: NodeProps<BoardNode>) {
   const missingReference = !data.isEditChild && !hasTaskReference(task);
 
   return (
-    <article className={`wb-card wb-task-card ${data.isEditChild ? "wb-edit-child-card" : ""} ${highlightClass}`} onClick={() => onSelect(task, id)}>
+    <article data-testid="task-card" data-derived={!!data.isEditChild} data-lineage={lineage} className={cn(card, "w-80")} onClick={() => onSelect(task, id)}>
       <Handle type="target" position={Position.Left} />
-      <div className="wb-card-topline">
-        <span className="wb-card-kicker">{data.isEditChild ? "EDIT DERIVED" : task.imageType === "main" ? "MAIN IMAGE" : "DETAIL IMAGE"}</span>
-        <span className={`wb-card-state state-${task.status}`}>{statusText(task.status)}</span>
+      <div className="flex items-center justify-between">
+        <span className="text-[10px] font-bold tracking-widest text-muted-foreground">{data.isEditChild ? "EDIT DERIVED" : task.imageType === "main" ? "MAIN IMAGE" : "DETAIL IMAGE"}</span>
+        <span data-testid="task-status" data-status={task.status} className="rounded-full bg-muted px-2 py-1 text-xs data-[status=generated]:bg-emerald-50 data-[status=generated]:text-emerald-700 data-[status=failed]:text-destructive">{statusText(task.status)}</span>
       </div>
       {task.status === "generating" && (
-        <div className="wb-simulated-progress" role="status" aria-label={`模型生成进度 ${simulatedProgress}%`}>
+        <div className="flex items-center gap-2 text-xs [&_span]:h-1 [&_span]:flex-1 [&_span]:bg-muted [&_i]:block [&_i]:h-full [&_i]:origin-left [&_i]:bg-blue-500" role="status" aria-label={`模型生成进度 ${simulatedProgress}%`}>
           <span><i style={{ transform: `scaleX(${simulatedProgress / 100})` }} /></span>
           <b>{simulatedProgress}%</b>
         </div>
       )}
       {version?.previewUrl && (
         <button
-          className="wb-output-image nodrag nopan"
+          data-testid="task-preview" className="nodrag nopan relative h-44 overflow-hidden rounded-lg"
           type="button"
           onClick={(event) => {
             event.stopPropagation();
@@ -205,47 +214,47 @@ function BoardCard({ id, data }: NodeProps<BoardNode>) {
           }}
         >
           <ImageWithState src={version.previewUrl} alt={task.title} loading="lazy" retryable={false} />
-          {data.beforeImageUrl && <span className="wb-compare-pill">点击对比前后</span>}
+          {data.beforeImageUrl && <span className="absolute right-2 bottom-2 rounded bg-black/75 px-2 py-1 text-xs text-white">点击对比前后</span>}
         </button>
       )}
       <h3>{task.title}</h3>
-      {data.lineage && <p className="wb-card-lineage">{data.lineage}</p>}
-      <div className="wb-task-stats">
+      {data.lineage && <p className="truncate text-xs text-muted-foreground">{data.lineage}</p>}
+      <div data-testid="task-stats" className="grid grid-cols-4 rounded-lg bg-muted p-2 text-center text-[11px] [&_b]:block [&_b]:font-normal [&_b]:text-muted-foreground">
         <span><b>图片</b><strong>{version ? 1 : 0} 张</strong></span>
         <span><b>参考图</b><strong>{data.referenceCount ?? 0} 张</strong></span>
         <span><b>提示词摘要</b><strong>{promptPreview.length} 字</strong></span>
         <span><b>状态</b><strong>{statusText(task.status)}</strong></span>
       </div>
-      <p className="wb-task-prompt">{promptPreview}</p>
-      <div className="wb-card-footer">
+      <p data-testid="task-prompt" className="line-clamp-2 text-xs leading-5 wrap-anywhere text-secondary-foreground">{promptPreview}</p>
+      <div data-testid="task-params" className="flex gap-2 text-[11px] text-muted-foreground [&>span:first-child]:mr-auto [&>span:first-child]:truncate">
         {model && <span title={model}>{model}</span>}
         <span>{ratioFor(task)}</span>
         <span>{sizeFor(task)}</span>
         <span>{qualityFor(task)}</span>
       </div>
-      <div className="wb-task-actions nodrag nopan">
-        <button type="button" className="wb-card-generate" disabled={missingReference || task.status === "generating"} title={missingReference ? missingReferenceHint : undefined} onClick={(event) => { event.stopPropagation(); onGenerate(task); }}>
+      <div className="nodrag nopan flex gap-1 text-xs [&_button]:flex [&_button]:h-7 [&_button]:flex-1 [&_button]:items-center [&_button]:justify-center [&_button]:gap-1 [&_button]:rounded-md [&_button]:border [&_button:hover]:shadow-sm">
+        <button type="button" className="bg-primary text-white" disabled={missingReference || task.status === "generating"} title={missingReference ? missingReferenceHint : undefined} onClick={(event) => { event.stopPropagation(); onGenerate(task); }}>
           <Icon name="sparkles" />生成
         </button>
         <button type="button" disabled={task.status === "generating" || (!version && task.status !== "failed")} onClick={(event) => { event.stopPropagation(); onRegenerate(task); }}>
           <Icon name="history" />{task.status === "failed" ? "重试" : "再次生成"}
         </button>
-        <button type="button" className="wb-card-edit" disabled={!version} onClick={(event) => { event.stopPropagation(); onEdit(task, version); }}>
+        <button type="button" data-testid="edit-image" className="hover:bg-muted" disabled={!version} onClick={(event) => { event.stopPropagation(); onEdit(task, version); }}>
           <Icon name="edit" />编辑图片
         </button>
       </div>
       {missingReference && <small>{missingReferenceHint}</small>}
       {version && (
-        <div className="wb-card-version-actions nodrag nopan">
+        <div data-testid="version-actions" className="nodrag nopan flex flex-wrap items-center gap-2 text-[11px] [&_select]:min-w-0 [&_select]:rounded [&_select]:border [&_select]:p-1 [&_button:hover]:underline">
           <select aria-label={`选择${task.title}版本`} value={version.id} onClick={(event) => event.stopPropagation()} onChange={(event) => setSelectedVersionId(event.target.value)}>
             {availableVersions.slice().sort((left, right) => right.versionNumber - left.versionNumber).map((item) => (
               <option value={item.id} key={item.id}>v{item.versionNumber}{item.isCurrent ? " · 当前" : ""}{item.isFinal ? " · 终版" : ""}</option>
             ))}
           </select>
-          {version.isCurrent ? <span className="wb-version-status"><Icon name="check" />当前版本</span> : <button type="button" onClick={(event) => { event.stopPropagation(); onSelectVersion(task, version.id, "current"); }}>设为当前</button>}
-          {version.isFinal ? <span className="wb-version-status is-final"><Icon name="check" />已是终版</span> : <button type="button" className="wb-version-final" onClick={(event) => { event.stopPropagation(); onSelectVersion(task, version.id, "final"); }}>设为终版</button>}
+          {version.isCurrent ? <span data-testid="current-version" className="flex items-center text-emerald-700"><Icon name="check" />当前版本</span> : <button type="button" onClick={(event) => { event.stopPropagation(); onSelectVersion(task, version.id, "current"); }}>设为当前</button>}
+          {version.isFinal ? <span className="flex items-center text-blue-700"><Icon name="check" />已是终版</span> : <button type="button" className="font-semibold" onClick={(event) => { event.stopPropagation(); onSelectVersion(task, version.id, "final"); }}>设为终版</button>}
           {availableVersions.length >= 2 && (
-            <button type="button" className="wb-version-compare-btn" onClick={(event) => { event.stopPropagation(); onCompareVersions(task); }}>
+            <button type="button" className="ml-auto text-blue-700" onClick={(event) => { event.stopPropagation(); onCompareVersions(task); }}>
               对比 {availableVersions.length} 版
             </button>
           )}
@@ -599,36 +608,31 @@ function projectComposeGraph(
 function PromptLibraryButton({ onNotify }: { onNotify: (message: string) => void }) {
   const [open, setOpen] = useState(false);
   const [stage, setStage] = useState<ApiPromptTemplateCopy["stage"] | "">("");
-  const [templates, setTemplates] = useState<ApiPromptTemplateCopy[]>([]);
-  const [selected, setSelected] = useState<ApiPromptTemplateCopy | null>(null);
-  const load = async () => {
-    const listed = await suiteApi.listPromptTemplates(stage || undefined);
-    const full = await Promise.all(listed.map((item) => suiteApi.copyPromptTemplate(item.templateVersionId, item.stage)));
-    setTemplates(full);
-    setSelected(full[0] ?? null);
-  };
+  const scope = useDraftScope();
+  const [selectedId, setSelectedId] = useState("");
+  const { data: templates = [], isLoading, error } = useQuery({
+    queryKey: [...queryKeys.templates(scope), "canvas", stage],
+    queryFn: async ({ signal }) => {
+      const listed = await suiteApi.listPromptTemplates(stage || undefined, undefined, signal);
+      return Promise.all(listed.map(item => suiteApi.copyPromptTemplate(item.templateVersionId, item.stage, signal)));
+    },
+    enabled: open && scope !== "guest",
+  });
+  const selected = templates.find(item => item.templateVersionId === selectedId) ?? templates[0];
   return (
     <>
-      <div className="wb-prompt-library">
-        <button type="button" className="wb-prompt-library-toggle" onClick={() => { setOpen((value) => !value); if (!open) load().catch(() => onNotify("提示词库加载失败，请重试")); }}>
-          <Icon name="library" />提示词库
-        </button>
-      </div>
+      <Button variant="outline" className="w-full" onClick={() => setOpen(true)}>
+        <Icon name="library" />提示词库
+      </Button>
       {open && (
-        <div className="wb-prompt-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false); }}>
-          <section className="wb-prompt-modal" role="dialog" aria-modal="true" aria-label="提示词库">
-            <div className="wb-prompt-popover-head">
-              <div><span className="wb-modal-eyebrow">PROMPT LIBRARY</span><strong>提示词库</strong></div>
+          <Modal aria-label="提示词库" size="lg" onClose={() => setOpen(false)} className="grid gap-4 p-5">
+            <div className="flex items-center justify-between text-lg">
+              <div><span className="block text-xs tracking-wider text-muted-foreground">PROMPT LIBRARY</span><strong>提示词库</strong></div>
               <button type="button" aria-label="关闭提示词库" onClick={() => setOpen(false)}><Icon name="x" /></button>
             </div>
-            <select value={stage} onChange={(event) => {
-              const next = event.target.value as typeof stage;
-              setStage(next);
-              suiteApi.listPromptTemplates(next || undefined).then(async (items) => {
-                const full = await Promise.all(items.map((item) => suiteApi.copyPromptTemplate(item.templateVersionId, item.stage)));
-                setTemplates(full);
-                setSelected(full[0] ?? null);
-              }).catch(() => onNotify("阶段模板加载失败"));
+            <select aria-label="提示词阶段" className="rounded-md border p-2" value={stage} onChange={event => {
+              setStage(event.target.value as typeof stage);
+              setSelectedId("");
             }}>
               <option value="">全部阶段</option>
               <option value="structure_plan">结构规划</option>
@@ -638,18 +642,18 @@ function PromptLibraryButton({ onNotify }: { onNotify: (message: string) => void
               <option value="replica_prompt">爆品图复刻</option>
               <option value="product_onboarding">商品建档</option>
             </select>
-            <div className="wb-prompt-list">
+            <div className="grid max-h-44 grid-cols-2 gap-2 overflow-auto [&_button]:grid [&_button]:rounded-md [&_button]:border [&_button]:p-3 [&_button]:text-left [&_button[aria-pressed=true]]:bg-muted [&_span]:text-xs">
               {templates.length > 0 ? templates.map((template) => (
-                <button type="button" key={template.templateVersionId} className={selected?.templateVersionId === template.templateVersionId ? "is-selected" : ""} onClick={() => setSelected(template)}>
+                <button type="button" key={template.templateVersionId} aria-pressed={selected?.templateVersionId === template.templateVersionId} onClick={() => setSelectedId(template.templateVersionId)}>
                   <strong>{template.name}</strong>
                   <span>{template.usedBy?.length ? template.usedBy.join(" / ") : stageLabel(template.stage)} · v{template.versionNo}</span>
                 </button>
               )) : (
-                <div className="wb-prompt-empty">当前阶段暂无在用提示词模板</div>
+                <div className="text-muted-foreground">{error ? "提示词库加载失败，请重试" : isLoading ? "正在读取模板…" : "当前阶段暂无在用提示词模板"}</div>
               )}
             </div>
             {selected && (
-              <div className="wb-prompt-detail">
+              <div className="grid gap-3 [&_pre]:max-h-[42vh] [&_pre]:overflow-auto [&_pre]:rounded-md [&_pre]:bg-muted [&_pre]:p-3 [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere [&_button]:flex [&_button]:items-center [&_button]:gap-1">
                 <strong>{selected.name}</strong>
                 <pre>{selected.body}</pre>
                 <button type="button" onClick={() => navigator.clipboard.writeText(selected.body).then(() => onNotify("提示词已复制")).catch(() => onNotify("复制失败，请重试"))}>
@@ -657,8 +661,7 @@ function PromptLibraryButton({ onNotify }: { onNotify: (message: string) => void
                 </button>
               </div>
             )}
-          </section>
-        </div>
+          </Modal>
       )}
     </>
   );
@@ -670,10 +673,10 @@ function WhiteResourcePicker({ task, onBound, onNotify }: { task: ApiSuiteTask; 
 
   return (
     <>
-      <div className="wb-inspector-field">
+      <div className="grid min-w-0 gap-1.5 text-xs">
         <span>图片库参考图</span>
-        {bound.length > 0 && <div className="wb-material-summary">{bound.map((item, index) => <span key={item.resourceId}>{index + 1}. {item.title ?? item.resourceId.slice(0, 8)}</span>)}</div>}
-        <button type="button" className="wb-link-button" disabled={task.status === "generating"} onClick={() => setOpen(true)}>从图片库选择</button>
+        {bound.length > 0 && <div className="flex flex-wrap gap-2 rounded-md bg-muted p-2">{bound.map((item, index) => <span key={item.resourceId}>{index + 1}. {item.title ?? item.resourceId.slice(0, 8)}</span>)}</div>}
+        <button type="button" className="rounded-md border py-2 hover:bg-muted" disabled={task.status === "generating"} onClick={() => setOpen(true)}>从图片库选择</button>
       </div>
       <ProductResourcePickerModal
         open={open}
@@ -704,11 +707,22 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
   const { view, editTask: editTaskId, editVersion: editVersionId } = useSearch({ from: "/workspace/create/canvas/$suiteId" });
   const navigate = useNavigate({ from: "/create/canvas/$suiteId" });
   const [submitGeneration] = useState(createGenerationActions);
-  const [workbench, setWorkbench] = useState<ApiWorkbench | null>(null);
-  const mode = view === "gallery" ? "gallery" : "compose";
-  const [canvasFilter, setCanvasFilter] = useState<CanvasFilter>("all");
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const scope = useDraftScope();
+  const client = useQueryClient();
+  const { data: workbench, error, refetch } = useQuery(canvasQuery(scope, suiteId));
+  const loadError = error?.message;
+  const [ui] = useState(() => createStore(() => ({
+    mode: view === "gallery" ? "gallery" : "compose",
+    canvasFilter: "all" as CanvasFilter,
+    selectedTaskId: null as string | null,
+    selectedNodeId: null as string | null,
+    viewport: { x: 0, y: 0, zoom: 1 } as Viewport,
+    collapsed: false,
+  })));
+  const { mode, canvasFilter, selectedTaskId, selectedNodeId, viewport, collapsed } = useStore(ui);
+  useLayoutEffect(() => {
+    ui.setState({ mode: view === "gallery" ? "gallery" : "compose" });
+  }, [ui, view]);
   const [nodes, setNodes, onNodesChange] = useNodesState<BoardNode>([]);
   const nodesRef = useRef<BoardNode[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
@@ -717,17 +731,16 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
   const [compareTaskId, setCompareTaskId] = useState<string | null>(null);
   const [customTaskOpen, setCustomTaskOpen] = useState(false);
   const uploadInput = useRef<HTMLInputElement>(null);
-  const [uploading, setUploading] = useState(false);
-  const [savingTaskInput, setSavingTaskInput] = useState(false);
   const [styleDrawerOpen, setStyleDrawerOpen] = useState(false);
   const [styleDraft, setStyleDraft] = useState("");
-  const [savingStyle, setSavingStyle] = useState(false);
   const { showToast: notify } = useToast();
-  const [loadError, setLoadError] = useState("");
-  const [defaultImageModel, setDefaultImageModel] = useState<string | null | undefined>(undefined);
-  const [imageOptions, setImageOptions] = useState(() => defaultImageOptions("gpt-image-2"));
+  const { modelSettings } = useModelSettings();
+  const imagePreference = modelSettings?.preferences.image;
+  const channel = modelSettings?.channels.find(item => item.id === imagePreference?.channelId);
+  const defaultImageModel = channel && imagePreference ? `${channel.name} · ${imagePreference.modelId}` : modelSettings ? null : undefined;
+  const model = channel?.models.find(item => item.id === imagePreference?.modelId && item.capabilities.includes("image"));
+  const imageOptions = model?.imageOptions ?? defaultImageOptions(model?.id ?? "gpt-image-2");
   const [promptDraft, setPromptDraft] = useState("");
-  const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 1 });
   const latestWorkbench = useRef<ApiWorkbench | null>(null);
   const layoutVersionRef = useRef(0);
   const layoutSaveQueue = useRef<Promise<void>>(Promise.resolve());
@@ -746,20 +759,9 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
 
   useEffect(() => { setPromptDraft(selectedTask?.promptDraft ?? ""); }, [selectedTask?.id, selectedTask?.promptDraft]);
 
-  useEffect(() => {
-    const loadDefault = () => {
-      modelSettingsApi.get().then(({ channels, preferences }) => {
-        const channel = channels.find((item) => item.id === preferences.image?.channelId);
-        setDefaultImageModel(channel && preferences.image ? `${channel.name} · ${preferences.image.modelId}` : null);
-        const model = channel?.models.find((item) => item.id === preferences.image?.modelId && item.capabilities.includes("image"));
-        setImageOptions(model?.imageOptions ?? defaultImageOptions(model?.id ?? "gpt-image-2"));
-      }).catch(() => setDefaultImageModel(undefined));
-    };
-    loadDefault();
-    window.addEventListener("focus", loadDefault);
-    return () => window.removeEventListener("focus", loadDefault);
-  }, []);
-
+  const { mutateAsync: saveLayout } = useMutation({
+    mutationFn: (input: Parameters<typeof suiteApi.saveLayout>[1]) => suiteApi.saveLayout(suiteId, input),
+  });
   const persistLayout = useCallback((nextNodes: BoardNode[], nextViewport = viewport) => {
     const nodesToSave = nextNodes.map((node) => ({ nodeId: node.id, x: node.position.x, y: node.position.y }));
     if (latestWorkbench.current) {
@@ -778,7 +780,7 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
     }
     layoutSaveQueue.current = layoutSaveQueue.current.catch(() => undefined).then(async () => {
       try {
-        const saved = await suiteApi.saveLayout(suiteId, { layoutVersion: layoutVersionRef.current, viewport: nextViewport, nodes: nodesToSave, groups: [] });
+        const saved = await saveLayout({ layoutVersion: layoutVersionRef.current, viewport: nextViewport, nodes: nodesToSave, groups: [] });
         layoutVersionRef.current = saved.layoutVersion;
         if (latestWorkbench.current) {
           latestWorkbench.current = { ...latestWorkbench.current, layout: saved };
@@ -788,7 +790,7 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
       }
     });
     return layoutSaveQueue.current;
-  }, [suiteId, viewport, notify]);
+  }, [suiteId, viewport, notify, saveLayout]);
 
   const openStyleDrawer = useCallback(() => {
     const currentWb = latestWorkbench.current;
@@ -809,7 +811,7 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
     }
     const projected = projectComposeGraph(nextWb, nextWb.layout, nextEffective, nextOverride, focusNodeId, activeFilter, { ignoreSavedPositions, measuredSizes }, {
       onPreview: setPreview,
-      onSelect: (task, nodeId) => { setSelectedTaskId(task.id); setSelectedNodeId(nodeId); },
+      onSelect: (task, nodeId) => { ui.setState({ selectedTaskId: task.id, selectedNodeId: nodeId }); },
       onGenerate: (task) => generateOne(task).catch((error) => notify(error instanceof Error ? error.message : "生成提交失败")),
       onCopy: (task) => copyPrompt(task).catch(() => notify("复制失败")),
       onRegenerate: (task) => regenerateTask(task).catch((error) => notify(error instanceof Error ? error.message : "重新生成提交失败")),
@@ -825,29 +827,27 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
     return nextNodes;
   }, [setNodes, openStyleDrawer, notify, getInternalNode]);
 
-  const reload = useCallback(async (signal?: AbortSignal) => {
-    const next = await suiteApi.getWorkbench(suiteId, signal);
-    if (signal?.aborted) return;
-    latestWorkbench.current = next;
-    setWorkbench(next);
-    layoutVersionRef.current = next.layout?.layoutVersion ?? 0;
-    setViewport(next.layout?.viewport ?? { x: 0, y: 0, zoom: 1 });
-    const nextNodes = rebuildGraph(next, selectedNodeId, canvasFilter);
-    const savedIds = new Set((next.layout?.nodes ?? []).map((node) => node.nodeId));
-    const needsFit = !next.layout || nextNodes.some((node) => !savedIds.has(node.id));
-    if (needsFit) window.setTimeout(() => fitView({ padding: 0.14, duration: 0 }), 0);
-    setSelectedTaskId((current) => current && (next.tasks.some((task) => task.id === current) || next.imageEditChildren?.some((child) => String(child.task.id) === current)) ? current : next.tasks.find((task) => task.status !== "archived")?.id ?? null);
-  }, [fitView, rebuildGraph, selectedNodeId, canvasFilter, suiteId]);
+  const reload = useCallback(async () => {
+    await refetch({ throwOnError: true });
+    void client.invalidateQueries({ queryKey: queryKeys.canvases(scope) });
+  }, [client, refetch, scope]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setWorkbench(null);
-    setLoadError("");
-    reload(controller.signal).catch(error => {
-      if (!controller.signal.aborted) setLoadError(error instanceof Error ? error.message : "工作台加载失败，请重试");
+  // Keep the last locally saved layout if a poll was already in flight when we dragged.
+  useLayoutEffect(() => {
+    if (!workbench || canvasExcludedBatch(workbench.suite.origin)) return;
+    const previous = latestWorkbench.current;
+    const next = previous?.layout && previous.layout.layoutVersion > (workbench.layout?.layoutVersion ?? 0)
+      ? { ...workbench, layout: previous.layout } : workbench;
+    latestWorkbench.current = next;
+    layoutVersionRef.current = next.layout?.layoutVersion ?? 0;
+    const current = ui.getState().selectedTaskId;
+    const keepSelection = current && (next.tasks.some(task => task.id === current)
+      || next.imageEditChildren?.some(child => child.task.id === current));
+    ui.setState({
+      selectedTaskId: keepSelection ? current : next.tasks.find(task => task.status !== "archived")?.id ?? null,
+      ...(!previous && next.layout ? { viewport: next.layout.viewport } : {}),
     });
-    return () => controller.abort();
-  }, [suiteId]);
+  }, [workbench, ui]);
 
   function switchView(view: "board" | "gallery") {
     void navigate({ search: previous => ({ ...previous, view }), hash: true, replace: true, resetScroll: false });
@@ -878,8 +878,7 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
       }
     }
     if (targetTask) {
-      setSelectedTaskId(targetTask.id);
-      if (targetNodeId) setSelectedNodeId(targetNodeId);
+      ui.setState({ selectedTaskId: targetTask.id, selectedNodeId: targetNodeId });
       const targetVersion =
         (editVersionId ? targetTask.versions.find((v) => v.id === editVersionId) : undefined) ??
         targetTask.versions.find((v) => v.isCurrent) ??
@@ -895,19 +894,21 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
     });
   }, [workbench, suiteId, editTaskId, editVersionId, navigate]);
 
-  // Re-highlight lineage immediately when selectedNodeId or filter changes without refetching
+  const fittedGraph = useRef("");
   useEffect(() => {
-    if (!latestWorkbench.current || mode !== "compose") return;
-    rebuildGraph(latestWorkbench.current, selectedNodeId, canvasFilter, false);
-  }, [selectedNodeId, canvasFilter, mode, rebuildGraph]);
-
-  const studioManaged = Boolean(canvasExcludedBatch(workbench?.suite.origin));
-  const ordinaryTaskRunning = workbench?.tasks.some(task => task.status === "generating");
-  const editChildRunning = workbench?.imageEditChildren?.some(child => String(child.task.status) === "generating");
-  usePolling(reload, {
-    enabled: !studioManaged && Boolean(ordinaryTaskRunning || editChildRunning),
-    intervalMs: 1800,
-  }, [reload]);
+    const next = latestWorkbench.current;
+    if (!next || mode !== "compose") return;
+    const graph = rebuildGraph(next, selectedNodeId, canvasFilter);
+    const saved = new Set(next.layout?.nodes.map(node => node.nodeId));
+    const signature = JSON.stringify(graph.map(node => node.id));
+    if (signature !== fittedGraph.current && graph.some(node => !saved.has(node.id))) {
+      const frame = requestAnimationFrame(() => {
+        fittedGraph.current = signature;
+        void fitView({ padding: 0.14, duration: 0 });
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [workbench, selectedNodeId, canvasFilter, mode, rebuildGraph, fitView]);
 
   const handleNodesChange = useCallback((changes: Parameters<typeof onNodesChange>[0]) => {
     const next = applyNodeChanges(changes, nodesRef.current);
@@ -924,70 +925,77 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
     notify("已按三泳道自动整理画布布局");
   };
 
-  const saveStyleOverride = async (nextValue: string | null) => {
-    setSavingStyle(true);
-    try {
-      await suiteApi.updateStyleOverride(suiteId, nextValue);
+  const { mutate: saveStyleOverride, isPending: savingStyle } = useMutation({
+    mutationFn: (next: string | null) => suiteApi.updateStyleOverride(suiteId, next),
+    async onSuccess(_, next) {
       setStyleDrawerOpen(false);
       await reload();
-      notify(nextValue ? "已保存画布风格覆盖，仅作用于后续新提交生成" : workbench?.planSnapshot ? "已恢复为原计划冻结风格" : "已清除画布风格");
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "风格覆盖保存失败");
-    } finally {
-      setSavingStyle(false);
-    }
-  };
+      notify(next ? "已保存画布风格覆盖，仅作用于后续新提交生成" : workbench?.planSnapshot ? "已恢复为原计划冻结风格" : "已清除画布风格");
+    },
+    onError: error => notify(error.message),
+  });
 
+  const { mutateAsync: updateTask, isPending: savingTaskInput } = useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: Parameters<typeof suiteApi.updateTask>[1] }) => suiteApi.updateTask(id, patch),
+    onSuccess: reload,
+  });
   const saveTaskInput = async (patch: Parameters<typeof suiteApi.updateTask>[1], success: string) => {
     if (!selectedTask || selectedIsImageEditChild) return;
-    setSavingTaskInput(true);
-    try {
-      await suiteApi.updateTask(selectedTask.id, patch);
-      await reload();
-      notify(success);
-    } finally {
-      setSavingTaskInput(false);
-    }
+    await updateTask({ id: selectedTask.id, patch });
+    notify(success);
   };
 
   const updateTaskParams = (patch: Record<string, unknown>) => saveTaskInput({ generationParams: { ...selectedTask?.generationParams, ...patch } }, "已保存当前卡片参数");
 
-  const uploadProductImages = async (event: ChangeEvent<HTMLInputElement>) => {
+  const { mutate: uploadImages, isPending: uploading } = useMutation({
+    mutationFn: async (files: File[]) => {
+      const firstOrdinal = Math.max(0, ...(latestWorkbench.current?.inputImages ?? []).map(image => image.ordinal)) + 1;
+      let uploaded = 0;
+      try {
+        for (const file of files) {
+          await suiteApi.upload(suiteId, file, firstOrdinal + uploaded);
+          uploaded++;
+        }
+      } finally {
+        // Even a partial upload changes the input lane.
+        if (uploaded) await reload().catch(() => notify("商品图已上传，画布刷新失败"));
+      }
+    },
+    onSuccess: (_, files) => notify(`已上传 ${files.length} 张商品图`),
+    onError: error => notify(error.message),
+  });
+  const uploadProductImages = (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
     event.target.value = "";
-    if (!files.length) return;
-    setUploading(true);
-    let uploaded = 0;
-    try {
-      const firstOrdinal = Math.max(0, ...(latestWorkbench.current?.inputImages ?? []).map((image) => image.ordinal)) + 1;
-      for (const file of files) {
-        await suiteApi.upload(suiteId, file, firstOrdinal + uploaded);
-        uploaded += 1;
+    if (files.length) uploadImages(files);
+  };
+
+  const savePrompt = () => saveTaskInput({ promptDraft }, "提示词已保存");
+
+  const { mutateAsync: generate } = useMutation({
+    mutationFn: async ({ task, prompt = task.promptDraft, sourceVersion }: {
+      task: ApiSuiteTask; prompt?: string; sourceVersion?: string;
+    }) => {
+      const board = latestWorkbench.current;
+      const child = board?.imageEditChildren?.find(item => item.task.id === task.id);
+      if (child) {
+        const latest = child.attempts[child.attempts.length - 1];
+        if (latest?.status === "failed") {
+          await submitGeneration(task.id, ["retry", latest.id], key => suiteApi.retryImageEdit(String(latest.id), key));
+        } else {
+          await submitGeneration(task.id, ["regenerate", sourceVersion], key => suiteApi.regenerateImageEditTask(task.id, key));
+        }
+      } else if (sourceVersion) {
+        await submitGeneration(task.id, sourceVersion, key => suiteApi.regenerateTaskFromEdit(task.id, sourceVersion, key));
+      } else {
+        await submitGeneration(task.id, [prompt, task.generationParams, task.sourceRevision, task.sourceInputImageId, board?.effectiveStyleGuide],
+          key => suiteApi.generateTask(task.id, prompt, key));
       }
-      notify(`已上传 ${uploaded} 张商品图`);
-    } catch (error) {
-      notify(error instanceof Error ? error.message : "商品图上传失败");
-    } finally {
-      if (uploaded) await reload().catch(() => notify("商品图已上传，画布刷新失败"));
-      setUploading(false);
-    }
-  };
-
-  const savePrompt = async () => {
-    if (!selectedTask || selectedIsImageEditChild) return;
-    await suiteApi.updateTask(selectedTask.id, { promptDraft });
-    await reload();
-    notify("提示词已保存");
-  };
-
-  const generateCard = (task: ApiSuiteTask, prompt = task.promptDraft) =>
-    submitGeneration(task.id, [prompt, task.generationParams, task.sourceRevision, task.sourceInputImageId, workbench?.effectiveStyleGuide],
-      (key) => suiteApi.generateTask(task.id, prompt, key));
-
-  const generateOne = async (task: ApiSuiteTask, promptOverride?: string) => {
-    if (latestWorkbench.current?.imageEditChildren?.some((child) => String(child.task.id) === task.id)) return regenerateTask(task);
-    await generateCard(task, promptOverride);
-    await reload();
+    },
+    onSuccess: reload,
+  });
+  const generateOne = async (task: ApiSuiteTask, prompt?: string) => {
+    await generate({ task, prompt });
     notify("已提交单卡生成");
   };
 
@@ -1002,83 +1010,93 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
     await suiteApi.upsertImageEditOperation(task.id, operation as unknown as Record<string, unknown>, instruction);
   };
 
-  const regenerateTask = async (task: ApiSuiteTask, editSourceVersionId?: string) => {
-    const child = latestWorkbench.current?.imageEditChildren?.find((item) => String(item.task.id) === task.id);
-    if (child) {
-      const latest = child.attempts[child.attempts.length - 1];
-      if (latest && String(latest.status) === "failed") await submitGeneration(task.id, ["retry", latest.id], (key) => suiteApi.retryImageEdit(String(latest.id), key));
-      else await submitGeneration(task.id, ["regenerate", editSourceVersionId], (key) => suiteApi.regenerateImageEditTask(task.id, key));
-    } else if (editSourceVersionId) {
-      await submitGeneration(task.id, editSourceVersionId, (key) => suiteApi.regenerateTaskFromEdit(task.id, editSourceVersionId, key));
-    } else {
-      const failed = [...task.attempts].reverse().find((attempt) => attempt.status === "failed");
-      if (task.status === "failed" && failed) await submitGeneration(task.id, failed.id, (key) => suiteApi.retryTaskAttempt(failed.id, key));
-      else await generateCard(task);
-    }
-    await reload();
+  const { mutateAsync: retry } = useMutation({
+    mutationFn: ({ task, attempt }: { task: ApiSuiteTask; attempt: string }) =>
+      submitGeneration(task.id, attempt, key => suiteApi.retryTaskAttempt(attempt, key)),
+    onSuccess: reload,
+  });
+  const regenerateTask = async (task: ApiSuiteTask, sourceVersion?: string) => {
+    const failed = [...task.attempts].reverse().find(attempt => attempt.status === "failed");
+    const child = latestWorkbench.current?.imageEditChildren?.some(item => item.task.id === task.id);
+    if (!child && !sourceVersion && task.status === "failed" && failed) await retry({ task, attempt: failed.id });
+    else await generate({ task, sourceVersion });
     notify("已提交再次生成");
   };
 
+  const { mutateAsync: changeVersion } = useMutation({
+    mutationFn: async ({ task, versionId, selection }: { task: ApiSuiteTask; versionId: string; selection: "current" | "final" }) => {
+      const child = latestWorkbench.current?.imageEditChildren?.some(item => item.task.id === task.id);
+      if (child) await suiteApi.selectImageEditVersion(task.id, versionId, selection);
+      else await suiteApi.selectTaskVersion(task.id, versionId, selection);
+    },
+    onSuccess: reload,
+  });
   const selectVersion = async (task: ApiSuiteTask, versionId: string, selection: "current" | "final") => {
-    const isImageEditChild = Boolean(latestWorkbench.current?.imageEditChildren?.some((child) => String(child.task.id) === task.id));
-    if (isImageEditChild) await suiteApi.selectImageEditVersion(task.id, versionId, selection);
-    else await suiteApi.selectTaskVersion(task.id, versionId, selection);
-    await reload();
+    await changeVersion({ task, versionId, selection });
     notify(selection === "final" ? "已设为终版" : "已切换当前版本");
   };
 
-  const generateAll = async (onlyUnfinished = false) => {
-    if (!workbench) return;
-    const tasks = workbench.tasks.filter((task) => {
-      if (task.status === "archived") return false;
-      if (!hasTaskReference(task)) return false;
-      if (onlyUnfinished) return task.status === "pending" || task.status === "failed";
-      return true;
-    });
-    if (!tasks.length) {
-      notify(onlyUnfinished ? "所有任务均已生成完成" : "当前没有可提交的任务");
-      return;
-    }
-    const inputs = tasks.map((task) => [task.id, task.promptDraft, task.sourceRevision, task.sourceInputImageId, task.generationParams]);
-    await submitGeneration(suiteId, [workbench.effectiveStyleGuide, inputs],
-      (key) => suiteApi.generateBatch(suiteId, tasks.map((task) => task.id), key));
-    await reload();
-    notify(`已提交 ${tasks.length} 个任务`);
-  };
+  const { mutateAsync: generateAll } = useMutation({
+    mutationFn: async (onlyUnfinished: boolean) => {
+      if (!workbench) return;
+      const tasks = workbench.tasks.filter((task) => {
+        if (task.status === "archived") return false;
+        if (!hasTaskReference(task)) return false;
+        if (onlyUnfinished) return task.status === "pending" || task.status === "failed";
+        return true;
+      });
+      if (!tasks.length) {
+        notify(onlyUnfinished ? "所有任务均已生成完成" : "当前没有可提交的任务");
+        return;
+      }
+      const inputs = tasks.map((task) => [task.id, task.promptDraft, task.sourceRevision, task.sourceInputImageId, task.generationParams]);
+      await submitGeneration(suiteId, [workbench.effectiveStyleGuide, inputs],
+        (key) => suiteApi.generateBatch(suiteId, tasks.map((task) => task.id), key));
+      await reload();
+      notify(`已提交 ${tasks.length} 个任务`);
+    },
+  });
 
-  const retryFailedTasks = async () => {
-    if (!workbench) return;
-    const failedTasks = workbench.tasks.filter((task) => task.status === "failed");
-    if (!failedTasks.length) return;
-    const attempts = failedTasks.flatMap((task) => [...task.attempts].reverse().find((attempt) => attempt.status === "failed") ?? []);
-    const ids = attempts.map((attempt) => attempt.id);
-    await submitGeneration(`retry-failed:${suiteId}`, ids, async (key) => {
-      for (const id of ids) await suiteApi.retryTaskAttempt(id, `${key}:${id}`);
-    });
-    await reload();
-    notify(`已重新提交 ${ids.length} 个失败任务`);
-  };
+  const { mutateAsync: retryFailedTasks } = useMutation({
+    mutationFn: async () => {
+      if (!workbench) return;
+      const failedTasks = workbench.tasks.filter((task) => task.status === "failed");
+      if (!failedTasks.length) return;
+      const attempts = failedTasks.flatMap((task) => [...task.attempts].reverse().find((attempt) => attempt.status === "failed") ?? []);
+      const ids = attempts.map((attempt) => attempt.id);
+      await submitGeneration(`retry-failed:${suiteId}`, ids, async (key) => {
+        for (const id of ids) await suiteApi.retryTaskAttempt(id, `${key}:${id}`);
+      });
+      await reload();
+      notify(`已重新提交 ${ids.length} 个失败任务`);
+    },
+  });
 
-  const batchSyncParams = async (imageType: "main" | "detail" | "all") => {
-    if (!selectedTask || selectedIsImageEditChild) return;
-    const patch = { ratio: ratioFor(selectedTask), size: sizeFor(selectedTask), quality: qualityFor(selectedTask) };
-    const result = await suiteApi.batchUpdateTaskParams(suiteId, { imageType, generationParams: patch });
-    await reload();
-    const label = imageType === "main" ? "全部主图" : imageType === "detail" ? "全部详情图" : "全部任务卡";
-    notify(`已将比例/尺寸/清晰度同步至${label}（共 ${result.updatedCount} 张）`);
-  };
+  const { mutateAsync: batchSyncParams } = useMutation({
+    mutationFn: async (imageType: "main" | "detail" | "all") => {
+      if (!selectedTask || selectedIsImageEditChild) return;
+      const patch = { ratio: ratioFor(selectedTask), size: sizeFor(selectedTask), quality: qualityFor(selectedTask) };
+      const result = await suiteApi.batchUpdateTaskParams(suiteId, { imageType, generationParams: patch });
+      await reload();
+      const label = imageType === "main" ? "全部主图" : imageType === "detail" ? "全部详情图" : "全部任务卡";
+      notify(`已将比例/尺寸/清晰度同步至${label}（共 ${result.updatedCount} 张）`);
+    },
+  });
 
-  const createCustomTask = async (input: { imageType: "main" | "detail"; title: string; purpose: string; promptDraft: string; sourceInputImageId: string | null; generationParams: Record<string, unknown> }) => {
-    const created = await suiteApi.createCustomTask(suiteId, input);
-    setCustomTaskOpen(false);
-    await reload();
-    setSelectedTaskId(created.id);
-    setSelectedNodeId(`task:${created.id}`);
-    notify(`已新增画布任务卡「${created.title}」`);
-  };
+  const { mutateAsync: createCustomTask } = useMutation({
+    mutationFn: async (input: { imageType: "main" | "detail"; title: string; purpose: string; promptDraft: string; sourceInputImageId: string | null; generationParams: Record<string, unknown> }) => {
+      const created = await suiteApi.createCustomTask(suiteId, input);
+      setCustomTaskOpen(false);
+      await reload();
+      ui.setState({ selectedTaskId: created.id, selectedNodeId: `task:${created.id}` });
+      notify(`已新增画布任务卡「${created.title}」`);
+    },
+  });
 
   const copyPrompt = async (task: ApiSuiteTask) => {
-    const textToCopy = styleOverride ? applyStyleOverrideToPrompt(task.promptDraft, styleOverride) : task.promptDraft;
+    const board = latestWorkbench.current;
+    const override = board?.styleOverride ?? board?.suite.styleOverride;
+    const textToCopy = override ? applyStyleOverrideToPrompt(task.promptDraft, override) : task.promptDraft;
     await navigator.clipboard.writeText(textToCopy);
     notify("提示词已复制");
   };
@@ -1111,22 +1129,17 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
     })())
     : null;
 
-  if (!workbench) {
+  const batchLabel = canvasExcludedBatch(workbench?.suite.origin);
+  if (!workbench || batchLabel) {
+    const message = batchLabel ? `${batchLabel}暂不支持在生图画布中打开。` : loadError;
     return (
-      <AppShell activeNav="create" fullHeight crumbs={[{ label: "生图画布", to: "/create/canvas" }]} statusText={loadError || "正在加载画布…"} statusTone={loadError ? "error" : "running"}>
-        <div className="flow-loading">
-          {loadError || "正在加载画布…"}
-          {loadError && <button type="button" className="pa-topbar-btn" onClick={() => void navigate({ to: "/create/canvas" })}>返回画布列表</button>}
-        </div>
-      </AppShell>
-    );
-  }
-
-  const batchLabel = canvasExcludedBatch(workbench.suite.origin);
-  if (batchLabel) {
-    return (
-      <AppShell activeNav="create" fullHeight crumbs={[{ label: "生图画布", to: "/create/canvas" }]} statusText={`${batchLabel}暂不支持画布模式`} statusTone="error">
-        <div className="flow-loading">{batchLabel}暂不支持在生图画布中打开。<button type="button" className="pa-topbar-btn" onClick={() => void navigate({ to: "/create/canvas" })}>返回画布列表</button></div>
+      <AppShell activeNav="create" fullHeight crumbs={[{ label: "生图画布", to: "/create/canvas" }]}
+        statusText={batchLabel ? `${batchLabel}暂不支持画布模式` : message || "正在加载画布…"} statusTone={message ? "error" : "running"}>
+        <main className="grid flex-1 place-content-center justify-items-center gap-4">
+          <p role={message ? "alert" : "status"}>{message || "正在加载画布…"}</p>
+          {message && <button type="button" className={buttonVariants({ variant: "outline", size: "sm" })}
+            onClick={() => void navigate({ to: "/create/canvas" })}>返回画布列表</button>}
+        </main>
       </AppShell>
     );
   }
@@ -1151,13 +1164,13 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
       statusText={isGenerating ? "模型生成中…" : "已保存"}
       statusTone={isGenerating ? "running" : "pass"}
       centerSlot={
-        <div className="pa-view-switch" role="tablist" aria-label="工作台视图">
-          <button className={mode === "compose" ? "is-active" : ""} type="button" role="tab" aria-selected={mode === "compose"} onClick={() => switchView("board")}>创作板</button>
-          <button className={mode === "gallery" ? "is-active" : ""} type="button" role="tab" aria-selected={mode === "gallery"} onClick={() => switchView("gallery")}>成品展示板</button>
+        <div className="flex items-center gap-1 rounded-lg border bg-muted p-1 text-xs [&_button]:rounded-md [&_button]:px-3 [&_button]:py-1 [&_button[aria-selected=true]]:bg-card [&_button[aria-selected=true]]:shadow-sm" role="tablist" aria-label="工作台视图">
+          <button type="button" role="tab" aria-selected={mode === "compose"} onClick={() => switchView("board")}>创作板</button>
+          <button type="button" role="tab" aria-selected={mode === "gallery"} onClick={() => switchView("gallery")}>成品展示板</button>
         </div>
       }
       rightSlot={
-        <button type="button" className="pa-topbar-btn" onClick={() => void navigate({ href: returnPath })}>
+        <button type="button" className={buttonVariants({ variant: "outline", size: "sm" })} onClick={() => void navigate({ href: returnPath })}>
           {isFreeCanvas ? "返回画布列表" : "返回套图"}
         </button>
       }
@@ -1170,31 +1183,31 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
           onNotify={notify}
         />
       ) : (
-        <main className="wb-main pa-wb-main">
-          <section className="wb-workspace">
-            <div className="wb-canvas-panel">
-              <div className="wb-canvas-toolbar">
+        <main className="h-auto min-h-0 flex-1 overflow-hidden">
+          <section className={cn("grid h-full min-h-0 grid-cols-1", !collapsed && "md:grid-cols-[minmax(0,1fr)_310px] xl:grid-cols-[minmax(0,1fr)_340px]")}>
+            <div className="flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 [&>div:first-child]:grid [&_span]:text-xs [&_span]:text-muted-foreground">
                 <div>
                   <strong>创作画布（三泳道）</strong>
                   <span>
                     {selectedNodeId ? "已高亮选中节点上下游血缘 · 点击画布空白取消高亮" : "左侧输入素材 → 中间主图/详情任务 → 右侧编辑子卡"}
                   </span>
                 </div>
-                <div className="wb-canvas-actions">
+                <div className="flex flex-wrap items-center gap-1.5 [&>button]:inline-flex [&>button]:h-7 [&>button]:items-center [&>button]:gap-1 [&>button]:rounded-md [&>button]:border [&>button]:px-2 [&>button]:text-xs [&>button:hover]:shadow-sm">
                   <input ref={uploadInput} type="file" aria-label="上传商品图" accept="image/png,image/jpeg,image/webp" multiple hidden onChange={(event) => void uploadProductImages(event)} />
-                  <button type="button" className="wb-upload-product" disabled={uploading} onClick={() => uploadInput.current?.click()}><Icon name="image" />{uploading ? "上传中…" : "上传商品图"}</button>
+                  <button type="button" className="bg-card" disabled={uploading} onClick={() => uploadInput.current?.click()}><Icon name="image" />{uploading ? "上传中…" : "上传商品图"}</button>
                   <button type="button" onClick={() => setCustomTaskOpen(true)}>+ 新建任务卡</button>
                   {unfinishedTasks.length > 0 ? (
-                    <button type="button" className="wb-primary-action" disabled={isGenerating} onClick={() => generateAll(true).catch((error) => notify(error instanceof Error ? error.message : "批量生成提交失败"))}>
+                    <button type="button" className={buttonVariants({ size: "sm" })} disabled={isGenerating} onClick={() => generateAll(true).catch((error) => notify(error instanceof Error ? error.message : "批量生成提交失败"))}>
                       {isGenerating ? "生成中…" : `生成待完成 (${unfinishedTasks.length})`}
                     </button>
                   ) : (
-                    <button type="button" className="wb-primary-action" disabled={isGenerating || !activeTasks.some(hasTaskReference)} onClick={() => generateAll(false).catch((error) => notify(error instanceof Error ? error.message : "批量生成提交失败"))}>
+                    <button type="button" className={buttonVariants({ size: "sm" })} disabled={isGenerating || !activeTasks.some(hasTaskReference)} onClick={() => generateAll(false).catch((error) => notify(error instanceof Error ? error.message : "批量生成提交失败"))}>
                       {isGenerating ? "生成中…" : "重新生成全部"}
                     </button>
                   )}
                   {failedTaskCount > 0 && (
-                    <button type="button" className="wb-retry-failed-btn" disabled={isGenerating} onClick={() => retryFailedTasks().catch((error) => notify(error instanceof Error ? error.message : "批量重试失败"))}>
+                    <button type="button" className="bg-red-50 text-destructive" disabled={isGenerating} onClick={() => retryFailedTasks().catch((error) => notify(error instanceof Error ? error.message : "批量重试失败"))}>
                       重试失败 ({failedTaskCount})
                     </button>
                   )}
@@ -1203,7 +1216,7 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
                   <button type="button" onClick={openStyleDrawer}>{styleOverride ? "风格覆盖（已生效）" : "全局风格"}</button>
                 </div>
               </div>
-              <div className="wb-filter-strip" role="group" aria-label="画布卡片筛选">
+              <div className="flex flex-wrap items-center gap-1 text-xs [&_button]:rounded-md [&_button]:px-2 [&_button]:py-1 [&_button:hover]:bg-muted [&_button[aria-pressed=true]]:bg-primary [&_button[aria-pressed=true]]:text-white" role="group" aria-label="画布卡片筛选">
                 {([
                   ["all", `全部 (${activeTasks.length + editChildCount})`],
                   ["main", `主图 (${mainTaskCount})`],
@@ -1214,30 +1227,32 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
                   <button
                     key={key}
                     type="button"
-                    className={canvasFilter === key ? "is-active" : ""}
-                    onClick={() => { setSelectedNodeId(null); setCanvasFilter(key); }}
+                    aria-pressed={canvasFilter === key}
+                    onClick={() => { ui.setState({ selectedNodeId: null, canvasFilter: key }); }}
                   >
                     {label}
                   </button>
                 ))}
                 {unfinishedTasks.length > 0 && unfinishedTasks.length < activeTasks.length && (
-                  <button type="button" className="wb-filter-extra" disabled={isGenerating} onClick={() => generateAll(false).catch((error) => notify(error instanceof Error ? error.message : "批量生成提交失败"))}>
+                  <button type="button" className="text-secondary-foreground" disabled={isGenerating} onClick={() => generateAll(false).catch((error) => notify(error instanceof Error ? error.message : "批量生成提交失败"))}>
                     全部重生成 ({activeTasks.length})
                   </button>
                 )}
+                <Button className="ml-auto" variant="ghost" size="sm" aria-expanded={!collapsed} onClick={() => ui.setState({ collapsed: !collapsed })}>
+                  {collapsed ? "展开检查器" : "收起检查器"}
+                </Button>
               </div>
-              <div className="wb-canvas wb-canvas-compose">
+              <div data-testid="canvas" className="min-h-0 flex-1 overflow-hidden rounded-xl border bg-zinc-100/60">
                 <ReactFlow
                   nodes={nodes}
                   edges={edges}
                   nodeTypes={nodeTypes}
                   onNodesChange={handleNodesChange}
-                  onMoveEnd={(_, next) => { setViewport(next); persistLayout(nodesRef.current, next).catch(() => undefined); }}
-                  defaultViewport={viewport}
-                  onPaneClick={() => setSelectedNodeId(null)}
+                  onMoveEnd={(_, next) => { ui.setState({ viewport: next }); persistLayout(nodesRef.current, next).catch(() => undefined); }}
+                  defaultViewport={latestWorkbench.current ? viewport : workbench.layout?.viewport ?? viewport}
+                  onPaneClick={() => ui.setState({ selectedNodeId: null })}
                   onNodeClick={(_, node) => {
-                    setSelectedNodeId(node.id);
-                    if (node.data.task) setSelectedTaskId(node.data.task.id);
+                    ui.setState({ selectedNodeId: node.id, ...(node.data.task && { selectedTaskId: node.data.task.id }) });
                   }}
                   nodesDraggable
                   nodesConnectable={false}
@@ -1263,13 +1278,13 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
               </div>
             </div>
 
-            <aside className="wb-rail">
-              <div className="wb-rail-head">
+            <aside hidden={collapsed} aria-label="任务检查器" className="min-h-0 space-y-4 overflow-y-auto border-l bg-card p-4 wrap-anywhere [&_textarea]:min-h-28 [&_textarea]:rounded-md [&_textarea]:border [&_textarea]:p-2 [&_select]:w-full [&_select]:rounded-md [&_select]:border [&_select]:p-2">
+              <div className="space-y-2 [&_strong]:block [&_strong]:text-base">
                 <div>
                   <span>当前参数</span>
                   <strong>{selectedTask ? selectedTask.title : "选择一张任务卡"}</strong>
                 </div>
-                <div className="wb-parameter-pills">
+                <div className="flex flex-wrap gap-1 text-xs [&>*]:rounded [&>*]:bg-muted [&>*]:px-2 [&>*]:py-1 [&_a:hover]:underline">
                   <Link to="/settings/preferences">
                     {defaultImageModel ?? (defaultImageModel === null ? "设置默认生图模型" : "偏好设置")}
                   </Link>
@@ -1277,41 +1292,41 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
                   <span>{selectedTask ? sizeFor(selectedTask) : "1K"}</span>
                 </div>
               </div>
-              <div className="wb-mode-explainer">
+              <div className="rounded-lg bg-muted p-3 text-xs [&_strong]:ml-2 [&_p]:mt-1 [&_p]:text-muted-foreground">
                 <span>当前模式</span>
                 <strong>{isFreeCanvas ? "自由画布" : "套图模式"}</strong>
                 <p>同一画布中统一管理参考图、白底图、任务提示词、编辑血缘子卡和版本快照。</p>
               </div>
-              <div className="wb-reference-strip">
+              <div className="grid grid-cols-3 border-b pb-3 text-center [&_strong]:block [&_strong]:text-lg [&_span]:text-muted-foreground">
                 <div><strong>{workbench.inputImages.length}</strong><span>输入图</span></div>
                 <div><strong>{activeTasks.length}</strong><span>任务卡</span></div>
                 <div><strong>{workbench.imageEditChildren?.length ?? 0}</strong><span>编辑子卡</span></div>
               </div>
               {selectedTask ? (
-                <div className="wb-inspector-body">
-                  <div className="wb-selected-title">
+                <div className="grid grid-cols-1 gap-3 [&_textarea]:leading-relaxed">
+                  <div className="grid gap-1 [&_span]:text-xs [&_span]:text-muted-foreground">
                     <span>{selectedIsImageEditChild ? "编辑派生子卡" : selectedTask.imageType === "main" ? "主图任务" : "详情页任务"}</span>
                     <strong>{selectedTask.title}</strong>
                   </div>
-                  <div className="wb-inspector-prompt">
+                  <div data-testid="effective-prompt" className="grid grid-cols-1 gap-1 text-xs [&_pre]:max-h-32 [&_pre]:overflow-auto [&_pre]:rounded-md [&_pre]:bg-muted [&_pre]:p-2 [&_pre]:font-sans [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere">
                     <span>{selectedIsImageEditChild ? "子卡版本冻结提示词" : appliesStyleOverride ? "生效提示词预览（已应用画布风格覆盖）" : "生效提示词预览"}</span>
                     <pre>{effectiveInspectorPrompt}</pre>
                   </div>
                   {!selectedIsImageEditChild && currentVersion && frozenVersionPrompt && frozenVersionPrompt !== effectiveInspectorPrompt && (
-                    <div className="wb-inspector-prompt">
+                    <div data-testid="effective-prompt" className="grid grid-cols-1 gap-1 text-xs [&_pre]:max-h-32 [&_pre]:overflow-auto [&_pre]:rounded-md [&_pre]:bg-muted [&_pre]:p-2 [&_pre]:font-sans [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere">
                       <span>当前版本 v{currentVersion.versionNumber} 已冻结历史快照</span>
                       <pre>{frozenVersionPrompt}</pre>
                     </div>
                   )}
                   {!selectedIsImageEditChild && (
-                    <label className="wb-inspector-field">
+                    <label className="grid min-w-0 gap-1.5 text-xs">
                       <span>提示词草稿</span>
                       <textarea value={promptDraft} onChange={(event) => setPromptDraft(event.target.value)} />
                     </label>
                   )}
                   {!selectedIsImageEditChild && (
                     <>
-                      <label className="wb-inspector-field">
+                      <label className="grid min-w-0 gap-1.5 text-xs">
                         <span>商品参考图</span>
                         <select value={selectedTask.sourceInputImageId ?? ""} disabled={!workbench.inputImages.length || savingTaskInput || selectedTask.status === "generating"} onChange={(event) => saveTaskInput({ sourceInputImageId: event.target.value }, "已绑定商品参考图").catch(() => notify("商品图绑定失败"))}>
                           <option value="" disabled>{selectedTask.sourceLibraryReferenceId ? "已绑定图片库参考图" : "未绑定商品图"}</option>
@@ -1322,7 +1337,7 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
                     </>
                   )}
                   {selectedTask.originKind === "reverse_import" && (
-                    <label className="wb-inspector-field wb-checkbox-field">
+                    <label className="flex flex-wrap items-center gap-2">
                       <span>爆品图参考</span>
                       <input type="checkbox" checked={selectedTask.generationParams?.explosiveReferenceEnabled !== false} onChange={(event) => updateTaskParams({ explosiveReferenceEnabled: event.target.checked }).catch(() => notify("参考图开关保存失败"))} />
                       <small>默认携带爆品图，仅参考构图、光影和版式</small>
@@ -1330,21 +1345,21 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
                   )}
                   {!selectedIsImageEditChild && (
                     <>
-                      <label className="wb-inspector-field"><span>比例</span><select value={ratioFor(selectedTask)} disabled={savingTaskInput} onChange={(event) => updateTaskParams({ ratio: event.target.value }).catch(() => notify("比例保存失败"))}>{parameterOptions(imageOptions.aspectRatios, ratioFor(selectedTask))}</select></label>
-                      <label className="wb-inspector-field"><span>分辨率</span><select value={sizeFor(selectedTask)} disabled={savingTaskInput} onChange={(event) => updateTaskParams({ size: event.target.value }).catch(() => notify("分辨率保存失败"))}>{parameterOptions(imageOptions.sizes, sizeFor(selectedTask))}</select></label>
-                      <ResolutionCostNote size={sizeFor(selectedTask)} className="wb-resolution-note" />
-                      <label className="wb-inspector-field"><span>清晰度</span><select value={qualityFor(selectedTask)} onChange={(event) => updateTaskParams({ quality: event.target.value }).catch(() => notify("清晰度保存失败"))}><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>
-                      <div className="wb-batch-sync-row">
+                      <label className="grid min-w-0 gap-1.5 text-xs"><span>比例</span><select value={ratioFor(selectedTask)} disabled={savingTaskInput} onChange={(event) => updateTaskParams({ ratio: event.target.value }).catch(() => notify("比例保存失败"))}>{parameterOptions(imageOptions.aspectRatios, ratioFor(selectedTask))}</select></label>
+                      <label className="grid min-w-0 gap-1.5 text-xs"><span>分辨率</span><select value={sizeFor(selectedTask)} disabled={savingTaskInput} onChange={(event) => updateTaskParams({ size: event.target.value }).catch(() => notify("分辨率保存失败"))}>{parameterOptions(imageOptions.sizes, sizeFor(selectedTask))}</select></label>
+                      <ResolutionCostNote size={sizeFor(selectedTask)} className="text-xs text-amber-800" />
+                      <label className="grid min-w-0 gap-1.5 text-xs"><span>清晰度</span><select value={qualityFor(selectedTask)} onChange={(event) => updateTaskParams({ quality: event.target.value }).catch(() => notify("清晰度保存失败"))}><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>
+                      <div className="text-xs underline">
                         <button type="button" onClick={() => batchSyncParams(selectedTask.imageType).catch(() => notify("批量同步失败"))}>
                           同步参数到全部{selectedTask.imageType === "main" ? "主图" : "详情图"}
                         </button>
                       </div>
                     </>
                   )}
-                  {missingReference && <p className="wb-inspector-field">{missingReferenceHint}</p>}
-                  <div className="wb-inspector-actions">
-                    {!selectedIsImageEditChild && <button type="button" className="wb-primary-action" onClick={() => savePrompt().catch(() => notify("提示词保存失败"))}>保存提示词</button>}
-                    <button type="button" className="wb-primary-action" disabled={missingReference || savingTaskInput || selectedTask.status === "generating"} title={missingReference ? missingReferenceHint : undefined} onClick={() => generateOne(selectedTask, promptDraft).catch((error) => notify(error instanceof Error ? error.message : "生成提交失败"))}>
+                  {missingReference && <p className="grid min-w-0 gap-1.5 text-xs">{missingReferenceHint}</p>}
+                  <div className="flex flex-wrap gap-2 [&_button]:flex [&_button]:items-center [&_button]:gap-1 [&_button]:rounded-md [&_button]:border [&_button]:px-2 [&_button]:py-1 [&_button]:text-xs">
+                    {!selectedIsImageEditChild && <button type="button" className={buttonVariants({ size: "sm" })} onClick={() => savePrompt().catch(() => notify("提示词保存失败"))}>保存提示词</button>}
+                    <button type="button" className={buttonVariants({ size: "sm" })} disabled={missingReference || savingTaskInput || selectedTask.status === "generating"} title={missingReference ? missingReferenceHint : undefined} onClick={() => generateOne(selectedTask, promptDraft).catch((error) => notify(error instanceof Error ? error.message : "生成提交失败"))}>
                       {selectedIsImageEditChild ? "再次生成" : "创作"}
                     </button>
                     <button type="button" onClick={() => copyPrompt({ ...selectedTask, promptDraft }).catch(() => notify("复制失败"))}><Icon name="copy" />复制提示词</button>
@@ -1357,7 +1372,7 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
                   </div>
                 </div>
               ) : (
-                <div className="wb-inspector-empty">从画布选择任务卡，查看提示词、血缘与输出参数。</div>
+                <div className="py-6 text-muted-foreground">从画布选择任务卡，查看提示词、血缘与输出参数。</div>
               )}
               <PromptLibraryButton onNotify={notify} />
             </aside>
@@ -1367,21 +1382,14 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
 
       {/* 画布风格覆盖抽屉 */}
       {styleDrawerOpen && (
-        <div className="wb-style-drawer-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !savingStyle) setStyleDrawerOpen(false); }}>
-          <aside className="wb-style-drawer" role="dialog" aria-modal="true" aria-labelledby="wb-style-drawer-title">
-            <header>
-              <div>
-                <span>CANVAS STYLE OVERRIDE</span>
-                <h2 id="wb-style-drawer-title">画布风格覆盖</h2>
-              </div>
-              <button type="button" aria-label="关闭风格覆盖抽屉" disabled={savingStyle} onClick={() => setStyleDrawerOpen(false)}><Icon name="x" /></button>
-            </header>
-            <div className="wb-style-drawer-body">
-              <div className="wb-style-origin">
+        <Drawer title="画布风格覆盖" eyebrow="CANVAS STYLE OVERRIDE" closeLabel="关闭风格覆盖抽屉"
+          dismissDisabled={savingStyle} onClose={() => setStyleDrawerOpen(false)}>
+            <div className="grid gap-4 p-5">
+              <div className="space-y-2 rounded-lg bg-muted p-3 wrap-anywhere">
                 <strong>{workbench.planSnapshot ? "原计划冻结全局风格（只读）" : "自由风格"}</strong>
                 <p>{planStyleGuide}</p>
               </div>
-              <label className="wb-style-field">
+              <label className="grid gap-2 [&_textarea]:rounded-md [&_textarea]:border [&_textarea]:p-3 [&_small]:text-muted-foreground">
                 <span>工作台前向覆盖风格</span>
                 <textarea
                   rows={6}
@@ -1393,19 +1401,18 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
                 <small>保存后仅影响此后新提交的单卡或批量生图（写入新快照），绝不改写已确认结构计划快照、单卡草稿原文或任何历史版本。</small>
               </label>
             </div>
-            <footer>
+            <footer className="mt-auto flex justify-end gap-3 border-t p-4">
               {styleOverride && (
-                <button type="button" className="wb-style-reset" disabled={savingStyle} onClick={() => void saveStyleOverride(null)}>
+                <button type="button" className="mr-auto text-destructive" disabled={savingStyle} onClick={() => void saveStyleOverride(null)}>
                   {workbench.planSnapshot ? "恢复原计划风格" : "清除画布风格"}
                 </button>
               )}
               <button type="button" disabled={savingStyle} onClick={() => setStyleDrawerOpen(false)}>取消</button>
-              <button type="button" className="wb-primary-action" disabled={savingStyle || !styleDraft.trim()} onClick={() => void saveStyleOverride(styleDraft.trim())}>
+              <button type="button" className={buttonVariants({ size: "sm" })} disabled={savingStyle || !styleDraft.trim()} onClick={() => void saveStyleOverride(styleDraft.trim())}>
                 {savingStyle ? "保存中…" : "保存画布风格覆盖"}
               </button>
             </footer>
-          </aside>
-        </div>
+        </Drawer>
       )}
 
       {editor && (
