@@ -1,13 +1,8 @@
 import { createHash } from "node:crypto";
 import { isViralLeafType } from "@picagent/shared/viral-video";
 import { APLUS_MODULES } from "@picagent/shared/aplus";
-
-export const PROMPT_STAGES = [
-  "base_refine", "plan", "structure_plan", "category_prompt", "task_image",
-  "reverse_prompt", "listing_copy", "replica_prompt", "product_onboarding",
-  "aplus_plan", "aplus_module_rule", "aplus_image", "aplus_ai_write",
-  "viral_video_script", "viral_video_type_rule", "viral_video_ai_write", "viral_video_creator_prompt",
-] as const;
+import { PROMPT_STAGES } from "@picagent/shared/resource-schemas";
+export { PROMPT_STAGES };
 export type PromptStage = (typeof PROMPT_STAGES)[number];
 export type PromptVersionStatus = "draft" | "published" | "retired";
 
@@ -173,7 +168,8 @@ const V11_STAGE_CONTRACTS = {
   },
 } as const;
 
-export class ViralPromptContractError extends Error {}
+export class PromptContractError extends Error {}
+export class ViralPromptContractError extends PromptContractError {}
 
 const viralStageCodes: Partial<Record<PromptStage, string>> = {
   viral_video_script: "viral-video.script-plan",
@@ -221,49 +217,49 @@ export function validatePromptTemplateContract(
     return;
   }
   if (record.stage === "product_onboarding") {
-    if (record.kind !== "planner" || record.executionTarget !== "llm") throw new Error(`Product onboarding template ${record.code} must be an llm planner`);
+    if (record.kind !== "planner" || record.executionTarget !== "llm") throw new PromptContractError(`Product onboarding template ${record.code} must be an llm planner`);
     const schemaVersion = (record.outputSchema.properties as Record<string, unknown> | undefined)?.schemaVersion as Record<string, unknown> | undefined;
-    if (!schemaVersion || schemaVersion.const !== "product-onboarding-v1") throw new Error(`Product onboarding template ${record.code} has incompatible output schema`);
-    if (!record.body.includes("product-onboarding-v1")) throw new Error(`Product onboarding template ${record.code} body must declare product-onboarding-v1`);
+    if (!schemaVersion || schemaVersion.const !== "product-onboarding-v1") throw new PromptContractError(`Product onboarding template ${record.code} has incompatible output schema`);
+    if (!record.body.includes("product-onboarding-v1")) throw new PromptContractError(`Product onboarding template ${record.code} body must declare product-onboarding-v1`);
     return;
   }
   if (record.stage === "replica_prompt") {
-    if (record.kind !== "planner" || record.executionTarget !== "llm") throw new Error(`Replica template ${record.code} must be an llm planner`);
+    if (record.kind !== "planner" || record.executionTarget !== "llm") throw new PromptContractError(`Replica template ${record.code} must be an llm planner`);
     const schemaVersion = (record.outputSchema.properties as Record<string, unknown> | undefined)?.schemaVersion as Record<string, unknown> | undefined;
-    if (!schemaVersion || schemaVersion.const !== "replica-prompt-v1") throw new Error(`Replica template ${record.code} has incompatible output schema`);
-    if (!record.body.includes("replica-prompt-v1")) throw new Error(`Replica template ${record.code} body must declare replica-prompt-v1`);
+    if (!schemaVersion || schemaVersion.const !== "replica-prompt-v1") throw new PromptContractError(`Replica template ${record.code} has incompatible output schema`);
+    if (!record.body.includes("replica-prompt-v1")) throw new PromptContractError(`Replica template ${record.code} body must declare replica-prompt-v1`);
     const cloneLevel = record.applicability?.cloneLevel;
-    if (cloneLevel !== "compose" && cloneLevel !== "high") throw new Error(`Replica template ${record.code} applicability.cloneLevel must be compose or high`);
+    if (cloneLevel !== "compose" && cloneLevel !== "high") throw new PromptContractError(`Replica template ${record.code} applicability.cloneLevel must be compose or high`);
     return;
   }
   if (record.stage === "aplus_plan" || record.stage === "aplus_module_rule" || record.stage === "aplus_image" || record.stage === "aplus_ai_write") {
     const [kind, target] = record.stage === "aplus_image" ? ["direct_generation", "image_model"] : ["planner", "llm"];
-    if (record.kind !== kind || record.executionTarget !== target) throw new Error(`A+ template ${record.code} must be a ${target} ${kind}`);
+    if (record.kind !== kind || record.executionTarget !== target) throw new PromptContractError(`A+ template ${record.code} must be a ${target} ${kind}`);
     if (record.stage === "aplus_module_rule") {
       const moduleCode = record.applicability?.moduleCode;
       if (!APLUS_MODULES.some(({ code }) => code === moduleCode) || record.code !== `aplus.module.${moduleCode}`) {
-        throw new Error(`A+ module rule ${record.code} must use a valid applicability.moduleCode matching its code`);
+        throw new PromptContractError(`A+ module rule ${record.code} must use a valid applicability.moduleCode matching its code`);
       }
     }
     if (record.stage === "aplus_plan") {
       const schemaVersion = (record.outputSchema.properties as Record<string, unknown> | undefined)?.schemaVersion as Record<string, unknown> | undefined;
       if (schemaVersion?.const !== "aplus-plan-v1" || !record.body.includes("aplus-plan-v1")) {
-        throw new Error(`A+ plan template ${record.code} must declare aplus-plan-v1 in its schema and body`);
+        throw new PromptContractError(`A+ plan template ${record.code} must declare aplus-plan-v1 in its schema and body`);
       }
     }
     return;
   }
   if (record.stage !== "structure_plan" && record.stage !== "category_prompt" && record.stage !== "listing_copy") return;
   const contract = V11_STAGE_CONTRACTS[record.stage];
-  if (record.code !== contract.code) throw new Error(`V1.1 template code must be ${contract.code}`);
-  if (record.kind !== "planner" || record.executionTarget !== "llm") throw new Error(`V1.1 template ${record.code} must be an llm planner`);
+  if (record.code !== contract.code) throw new PromptContractError(`V1.1 template code must be ${contract.code}`);
+  if (record.kind !== "planner" || record.executionTarget !== "llm") throw new PromptContractError(`V1.1 template ${record.code} must be an llm planner`);
   const schemaVersion = (record.outputSchema.properties as Record<string, unknown> | undefined)?.schemaVersion as Record<string, unknown> | undefined;
-  if (!schemaVersion || schemaVersion.const !== contract.schemaVersion) throw new Error(`V1.1 template ${record.code} has incompatible output schema`);
+  if (!schemaVersion || schemaVersion.const !== contract.schemaVersion) throw new PromptContractError(`V1.1 template ${record.code} has incompatible output schema`);
   const inputKeys = new Set(record.inputSchema.map((field) => field.key));
   const missing = contract.requiredInputKeys.find((key) => !inputKeys.has(key));
-  if (missing) throw new Error(`V1.1 template ${record.code} is missing input field ${missing}`);
-  if (!record.body.includes(contract.schemaVersion)) throw new Error(`V1.1 template ${record.code} body must declare ${contract.schemaVersion}`);
-  if (record.body.includes("suite-plan-v1")) throw new Error(`V1.1 template ${record.code} still contains the one-shot plan contract`);
+  if (missing) throw new PromptContractError(`V1.1 template ${record.code} is missing input field ${missing}`);
+  if (!record.body.includes(contract.schemaVersion)) throw new PromptContractError(`V1.1 template ${record.code} body must declare ${contract.schemaVersion}`);
+  if (record.body.includes("suite-plan-v1")) throw new PromptContractError(`V1.1 template ${record.code} still contains the one-shot plan contract`);
 }
 
 const FIELD_DEFINITIONS: Array<{ aliases: string[]; key: string; type?: PromptInputField["type"]; options?: string[] }> = [

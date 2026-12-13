@@ -14,13 +14,12 @@ import { fail } from "@picagent/core/api-errors";
 import type { AppResponse } from "@picagent/core/api-response";
 import type { UploadFile } from "@picagent/core/types";
 import type { StudioDependencies } from "@picagent/core/app-dependencies";
-import { createRouter, isApiPathname } from "./http/router.js";
+import { createRouter, decodeParam, isApiPathname } from "./http/router.js";
 import type { ConnectionMeta, RequestHeaders } from "@picagent/core/auth/request-meta";
 import { createStudioServices } from "@picagent/core/services/studio-services";
 import { registerSuiteRoutes } from "./routes/suite-routes.js";
 import { registerReverseRoutes } from "./routes/reverse-routes.js";
-import { registerLibraryRoutes } from "./routes/library-routes.js";
-import { registerPromptRoutes } from "./routes/prompt-routes.js";
+import { registerSuiteLibraryReferences } from "./routes/library-routes.js";
 import { registerPlanRoutes } from "./routes/plan-routes.js";
 import { registerDeliveryRoutes } from "./routes/delivery-routes.js";
 import { registerTaskRoutes } from "./routes/task-routes.js";
@@ -70,12 +69,11 @@ function createBusinessApp(deps: StudioDependencies) {
   const services = createStudioServices(deps, dispatchBusinessRequest);
   const { upload, preview, previewBaseVersion } = registerSuiteRoutes(router, services);
   const { previewReverseReference } = registerReverseRoutes(router, services);
-  const { previewLibraryResource } = registerLibraryRoutes(router, services);
+  registerSuiteLibraryReferences(router, services);
   const usage = (id: string) => ({
     productCardCount: services.productCardRepository instanceof MemoryProductCardRepository ? services.productCardRepository.countOwned(id) : 0,
     suiteBatchCount: deps.repository instanceof MemorySuiteRepository ? deps.repository.countOwned(id) : 0,
   });
-  registerPromptRoutes(router, services);
   registerPlanRoutes(router, services);
   registerDeliveryRoutes(router, services);
   const { previewTaskVersion } = registerTaskRoutes(router, services);
@@ -119,28 +117,22 @@ function createBusinessApp(deps: StudioDependencies) {
     const routed = router.handle(method, path, options);
     if (routed) return routed;
     if (/^\/api\/listing-copies(?:[/?]|$)/.test(path)) return services.listing.request(method, path, options.body);
-    if (/^\/api\/product-cards(?:[/?]|$)/.test(path)) return services.productCards.request(method, path, options.body);
-    if (/^\/api\/product-onboarding\/sessions(?:[/?]|$)/.test(path)) return services.productOnboarding.request(method, path, options.body);
-    if (path === "/api/model-settings" || path.startsWith("/api/model-settings/")) {
-      return deps.modelSettings ? deps.modelSettings.request(method, path, options.body) : fail("NOT_FOUND", 404);
-    }
     if (path.startsWith("/api/image-editor/")) {
       return deps.imageEditorApi ? deps.imageEditorApi.request(method, path, options) : fail("IMAGE_EDITOR_NOT_CONFIGURED", 503);
     }
     return fail("NOT_FOUND", 404);
   }
 
-  const helpers: Omit<SuiteStudioApp, "request" | "requestHttp" | "fastify"> = {
+  const helpers: Omit<SuiteStudioApp, "request" | "requestHttp" | "fastify" | "previewLibraryResource"> = {
     authorize: (headers) => authenticated(headers, async () => null), dispose: viral.dispose, resumeInFlightViralVideoTasks: viral.resumeInFlightViralVideoTasks,
     upload: (id, file, headers) => authenticated(headers, () => upload(id, file)),
     preview: (id, imageId, kind, headers) => authenticated(headers, () => preview(id, imageId, kind)),
     previewBaseVersion: (id, imageId, versionId, headers) => authenticated(headers, () => previewBaseVersion(id, imageId, versionId)),
     previewTaskVersion: (id, versionId, delivery, headers) => authenticated(headers, () => previewTaskVersion(id, versionId, delivery)),
-    previewLibraryResource: (id, headers) => authenticated(headers, () => previewLibraryResource(id)),
     previewReverseReference: (id, ref, kind, headers) => authenticated(headers, () => previewReverseReference(id, ref, kind)),
     previewReplicaReference: (id, ref, kind, headers) => authenticated(headers, () => services.replicaPipeline.previewReference(id, ref, kind)),
   };
-  return { helpers, usage, guarded, dispatchHttp, dispatchBusinessRequest };
+  return { services, helpers, usage, guarded, dispatchHttp, dispatchBusinessRequest };
 }
 
 export function createFastifyApp(deps: StudioDependencies) {
@@ -153,9 +145,11 @@ export function createFastifyApp(deps: StudioDependencies) {
 export function createSuiteStudioApp(deps: StudioDependencies): SuiteStudioApp {
   const business = createBusinessApp(deps);
   const fastify = buildHost(deps, business);
-  const native = (path: string) => /^\/api\/(?:auth|admin|health|openapi\.json)(?:[/?]|$)/i.test(path);
+  const native = (path: string) => /^\/api\/(?:auth|admin|health|openapi\.json|product-cards|product-onboarding\/sessions|model-settings|library|prompt-templates|rag\/chunks\/search|platforms)(?:[/?]|$)/i.test(path);
   return {
     ...business.helpers, fastify,
+    previewLibraryResource: (id, headers) =>
+      injectNativeRequest(fastify, "GET", `/api/library/resources/${encodeURIComponent(decodeParam(id) ?? id)}/preview`, { headers }, deps),
     async dispose() {
       await fastify.close();
       await business.helpers.dispose();

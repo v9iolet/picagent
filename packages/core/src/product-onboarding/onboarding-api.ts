@@ -2,33 +2,23 @@ import { randomUUID } from "node:crypto";
 import {
   emptyProductCardFields,
   getMissingRequiredProductCardFields,
-  PRODUCT_CARD_ALL_FIELDS,
-  PRODUCT_CARD_FIELD_LABELS,
-  PRODUCT_CARD_FIELD_LIMITS,
-  PRODUCT_CARD_MAX_IMAGE_BASE64_CHARS,
   PRODUCT_CARD_REQUIRED_FIELDS,
-  productCardCharLength,
   validateProductCardFields,
-  type ProductCardFields,
 } from "@picagent/shared/product-card";
 import {
   buildProductOnboardingImagePreviewUrl,
   PRODUCT_ONBOARDING_DEFAULT_TITLE,
-  PRODUCT_ONBOARDING_MAX_MESSAGE_CHARS,
   PRODUCT_ONBOARDING_MAX_SUPPLIER_IMAGES,
-  PRODUCT_ONBOARDING_MAX_TXT_FILE_BYTES,
-  PRODUCT_ONBOARDING_MAX_TXT_FILES_PER_MESSAGE,
-  PRODUCT_ONBOARDING_STATUSES,
   type ProductOnboardingAttachment,
   type ProductOnboardingDraftImage,
-  type ProductOnboardingStatus,
   type ProductOnboardingTxtAttachment,
 } from "@picagent/shared/product-onboarding";
-import { isPlainObject, normalizeUuid, parsePagination } from "../http/validators.js";
 import { previewStorageObject } from "../http/binary-response.js";
 import { fail } from "../api-errors.js";
 import { now, ok, type AppResponse } from "../api-response.js";
-import { processImage, type ProcessedImage } from "../image.js";
+import { decodeNewImageUpload, type PreparedNewUpload } from "../supplier-image.js";
+import { onboardingTxtSchema, type OnboardingDraft, type OnboardingTurn } from "@picagent/shared/product-schemas";
+import { validationError } from "@picagent/shared/validation";
 import type {
   LlmClient,
   ProductCardRepository,
@@ -49,260 +39,19 @@ import type {
   StoredOnboardingDraftImage,
 } from "./onboarding-repository.js";
 
-const ROOT = "/api/product-onboarding/sessions";
-const DATA_URL_RE = /^data:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,(.*)$/i;
-const BASE64_BODY_RE = /^[A-Za-z0-9+/]+={0,2}$/;
-// Reject NUL, disallowed C0 control chars (keeping \t, \n, \r), DEL, and Unicode replacement char.
-const DISALLOWED_TEXT_CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFD]/;
-const MAX_TXT_BASE64_CHARS = Math.ceil(PRODUCT_ONBOARDING_MAX_TXT_FILE_BYTES / 3) * 4 + 16;
-
-type RetainedProcessedImage = Omit<ProcessedImage, "generationInput">;
-
-interface PreparedNewDraftImage {
-  kind: "new";
-  filename: string;
-  rawBytes: Buffer;
-  processed: RetainedProcessedImage;
-}
-
 interface PreparedExistingDraftImage {
   kind: "existing";
   image: StoredOnboardingDraftImage;
 }
 
-type PreparedDraftImageEntry = PreparedNewDraftImage | PreparedExistingDraftImage;
-
-function parseImageUploadPayload(entry: Record<string, unknown>): {
-  filename: string;
-  mimeType: string;
-  base64: string;
-} | null {
-  const filename = typeof entry.filename === "string" ? entry.filename.trim() : "";
-  const rawMime = typeof entry.mimeType === "string" ? entry.mimeType.trim().toLowerCase() : "";
-  const rawBase64 = typeof entry.bytesBase64 === "string" ? entry.bytesBase64.trim() : "";
-  if (!filename || !rawBase64) return null;
-
-  const dataUrlMatch = DATA_URL_RE.exec(rawBase64);
-  if (dataUrlMatch) {
-    const inferredMime = dataUrlMatch[1].toLowerCase();
-    const mimeType = rawMime || inferredMime;
-    if (!mimeType) return null;
-    return { filename, mimeType, base64: dataUrlMatch[2].trim() };
-  }
-
-  if (!rawMime) return null;
-  return { filename, mimeType: rawMime, base64: rawBase64 };
-}
-
-async function decodeNewImageUpload(
-  entry: Record<string, unknown>,
-): Promise<{ ok: true; value: PreparedNewDraftImage } | { ok: false; response: AppResponse }> {
-  const payload = parseImageUploadPayload(entry);
-  if (!payload || !payload.base64) {
-    return { ok: false, response: fail("PRODUCT_CARD_INVALID_IMAGES", 400) };
-  }
-  if (payload.base64.length > PRODUCT_CARD_MAX_IMAGE_BASE64_CHARS) {
-    return { ok: false, response: fail("IMAGE_TOO_LARGE", 400) };
-  }
-  const rawBytes = Buffer.from(payload.base64, "base64");
-  try {
-    const { generationInput: _unused, ...processed } = await processImage(rawBytes, payload.mimeType);
-    return {
-      ok: true,
-      value: {
-        kind: "new",
-        filename: payload.filename,
-        rawBytes,
-        processed,
-      },
-    };
-  } catch (error) {
-    const code = error instanceof Error ? error.message : "INVALID_IMAGE";
-    return { ok: false, response: fail(code, 400) };
-  }
-}
+type PreparedDraftImageEntry = PreparedNewUpload | PreparedExistingDraftImage;
 
 export function validateAndDecodeTxtAttachments(
   rawList: unknown,
 ): { ok: true; value: ProductOnboardingTxtAttachment[] } | { ok: false; response: AppResponse } {
-  if (rawList === undefined || rawList === null) {
-    return { ok: true, value: [] };
-  }
-  if (!Array.isArray(rawList)) {
-    return { ok: false, response: fail("PRODUCT_ONBOARDING_INVALID_TXT_FILE", 400) };
-  }
-  if (rawList.length > PRODUCT_ONBOARDING_MAX_TXT_FILES_PER_MESSAGE) {
-    return { ok: false, response: fail("PRODUCT_ONBOARDING_TOO_MANY_TXT_FILES", 400) };
-  }
-
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  const results: ProductOnboardingTxtAttachment[] = [];
-
-  for (const entry of rawList) {
-    if (!isPlainObject(entry)) {
-      return { ok: false, response: fail("PRODUCT_ONBOARDING_INVALID_TXT_FILE", 400) };
-    }
-    const filename = typeof entry.filename === "string" ? entry.filename.trim() : "";
-    if (!filename || !/\.txt$/i.test(filename)) {
-      return {
-        ok: false,
-        response: fail("PRODUCT_ONBOARDING_INVALID_TXT_FILE", 400, "文本附件仅支持 .txt 文件"),
-      };
-    }
-
-    let rawBytes: Buffer;
-    if (typeof entry.bytesBase64 === "string") {
-      const trimmed = entry.bytesBase64.trim();
-      const dataUrlMatch = DATA_URL_RE.exec(trimmed);
-      const base64Body = (dataUrlMatch ? dataUrlMatch[2] : trimmed).replace(/\s+/g, "");
-      if (!base64Body) {
-        return {
-          ok: false,
-          response: fail("PRODUCT_ONBOARDING_INVALID_TXT_FILE", 400, "文本附件不能为空"),
-        };
-      }
-      if (base64Body.length > MAX_TXT_BASE64_CHARS) {
-        return { ok: false, response: fail("PRODUCT_ONBOARDING_TXT_TOO_LARGE", 400) };
-      }
-      if (base64Body.length % 4 !== 0 || !BASE64_BODY_RE.test(base64Body)) {
-        return { ok: false, response: fail("PRODUCT_ONBOARDING_INVALID_TXT_FILE", 400) };
-      }
-      rawBytes = Buffer.from(base64Body, "base64");
-    } else if (typeof entry.content === "string") {
-      rawBytes = Buffer.from(entry.content, "utf8");
-    } else {
-      return { ok: false, response: fail("PRODUCT_ONBOARDING_INVALID_TXT_FILE", 400) };
-    }
-
-    if (rawBytes.length === 0) {
-      return {
-        ok: false,
-        response: fail("PRODUCT_ONBOARDING_INVALID_TXT_FILE", 400, "文本附件不能为空"),
-      };
-    }
-    if (rawBytes.length > PRODUCT_ONBOARDING_MAX_TXT_FILE_BYTES) {
-      return { ok: false, response: fail("PRODUCT_ONBOARDING_TXT_TOO_LARGE", 400) };
-    }
-
-    let decoded: string;
-    try {
-      decoded = decoder.decode(rawBytes);
-    } catch {
-      return { ok: false, response: fail("PRODUCT_ONBOARDING_TXT_INVALID_UTF8", 400) };
-    }
-    if (decoded.startsWith("\uFEFF")) {
-      decoded = decoded.slice(1);
-    }
-    if (DISALLOWED_TEXT_CONTROL_RE.test(decoded)) {
-      return { ok: false, response: fail("PRODUCT_ONBOARDING_TXT_INVALID_UTF8", 400) };
-    }
-    if (!decoded.trim()) {
-      return {
-        ok: false,
-        response: fail("PRODUCT_ONBOARDING_INVALID_TXT_FILE", 400, "文本附件不能为空"),
-      };
-    }
-
-    results.push({
-      kind: "txt",
-      filename,
-      byteLength: rawBytes.length,
-      charCount: productCardCharLength(decoded),
-      content: decoded,
-    });
-  }
-
-  return { ok: true, value: results };
-}
-
-function validateDraftPatchFields(
-  current: ProductCardFields,
-  patch: Record<string, unknown>,
-): { ok: true; value: ProductCardFields } | { ok: false; response: AppResponse } {
-  const next: ProductCardFields = {
-    ...current,
-    sellingPoints: [...current.sellingPoints],
-  };
-
-  for (const key of PRODUCT_CARD_ALL_FIELDS) {
-    if (!(key in patch)) continue;
-    const raw = patch[key];
-    const label = PRODUCT_CARD_FIELD_LABELS[key];
-
-    if (key === "sellingPoints") {
-      if (raw === undefined || raw === null) {
-        next.sellingPoints = [];
-        continue;
-      }
-      if (!Array.isArray(raw)) {
-        return {
-          ok: false,
-          response: fail("PRODUCT_CARD_VALIDATION_FAILED", 400, "核心卖点必须是字符串数组"),
-        };
-      }
-      const spLimit = PRODUCT_CARD_FIELD_LIMITS.sellingPoints;
-      const cleaned: string[] = [];
-      for (const item of raw) {
-        if (typeof item !== "string") {
-          return {
-            ok: false,
-            response: fail("PRODUCT_CARD_VALIDATION_FAILED", 400, "每条核心卖点必须是文本"),
-          };
-        }
-        const trimmed = item.trim();
-        if (!trimmed) continue;
-        if (productCardCharLength(trimmed) > spLimit.itemMax) {
-          return {
-            ok: false,
-            response: fail(
-              "PRODUCT_CARD_VALIDATION_FAILED",
-              400,
-              `单条核心卖点不能超过 ${spLimit.itemMax} 字`,
-            ),
-          };
-        }
-        cleaned.push(trimmed);
-      }
-      if (cleaned.length > spLimit.maxItems) {
-        return {
-          ok: false,
-          response: fail(
-            "PRODUCT_CARD_VALIDATION_FAILED",
-            400,
-            `核心卖点最多填写 ${spLimit.maxItems} 条`,
-          ),
-        };
-      }
-      next.sellingPoints = cleaned;
-      continue;
-    }
-
-    const limit = PRODUCT_CARD_FIELD_LIMITS[key];
-    if (raw === undefined || raw === null) {
-      next[key] = "";
-      continue;
-    }
-    if (typeof raw !== "string") {
-      return {
-        ok: false,
-        response: fail("PRODUCT_CARD_VALIDATION_FAILED", 400, `${label}必须是文本`),
-      };
-    }
-    const trimmed = raw.trim();
-    if (productCardCharLength(trimmed) > limit.max) {
-      return {
-        ok: false,
-        response: fail(
-          "PRODUCT_CARD_VALIDATION_FAILED",
-          400,
-          `${label}不能超过 ${limit.max} 字`,
-        ),
-      };
-    }
-    next[key] = trimmed;
-  }
-
-  return { ok: true, value: next };
+  const result = onboardingTxtSchema.safeParse(rawList);
+  if (result.success) return { ok: true, value: result.data ?? [] };
+  return { ok: false, response: fail(validationError(result.error).code) };
 }
 
 function toStoredDraftImage(image: ProductOnboardingDraftImage): StoredOnboardingDraftImage {
@@ -463,7 +212,7 @@ export function createProductOnboardingApi(deps: {
   }
 
   async function parseTurnPayload(
-    body: unknown,
+    body: OnboardingTurn,
     existingImages: StoredOnboardingDraftImage[],
   ): Promise<
     | {
@@ -479,50 +228,7 @@ export function createProductOnboardingApi(deps: {
       }
     | { ok: false; response: AppResponse }
   > {
-    if (!isPlainObject(body)) {
-      return {
-        ok: false,
-        response: fail("PRODUCT_ONBOARDING_EMPTY_MESSAGE", 400),
-      };
-    }
-
-    const rawMessage = body.message !== undefined ? body.message : body.content;
-    let message = "";
-    if (rawMessage !== undefined && rawMessage !== null) {
-      if (typeof rawMessage !== "string") {
-        return {
-          ok: false,
-          response: fail("PRODUCT_ONBOARDING_EMPTY_MESSAGE", 400, "消息内容必须是文本"),
-        };
-      }
-      message = rawMessage.trim();
-      if (productCardCharLength(message) > PRODUCT_ONBOARDING_MAX_MESSAGE_CHARS) {
-        return { ok: false, response: fail("PRODUCT_ONBOARDING_MESSAGE_TOO_LONG", 400) };
-      }
-    }
-
-    const explicitTitle =
-      typeof body.title === "string" && body.title.trim() ? body.title.trim() : undefined;
-
-    const rawTxtFiles = body.txtFiles !== undefined ? body.txtFiles : body.textFiles;
-    const txtDecoded = validateAndDecodeTxtAttachments(rawTxtFiles);
-    if (!txtDecoded.ok) return txtDecoded;
-
-    const rawImages =
-      body.supplierImages !== undefined
-        ? body.supplierImages
-        : body.images !== undefined
-          ? body.images
-          : [];
-    if (rawImages !== null && !Array.isArray(rawImages)) {
-      return { ok: false, response: fail("PRODUCT_CARD_INVALID_IMAGES", 400) };
-    }
-    const uploadedList = Array.isArray(rawImages) ? rawImages : [];
-
-    if (!message && txtDecoded.value.length === 0 && uploadedList.length === 0) {
-      return { ok: false, response: fail("PRODUCT_ONBOARDING_EMPTY_MESSAGE", 400) };
-    }
-
+    const { message, title: explicitTitle, txtFiles: txtAttachments, supplierImages } = body;
     const preparedEntries: PreparedDraftImageEntry[] = existingImages.map((image) => ({
       kind: "existing",
       image,
@@ -531,10 +237,7 @@ export function createProductOnboardingApi(deps: {
     const turnImageRefs: Array<{ sha256: string; filename: string; mimeType: string }> = [];
     let hasNewImages = false;
 
-    for (const rawEntry of uploadedList) {
-      if (!isPlainObject(rawEntry)) {
-        return { ok: false, response: fail("PRODUCT_CARD_INVALID_IMAGES", 400) };
-      }
+    for (const rawEntry of supplierImages) {
       const decoded = await decodeNewImageUpload(rawEntry);
       if (!decoded.ok) return decoded;
       turnImageRefs.push({
@@ -558,7 +261,7 @@ export function createProductOnboardingApi(deps: {
       value: {
         message,
         explicitTitle,
-        txtAttachments: txtDecoded.value,
+        txtAttachments,
         preparedEntries,
         turnImageRefs,
         hasNewImages,
@@ -594,31 +297,16 @@ export function createProductOnboardingApi(deps: {
     return attachments;
   }
 
-  async function handleList(url: URL): Promise<AppResponse> {
-    const rawStatus = (url.searchParams.get("status") ?? "all").trim();
-    if (
-      rawStatus !== "all" &&
-      !(PRODUCT_ONBOARDING_STATUSES as readonly string[]).includes(rawStatus)
-    ) {
-      return fail("PRODUCT_ONBOARDING_INVALID_STATUS", 400);
-    }
-    const pagination = parsePagination(url.searchParams, { mode: "offset", defaultLimit: 20 });
-    if (!pagination) return fail("INVALID_PAGINATION", 400);
-    const result = await deps.sessions.list({
-      status: rawStatus as ProductOnboardingStatus | "all",
-      ...pagination,
-    });
-    return ok(result);
+  async function handleList(query: Parameters<ProductOnboardingRepository["list"]>[0]) {
+    return ok(await deps.sessions.list(query));
   }
 
-  async function handleGet(rawSessionId: string): Promise<AppResponse> {
-    const sessionId = normalizeUuid(rawSessionId);
-    if (!sessionId) return fail("PRODUCT_ONBOARDING_SESSION_NOT_FOUND", 404);
+  async function handleGet(sessionId: string): Promise<AppResponse> {
     const session = await deps.sessions.get(sessionId);
     return session ? ok(session) : fail("PRODUCT_ONBOARDING_SESSION_NOT_FOUND", 404);
   }
 
-  async function handleCreateSession(body: unknown): Promise<AppResponse> {
+  async function handleCreateSession(body: OnboardingTurn): Promise<AppResponse> {
     const parsedTurn = await parseTurnPayload(body, []);
     if (!parsedTurn.ok) return parsedTurn.response;
 
@@ -719,10 +407,7 @@ export function createProductOnboardingApi(deps: {
     }
   }
 
-  async function handlePostMessage(rawSessionId: string, body: unknown): Promise<AppResponse> {
-    const sessionId = normalizeUuid(rawSessionId);
-    if (!sessionId) return fail("PRODUCT_ONBOARDING_SESSION_NOT_FOUND", 404);
-
+  async function handlePostMessage(sessionId: string, body: OnboardingTurn): Promise<AppResponse> {
     const existing = await deps.sessions.get(sessionId);
     if (!existing) return fail("PRODUCT_ONBOARDING_SESSION_NOT_FOUND", 404);
     if (existing.status === "completed") {
@@ -836,34 +521,14 @@ export function createProductOnboardingApi(deps: {
     }
   }
 
-  async function handlePatchDraft(rawSessionId: string, body: unknown): Promise<AppResponse> {
-    const sessionId = normalizeUuid(rawSessionId);
-    if (!sessionId) return fail("PRODUCT_ONBOARDING_SESSION_NOT_FOUND", 404);
+  async function handlePatchDraft(sessionId: string, body: OnboardingDraft): Promise<AppResponse> {
     const existing = await deps.sessions.get(sessionId);
     if (!existing) return fail("PRODUCT_ONBOARDING_SESSION_NOT_FOUND", 404);
-    if (!isPlainObject(body)) {
-      return fail("PRODUCT_CARD_VALIDATION_FAILED", 400, "草稿更新请求体必须是对象");
-    }
-
     if (existing.status === "completed") {
       return fail("PRODUCT_ONBOARDING_SESSION_COMPLETED", 409);
     }
 
-    let fieldPatch: Record<string, unknown> = {};
-    if (body.draftCard !== undefined) {
-      if (!isPlainObject(body.draftCard)) {
-        return fail("PRODUCT_CARD_VALIDATION_FAILED", 400, "draftCard 必须是对象");
-      }
-      fieldPatch = body.draftCard;
-    } else {
-      for (const key of PRODUCT_CARD_ALL_FIELDS) {
-        if (key in body) fieldPatch[key] = body[key];
-      }
-    }
-
-    const validatedFields = validateDraftPatchFields(existing.draftCard, fieldPatch);
-    if (!validatedFields.ok) return validatedFields.response;
-
+    const draftCard = { ...existing.draftCard, ...body.draftCard };
     const existingStoredImages = existing.supplierImages.map(toStoredDraftImage);
     const existingImageById = new Map(existingStoredImages.map((image) => [image.id, image]));
 
@@ -871,34 +536,11 @@ export function createProductOnboardingApi(deps: {
     if (body.supplierImages === undefined) {
       preparedEntries = existingStoredImages.map((image) => ({ kind: "existing", image }));
     } else {
-      if (!Array.isArray(body.supplierImages)) {
-        return fail("PRODUCT_CARD_INVALID_IMAGES", 400);
-      }
-      if (body.supplierImages.length > PRODUCT_ONBOARDING_MAX_SUPPLIER_IMAGES) {
-        return fail("PRODUCT_ONBOARDING_TOO_MANY_IMAGES", 400);
-      }
-
       preparedEntries = [];
       const seenHashes = new Set<string>();
       for (const rawEntry of body.supplierImages) {
-        if (!isPlainObject(rawEntry)) {
-          return fail("PRODUCT_CARD_INVALID_IMAGES", 400);
-        }
-        const hasExistingRef = rawEntry.imageId !== undefined || rawEntry.id !== undefined;
-        const hasNewBytes = rawEntry.bytesBase64 !== undefined && rawEntry.bytesBase64 !== null;
-        if (hasExistingRef && hasNewBytes) {
-          return fail("PRODUCT_CARD_INVALID_IMAGES", 400);
-        }
-
-        if (hasExistingRef) {
-          const rawRefId =
-            typeof rawEntry.imageId === "string"
-              ? rawEntry.imageId
-              : typeof rawEntry.id === "string"
-                ? rawEntry.id
-                : "";
-          const refId = normalizeUuid(rawRefId);
-          const matched = refId ? existingImageById.get(refId) : undefined;
+        if ("imageId" in rawEntry) {
+          const matched = existingImageById.get(rawEntry.imageId);
           if (!matched) {
             return fail("PRODUCT_ONBOARDING_IMAGE_NOT_FOUND", 400);
           }
@@ -927,16 +569,16 @@ export function createProductOnboardingApi(deps: {
     const nextTitle = resolveSessionTitle(
       existing.title,
       existing.draftCard.name,
-      validatedFields.value.name,
+      draftCard.name,
       explicitTitle,
     );
-    const missingRequiredFields = getMissingRequiredProductCardFields(validatedFields.value);
+    const missingRequiredFields = getMissingRequiredProductCardFields(draftCard);
 
     let updated: Awaited<ReturnType<ProductOnboardingRepository["updateDraft"]>>;
     try {
       updated = await deps.sessions.updateDraft(sessionId, {
         title: nextTitle,
-        draftCard: validatedFields.value,
+        draftCard,
         draftImages: finalImages,
         missingRequiredFields,
         updatedAt: timestamp,
@@ -964,10 +606,7 @@ export function createProductOnboardingApi(deps: {
     return ok(updated.session);
   }
 
-  async function handlePublish(rawSessionId: string): Promise<AppResponse> {
-    const sessionId = normalizeUuid(rawSessionId);
-    if (!sessionId) return fail("PRODUCT_ONBOARDING_SESSION_NOT_FOUND", 404);
-
+  async function handlePublish(sessionId: string): Promise<AppResponse> {
     const session = await deps.sessions.get(sessionId);
     if (!session) return fail("PRODUCT_ONBOARDING_SESSION_NOT_FOUND", 404);
 
@@ -984,6 +623,7 @@ export function createProductOnboardingApi(deps: {
       const orderedMissing = PRODUCT_CARD_REQUIRED_FIELDS.filter((field) => missingSet.has(field));
       return fail(validation.code, 400, validation.message, {
         missingFields: orderedMissing,
+        details: { missingFields: orderedMissing, fieldErrors: validation.fieldErrors },
       });
     }
 
@@ -1068,9 +708,7 @@ export function createProductOnboardingApi(deps: {
     }
   }
 
-  async function handleDelete(rawSessionId: string): Promise<AppResponse> {
-    const sessionId = normalizeUuid(rawSessionId);
-    if (!sessionId) return fail("PRODUCT_ONBOARDING_SESSION_NOT_FOUND", 404);
+  async function handleDelete(sessionId: string): Promise<AppResponse> {
     const deleted = await deps.sessions.delete(sessionId);
     if (!deleted) return fail("PRODUCT_ONBOARDING_SESSION_NOT_FOUND", 404);
     await deleteSessionStorageKeys(sessionId, deleted.supplierImages);
@@ -1078,15 +716,10 @@ export function createProductOnboardingApi(deps: {
   }
 
   async function handlePreviewImage(
-    rawSessionId: string,
-    rawImageId: string,
+    sessionId: string,
+    imageId: string,
     variant: "original" | "thumbnail",
   ): Promise<AppResponse> {
-    const sessionId = normalizeUuid(rawSessionId);
-    const imageId = normalizeUuid(rawImageId);
-    if (!sessionId || !imageId) {
-      return fail("PRODUCT_ONBOARDING_IMAGE_NOT_FOUND", 404);
-    }
     const image = await deps.sessions.getDraftImage(sessionId, imageId);
     if (!image) return fail("PRODUCT_ONBOARDING_IMAGE_NOT_FOUND", 404);
 
@@ -1096,54 +729,8 @@ export function createProductOnboardingApi(deps: {
     });
   }
 
-  async function request(method: string, path: string, body?: unknown): Promise<AppResponse> {
-    const url = new URL(path, "http://localhost");
-    const pathname = url.pathname;
-
-    if (pathname === ROOT) {
-      if (method === "GET") return handleList(url);
-      if (method === "POST") return handleCreateSession(body);
-      return fail("NOT_FOUND", 404);
-    }
-
-    if (!pathname.startsWith(`${ROOT}/`)) {
-      return fail("NOT_FOUND", 404);
-    }
-
-    const segments = pathname.slice(ROOT.length + 1).split("/");
-    if (segments.some((segment) => segment.length === 0)) {
-      return fail("NOT_FOUND", 404);
-    }
-
-    if (segments.length === 1) {
-      const [sessionId] = segments;
-      if (method === "GET") return handleGet(sessionId);
-      if (method === "DELETE") return handleDelete(sessionId);
-      return fail("NOT_FOUND", 404);
-    }
-
-    if (segments.length === 2) {
-      const [sessionId, action] = segments;
-      if (method === "POST" && action === "messages") return handlePostMessage(sessionId, body);
-      if (method === "PATCH" && action === "draft") return handlePatchDraft(sessionId, body);
-      if (method === "POST" && action === "publish") return handlePublish(sessionId);
-      return fail("NOT_FOUND", 404);
-    }
-
-    if (segments.length === 5) {
-      const [sessionId, segmentImages, imageId, segmentPreview, variant] = segments;
-      if (
-        method === "GET" &&
-        segmentImages === "images" &&
-        segmentPreview === "preview" &&
-        (variant === "original" || variant === "thumbnail")
-      ) {
-        return handlePreviewImage(sessionId, imageId, variant);
-      }
-    }
-
-    return fail("NOT_FOUND", 404);
-  }
-
-  return { request };
+  return {
+    list: handleList, get: handleGet, create: handleCreateSession, postMessage: handlePostMessage,
+    patchDraft: handlePatchDraft, publish: handlePublish, delete: handleDelete, preview: handlePreviewImage,
+  };
 }

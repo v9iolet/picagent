@@ -178,11 +178,12 @@ test("原生参数路由按实际资源 ID 鉴权，编码斜杠保留在同一�
   const { service, reader } = await createRoleSessions();
   const app = host(t, { authService: service });
   app.register(async api => {
-    api.get("/api/library/resources/:id", async request => request.params);
+    api.get("/api/library/resources/:id/test-probe", async request => request.params);
   });
   const base = "/%61pi/library/resources/";
   error(await app.inject({ url: base + "prompt%3Afoo", headers: reader }), 403, "FORBIDDEN");
-  const result = await app.inject({ url: base + "a%2Fb", headers: reader });
+  error(await app.inject({ url: base + "prompt%3Afoo/test-probe", headers: reader }), 403, "FORBIDDEN");
+  const result = await app.inject({ url: base + "a%2Fb/test-probe", headers: reader });
   assert.equal(result.statusCode, 200);
   assert.equal(result.json().id, "a/b");
 });

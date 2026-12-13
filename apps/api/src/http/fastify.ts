@@ -9,10 +9,18 @@ import { workspacePath } from "@picagent/core/workspace-path";
 import { resolveRequestActor, runWithRequestActor, type RequestActor } from "@picagent/core/auth/request-actor";
 import { isLoopbackProxy, trustProxyFromEnv, type RequestHeaders } from "@picagent/core/auth/request-meta";
 import type { ReadMemoryUsage } from "@picagent/core/auth/types";
+import { errorMessages } from "@picagent/core/api-errors";
 import type { AppResponse } from "@picagent/core/api-response";
 import type { StudioDependencies } from "@picagent/core/app-dependencies";
 import { AuthError } from "@picagent/core/errors/auth";
-import { DEFAULT_REQUEST_BODY_MAX_BYTES, largeBodyRoutes } from "../request-body-limit.js";
+import { DEFAULT_REQUEST_BODY_MAX_BYTES, bridgedLargeBodyRoutes } from "../request-body-limit.js";
+import type { StudioServices } from "@picagent/core/services/studio-services";
+import { registerProductCardRoutes } from "../routes/product-card-routes.js";
+import { registerProductOnboardingRoutes } from "../routes/product-onboarding-routes.js";
+import { registerModelSettingsRoutes } from "../routes/model-settings-routes.js";
+import { registerLibraryRoutes } from "../routes/library-routes.js";
+import { registerPromptRoutes } from "../routes/prompt-routes.js";
+import { registerPlatformRoutes } from "../routes/platform-routes.js";
 import { registerAuthRoutes, sessionHeaders } from "../routes/auth-routes.js";
 import { registerAdminUserRoutes } from "../routes/admin-user-routes.js";
 import { createStaticAssetHandler } from "./static-assets.js";
@@ -21,6 +29,7 @@ import { decodeParam, isApiPathname } from "./router.js";
 import { errorHandler, notFound } from "./http-errors.js";
 
 interface BusinessApp {
+  services: StudioServices;
   helpers: { dispose(): Promise<void>; resumeInFlightViralVideoTasks(): Promise<void> };
   usage: ReadMemoryUsage;
   dispatchHttp(method: string, url: URL, headers: RequestHeaders, body: Buffer): Promise<AppResponse>;
@@ -118,7 +127,7 @@ function installBridge(app: FastifyInstance, business: BusinessApp) {
     return reply.send(result.body);
   }
   const schema = { hide: true };
-  for (const [method, url, bodyLimit] of largeBodyRoutes) {
+  for (const [method, url, bodyLimit] of bridgedLargeBodyRoutes) {
     app.route({ method, url, bodyLimit, schema, handler: handle });
   }
   app.all("/api/*", { schema }, handle);
@@ -128,6 +137,14 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
   const trust = deps.trustProxy ?? trustProxyFromEnv();
   const app = Fastify({
     frameworkErrors(_error, request, reply: FastifyReply) {
+      // Bad percent escapes fail in the router before the library plugin can map them.
+      if (request.url.startsWith("/api/library/resources/")) {
+        const code = "LIBRARY_RESOURCE_NOT_FOUND";
+        reply.header("cache-control", "no-store").code(404).send({
+          error: { code, message: errorMessages[code] }, requestId: request.id,
+        });
+        return;
+      }
       invalidTarget(request, reply);
     },
     genReqId: () => randomUUID(), exposeHeadRoutes: false, bodyLimit: DEFAULT_REQUEST_BODY_MAX_BYTES,
@@ -160,6 +177,15 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
     });
     api.register(registerAuthRoutes, { deps });
     api.register(registerAdminUserRoutes, { service: deps.authService?.adminUsers, usage: business.usage });
+    api.register(async resources => {
+      const { productCards, productOnboarding } = business.services;
+      resources.register(registerProductCardRoutes, { productCards });
+      resources.register(registerProductOnboardingRoutes, { productOnboarding });
+      resources.register(registerModelSettingsRoutes, { modelSettings: deps.modelSettings });
+      resources.register(registerLibraryRoutes, { libraryRepository: deps.libraryRepository, storage: deps.storage });
+      resources.register(registerPromptRoutes, { promptRepository: deps.promptRepository, ragClient: deps.ragClient });
+      resources.register(registerPlatformRoutes, { platformRepository: deps.platformRepository });
+    });
     api.get("/api/openapi.json", { schema: { hide: true } }, async (_request, reply) => {
       reply.header("cache-control", "no-store");
       return api.swagger();

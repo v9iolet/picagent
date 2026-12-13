@@ -1,3 +1,5 @@
+import * as z from "zod";
+
 export const PRODUCT_CARD_STATUSES = ["published", "archived"] as const;
 export type ProductCardStatus = (typeof PRODUCT_CARD_STATUSES)[number];
 
@@ -194,138 +196,79 @@ export function getMissingRequiredProductCardFields(
   return missing;
 }
 
-const REQUIRED_TEXT_FIELDS = [
-  "name",
-  "specifications",
-  "materialsCraft",
-  "audienceScenarios",
-  "packageContents",
-] as const;
+const missing = "PRODUCT_CARD_REQUIRED_FIELDS_MISSING";
 
-export function validateProductCardFields(input: unknown): ProductCardValidationResult {
-  if (!input || typeof input !== "object" || Array.isArray(input)) {
-    return {
-      ok: false,
-      code: "PRODUCT_CARD_VALIDATION_FAILED",
-      message: "商品信息卡请求体必须是对象",
-      missingFields: [...PRODUCT_CARD_REQUIRED_FIELDS],
-      fieldErrors: {},
-    };
-  }
+// Reject unambiguously oversized bodies before allocating an array of code points.
+export function withinProductCharLimit(value: string, max: number) {
+  return value.length <= max || (value.length <= max * 2 && productCardCharLength(value) <= max);
+}
 
-  const record = input as Record<string, unknown>;
+function textField(key: Exclude<ProductCardFieldKey, "sellingPoints">, draft: boolean) {
+  const { min, max } = PRODUCT_CARD_FIELD_LIMITS[key];
+  const label = PRODUCT_CARD_FIELD_LABELS[key];
+  const text = z.string({ error: issue => issue.input == null ? missing : `${label}必须是文本` }).trim();
+  return (draft || !min ? text.nullish().transform(value => value ?? "") : text)
+    .refine(value => draft || value.length >= min, missing)
+    .refine(value => withinProductCharLimit(value, max), `${label}不能超过 ${max} 字`);
+}
+
+function cardFields(draft: boolean) {
+  const { minItems, maxItems, itemMax } = PRODUCT_CARD_FIELD_LIMITS.sellingPoints;
+  const point = z.string({ error: "每条核心卖点必须是文本" }).trim()
+    .refine(value => withinProductCharLimit(value, itemMax), `单条核心卖点不能超过 ${itemMax} 字`);
+  const points = z.array(point, { error: issue => issue.input == null ? missing : "核心卖点必须是字符串数组" });
+  return z.object({
+    name: textField("name", draft),
+    specifications: textField("specifications", draft),
+    materialsCraft: textField("materialsCraft", draft),
+    audienceScenarios: textField("audienceScenarios", draft),
+    packageContents: textField("packageContents", draft),
+    sellingPoints: (draft ? points.nullish() : points)
+      .transform(values => values?.filter(Boolean) ?? [])
+      .refine(values => draft || values.length >= minItems, missing)
+      .refine(values => values.length <= maxItems, `核心卖点最多填写 ${maxItems} 条`),
+    painPointsComparison: textField("painPointsComparison", draft),
+    usageDemoHighlights: textField("usageDemoHighlights", draft),
+    certificationsProhibitions: textField("certificationsProhibitions", draft),
+  }, { error: "PRODUCT_CARD_VALIDATION_FAILED" });
+}
+
+export const productCardFieldsSchema = cardFields(false);
+export const productDraftFieldsSchema = cardFields(true).partial();
+
+type FieldIssue = Pick<z.core.$ZodIssue, "path" | "message">;
+
+export function productCardFieldFailure(issues: readonly FieldIssue[]): Extract<ProductCardValidationResult, { ok: false }> {
   const missingFields: ProductCardRequiredField[] = [];
   const fieldErrors: Partial<Record<ProductCardFieldKey, string>> = {};
-  const result = emptyProductCardFields();
-
-  for (const key of REQUIRED_TEXT_FIELDS) {
-    const raw = record[key];
-    const limit = PRODUCT_CARD_FIELD_LIMITS[key];
-    const label = PRODUCT_CARD_FIELD_LABELS[key];
-    if (raw === undefined || raw === null) {
-      missingFields.push(key);
-      fieldErrors[key] = `请填写${label}`;
-      continue;
-    }
-    if (typeof raw !== "string") {
-      fieldErrors[key] = `${label}必须是文本`;
-      continue;
-    }
-    const trimmed = raw.trim();
-    const len = productCardCharLength(trimmed);
-    if (len < limit.min) {
-      missingFields.push(key);
-      fieldErrors[key] = `请填写${label}`;
-      continue;
-    }
-    if (len > limit.max) {
-      fieldErrors[key] = `${label}不能超过 ${limit.max} 字`;
-      continue;
-    }
-    result[key] = trimmed;
-  }
-
-  const rawPoints = record.sellingPoints;
-  const spLimit = PRODUCT_CARD_FIELD_LIMITS.sellingPoints;
-  if (rawPoints === undefined || rawPoints === null) {
-    missingFields.push("sellingPoints");
-    fieldErrors.sellingPoints = `请至少填写 ${spLimit.minItems} 条核心卖点`;
-  } else if (!Array.isArray(rawPoints)) {
-    fieldErrors.sellingPoints = "核心卖点必须是字符串数组";
-  } else {
-    const cleaned: string[] = [];
-    let spError: string | null = null;
-    for (const item of rawPoints) {
-      if (typeof item !== "string") {
-        spError = "每条核心卖点必须是文本";
-        break;
-      }
-      const trimmed = item.trim();
-      if (!trimmed) continue;
-      if (productCardCharLength(trimmed) > spLimit.itemMax) {
-        spError = `单条核心卖点不能超过 ${spLimit.itemMax} 字`;
-        break;
-      }
-      cleaned.push(trimmed);
-    }
-    if (spError) {
-      fieldErrors.sellingPoints = spError;
-    } else if (cleaned.length < spLimit.minItems) {
-      missingFields.push("sellingPoints");
-      fieldErrors.sellingPoints = `请至少填写 ${spLimit.minItems} 条核心卖点`;
-    } else if (cleaned.length > spLimit.maxItems) {
-      fieldErrors.sellingPoints = `核心卖点最多填写 ${spLimit.maxItems} 条`;
+  for (const issue of issues) {
+    const key = issue.path[0] as ProductCardFieldKey;
+    if (!PRODUCT_CARD_ALL_FIELDS.includes(key) || fieldErrors[key]) continue;
+    if (issue.message === missing) {
+      missingFields.push(key as ProductCardRequiredField);
+      fieldErrors[key] = key === "sellingPoints"
+        ? `请至少填写 ${PRODUCT_CARD_FIELD_LIMITS.sellingPoints.minItems} 条核心卖点`
+        : `请填写${PRODUCT_CARD_FIELD_LABELS[key]}`;
     } else {
-      result.sellingPoints = cleaned;
+      fieldErrors[key] = issue.message;
     }
   }
+  const errors = Object.values(fieldErrors);
+  if (!errors.length) return {
+    ok: false, code: "PRODUCT_CARD_VALIDATION_FAILED", message: "商品信息卡请求体必须是对象",
+    missingFields: [...PRODUCT_CARD_REQUIRED_FIELDS], fieldErrors,
+  };
+  const onlyMissing = errors.length === missingFields.length;
+  return {
+    ok: false, code: onlyMissing ? missing : "PRODUCT_CARD_VALIDATION_FAILED",
+    message: onlyMissing ? `请补齐必填商品信息：${missingFields.map(key => PRODUCT_CARD_FIELD_LABELS[key]).join("、")}` : errors[0],
+    missingFields, fieldErrors,
+  };
+}
 
-  for (const key of PRODUCT_CARD_OPTIONAL_FIELDS) {
-    const raw = record[key];
-    const limit = PRODUCT_CARD_FIELD_LIMITS[key];
-    const label = PRODUCT_CARD_FIELD_LABELS[key];
-    if (raw === undefined || raw === null) {
-      result[key] = "";
-      continue;
-    }
-    if (typeof raw !== "string") {
-      fieldErrors[key] = `${label}必须是文本`;
-      continue;
-    }
-    const trimmed = raw.trim();
-    if (productCardCharLength(trimmed) > limit.max) {
-      fieldErrors[key] = `${label}不能超过 ${limit.max} 字`;
-      continue;
-    }
-    result[key] = trimmed;
-  }
-
-  const errorKeys = Object.keys(fieldErrors) as ProductCardFieldKey[];
-  if (errorKeys.length > 0) {
-    const hasNonMissingError = errorKeys.some(
-      (key) => !(missingFields as readonly string[]).includes(key),
-    );
-    if (!hasNonMissingError && missingFields.length > 0) {
-      const missingLabels = missingFields.map((key) => PRODUCT_CARD_FIELD_LABELS[key]).join("、");
-      return {
-        ok: false,
-        code: "PRODUCT_CARD_REQUIRED_FIELDS_MISSING",
-        message: `请补齐必填商品信息：${missingLabels}`,
-        missingFields,
-        fieldErrors,
-      };
-    }
-    const firstMessage = fieldErrors[errorKeys[0]] ?? "商品信息卡字段不符合校验规则";
-    return {
-      ok: false,
-      code: "PRODUCT_CARD_VALIDATION_FAILED",
-      message: firstMessage,
-      missingFields,
-      fieldErrors,
-    };
-  }
-
-  return { ok: true, value: result };
+export function validateProductCardFields(input: unknown): ProductCardValidationResult {
+  const result = productCardFieldsSchema.safeParse(input);
+  return result.success ? { ok: true, value: result.data } : productCardFieldFailure(result.error.issues);
 }
 
 export function formatProductCardFacts(snapshot: ProductCardFields | ProductCardSnapshot): string {

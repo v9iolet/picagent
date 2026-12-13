@@ -1,11 +1,17 @@
-import type { LibraryResource, LibraryAssetStatus, LibraryResourceType } from "@picagent/core/types";
+import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
+import type { StudioDependencies } from "@picagent/core/app-dependencies";
+import type { LibraryResource } from "@picagent/core/types";
 import { workspaceOwnerId, isRegularUser, requireAdminActor } from "@picagent/core/auth/request-actor";
-import { isPromptResource } from "../http/request-access.js";
 import { previewStorageObject } from "@picagent/core/http/binary-response";
-import { decodeParam, type Router } from "../http/router.js";
 import { fail } from "@picagent/core/api-errors";
+import { resolvePromptTemplateUsedBy } from "@picagent/core/prompt-library";
+import {
+  libraryAssetSchema, libraryDeleteSchema, libraryListSchema, libraryParamsSchema as params, libraryStatusSchema,
+} from "@picagent/shared/resource-schemas";
+import { isPromptResource } from "../http/request-access.js";
+import { sendResource } from "../http/resource-response.js";
+import { decodeParam, type Router } from "../http/router.js";
 import { ok, asRecord } from "@picagent/core/api-response";
-import { PROMPT_STAGES, resolvePromptTemplateUsedBy, type PromptStage } from "@picagent/core/prompt-library";
 import type { StudioServices } from "@picagent/core/services/studio-services";
 
 const enrichLibraryResource = (resource: LibraryResource): LibraryResource => {
@@ -23,117 +29,74 @@ const enrichLibraryResource = (resource: LibraryResource): LibraryResource => {
   return { ...resource, usedBy, source: { ...source, usedBy } };
 };
 
-export function registerLibraryRoutes(router: Router, { deps }: StudioServices) {
-  const previewLibraryResource = async (resourceId: string) => {
-    const decoded = decodeParam(resourceId);
-    if (decoded && isPromptResource(decoded)) requireAdminActor();
-    if (!deps.libraryRepository) return fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503);
-    if (!decoded) return fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
-    const resource = await deps.libraryRepository.getResource(decoded, { includeDeleted: true });
-    if (!resource) return fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
+export const registerLibraryRoutes: FastifyPluginAsyncZod<Pick<StudioDependencies, "libraryRepository" | "storage">> =
+async (app, { libraryRepository: repo, storage }) => {
+  const base = "/api/library/resources";
+  const item = base + "/:resourceId";
+  const missing = () => fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
+  app.addHook("onRequest", async (req, reply) => {
+    const { resourceId } = req.params as { resourceId?: string };
+    if (resourceId && isPromptResource(resourceId)) requireAdminActor();
+    if (!repo) return sendResource(reply, fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503));
+  });
+  app.setErrorHandler((error, _req, reply) => {
+    if (!(error instanceof Error) || error.message !== "LIBRARY_RESOURCE_FORBIDDEN") throw error;
+    return sendResource(reply, fail("LIBRARY_RESOURCE_FORBIDDEN", 403, "提示词模板不支持在图片资源库中删除"));
+  });
+  for (const url of [base, "/api/library/assets"]) {
+    app.get(url, { schema: { querystring: libraryListSchema } }, async req => {
+      if (req.query.resourceType === "prompt_template") requireAdminActor();
+      const scope = url !== base || isRegularUser() ? "image" : req.query.scope;
+      const listed = await repo!.listResources({ ...req.query, scope });
+      return { data: { ...listed, items: listed.items.map(enrichLibraryResource) }, requestId: req.id };
+    });
+  }
+  app.get(item + "/preview", { schema: { params } }, async (req, reply) => {
+    const resource = await repo!.getResource(req.params.resourceId, { includeDeleted: true });
+    if (!resource) return sendResource(reply, missing());
     if (resource.resourceType === "prompt_template") requireAdminActor();
-    const target = await deps.libraryRepository.getPreviewObject(resource.id);
-    return target ? previewStorageObject(deps.storage, target.objectKey, { headers: { "cache-control": "no-store" } }) : fail("OBJECT_NOT_FOUND", 404);
-  };
-
-  router.get("/api/library/resources/:resourceId/preview", ({ params }) => previewLibraryResource(params.resourceId));
-
-  router.post("/api/library/resources/batch-delete", async ({ body: requestBody }) => {
-    if (!deps.libraryRepository) return fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503);
-    const body = asRecord(requestBody, { allowArrays: true });
-    const rawIds = body.ids;
-    if (!Array.isArray(rawIds) || rawIds.length === 0) return fail("INVALID_LIBRARY_BATCH_DELETE", 400);
-    if (rawIds.length > 100) return fail("LIBRARY_BATCH_DELETE_LIMIT", 400);
-    const ids: string[] = [];
-    for (const item of rawIds) {
-      if (typeof item !== "string" || !item.trim()) return fail("INVALID_LIBRARY_BATCH_DELETE", 400);
-      if (isPromptResource(item.trim())) requireAdminActor();
-      ids.push(item.trim());
+    const target = await repo!.getPreviewObject(resource.id);
+    return sendResource(reply, target
+      ? await previewStorageObject(storage, target.objectKey, { headers: { "cache-control": "no-store" } })
+      : fail("OBJECT_NOT_FOUND", 404));
+  });
+  app.get(item, { schema: { params } }, async (req, reply) => {
+    const resource = await repo!.getResource(req.params.resourceId);
+    if (!resource) return sendResource(reply, missing());
+    if (resource.resourceType === "prompt_template") requireAdminActor();
+    return { data: enrichLibraryResource(resource), requestId: req.id };
+  });
+  app.post(item + "/status", { schema: { params, body: libraryStatusSchema } }, async (req, reply) => {
+    const data = await repo!.setResourceStatus(req.params.resourceId, req.body.status);
+    return data ? { data, requestId: req.id } : sendResource(reply, missing());
+  });
+  app.delete(item, { schema: { params } }, async (req, reply) => {
+    const data = await repo!.deleteResource(req.params.resourceId);
+    return data ? { data, requestId: req.id } : sendResource(reply, missing());
+  });
+  app.post(base + "/batch-delete", { schema: { body: libraryDeleteSchema } }, async (req, reply) => {
+    if (req.body.ids.some(isPromptResource)) requireAdminActor();
+    const data = await repo!.deleteResources(req.body.ids);
+    if (!data.deletedIds.length && !data.alreadyDeletedIds.length && data.notFoundIds.length) {
+      return sendResource(reply, missing());
     }
-    try {
-      const result = await deps.libraryRepository.deleteResources(ids);
-      if (result.deletedIds.length === 0 && result.alreadyDeletedIds.length === 0 && result.notFoundIds.length > 0) {
-        return fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
-      }
-      return ok(result);
-    } catch (error) {
-      if (error instanceof Error && error.message === "LIBRARY_RESOURCE_FORBIDDEN") {
-        return fail("LIBRARY_RESOURCE_FORBIDDEN", 403, "提示词模板不支持在图片资源库中删除");
-      }
-      throw error;
-    }
+    return { data, requestId: req.id };
   });
-
-  router.get("/api/library/resources/:resourceId", async ({ params }) => {
-    if (!deps.libraryRepository) return fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503);
-    const resourceId = decodeParam(params.resourceId);
-    if (!resourceId) return fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
-    const resource = await deps.libraryRepository.getResource(resourceId);
-    if (resource?.resourceType === "prompt_template") requireAdminActor();
-    return resource ? ok(enrichLibraryResource(resource)) : fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
-  });
-
-  router.delete("/api/library/resources/:resourceId", async ({ params }) => {
-    if (!deps.libraryRepository) return fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503);
-    const resourceId = decodeParam(params.resourceId);
-    if (!resourceId) return fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
-    try {
-      const deleted = await deps.libraryRepository.deleteResource(resourceId);
-      return deleted ? ok(deleted) : fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
-    } catch (error) {
-      if (error instanceof Error && error.message === "LIBRARY_RESOURCE_FORBIDDEN") {
-        return fail("LIBRARY_RESOURCE_FORBIDDEN", 403, "提示词模板不支持在图片资源库中删除");
-      }
-      throw error;
-    }
-  });
-
-  router.get(/^\/api\/library\/(?:resources|assets)$/, async ({ query, pathname }) => {
-    if (!deps.libraryRepository) return fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503);
-
-    const resourceType = query.get("resourceType") as LibraryResourceType | null;
-    const scopeParam = pathname === "/api/library/assets" || isRegularUser() ? "image" : query.get("scope");
-    if (scopeParam && scopeParam !== "image") return fail("INVALID_LIBRARY_SCOPE");
-    const stage = query.get("stage") as PromptStage | null;
-    if (stage && !PROMPT_STAGES.includes(stage)) return fail("INVALID_PROMPT_STAGE");
-    const status = query.get("status") as LibraryAssetStatus | null;
-    if (status && !["draft", "published", "archived", "retired"].includes(status)) return fail("INVALID_LIBRARY_STATUS");
-    const rawPage = Number(query.get("page") ?? 1);
-    const rawPageSize = Number(query.get("pageSize") ?? 24);
-    const page = Number.isFinite(rawPage) ? Math.floor(rawPage) : 1;
-    const pageSize = Number.isFinite(rawPageSize) ? Math.floor(rawPageSize) : 24;
-    const listed = await deps.libraryRepository.listResources({ resourceType: resourceType ?? undefined, scope: scopeParam === "image" ? "image" : undefined, stage: stage ?? undefined, suiteId: query.get("suiteId") ?? undefined, query: query.get("query") ?? undefined, status: status ?? undefined, page, pageSize });
-    return ok({ ...listed, items: listed.items.map(enrichLibraryResource) });
-  });
-
-  router.post("/api/library/resources/:resourceId/status", async ({ params, body: requestBody }) => {
-    if (!deps.libraryRepository) return fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503);
-    const resourceId = decodeParam(params.resourceId);
-    if (!resourceId) return fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
-    const body = asRecord(requestBody, { allowArrays: true });
-    const status = body.status as LibraryAssetStatus;
-    if (!["draft", "published", "archived"].includes(status)) return fail("INVALID_LIBRARY_STATUS");
-    const resource = await deps.libraryRepository.setResourceStatus(resourceId, status);
-    return resource ? ok(resource) : fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
-  });
-
-  router.post("/api/library/reverse-reference-assets", async ({ body: requestBody }) => {
-    if (!deps.libraryRepository) return fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503);
-    const body = asRecord(requestBody, { allowArrays: true });
-    if (typeof body.title !== "string" || typeof body.objectKey !== "string" || typeof body.mimeType !== "string" || !body.promptSnapshot || typeof body.promptSnapshot !== "object") return fail("INVALID_REVERSE_REFERENCE_ASSET");
-    if (typeof body.suiteId === "string" && !await deps.libraryRepository.ownsSuite(body.suiteId)) {
-      return fail("INVALID_SUITE_ID", 404);
-    }
+  app.post("/api/library/reverse-reference-assets", { schema: { body: libraryAssetSchema } }, async (req, reply) => {
+    const { suiteId, objectKey } = req.body;
+    if (suiteId !== null && !await repo!.ownsSuite(suiteId)) return sendResource(reply, fail("INVALID_SUITE_ID", 404));
     if (workspaceOwnerId()) {
-      // Object keys supplied by a browser must point into an owned storage namespace.
-      const [prefix, sourceSuiteId, ...parts] = body.objectKey.split("/");
+      const [prefix, sourceSuiteId, ...parts] = objectKey.split("/");
       if (!["suites", "replicas"].includes(prefix) || !parts.length || parts.some(part => !part || part === ".." || part === ".")
-        || !await deps.libraryRepository.ownsSuite(sourceSuiteId ?? "")) return fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
+        || !await repo!.ownsSuite(sourceSuiteId ?? "")) return sendResource(reply, missing());
     }
-    const asset = await deps.libraryRepository.createReverseReferenceAsset({ suiteId: typeof body.suiteId === "string" ? body.suiteId : null, title: body.title, summary: typeof body.summary === "string" ? body.summary : "", objectKey: body.objectKey, mimeType: body.mimeType, promptSnapshot: body.promptSnapshot as Record<string, unknown>, visualStructure: body.visualStructure && typeof body.visualStructure === "object" ? body.visualStructure as Record<string, unknown> : {}, source: body.source && typeof body.source === "object" ? body.source as Record<string, unknown> : {} });
-    return ok(asset, 201);
+    const data = await repo!.createReverseReferenceAsset(req.body);
+    return reply.code(201).send({ data, requestId: req.id });
   });
+};
 
+// Suite references stay with the suite dispatcher until that domain is migrated.
+export function registerSuiteLibraryReferences(router: Router, { deps }: StudioServices) {
   router.get(/^\/api\/suites\/(?<suiteId>[^/]+)\/library\/references(?:\/[^/]+)?$/, async ({ params, query }) => {
     if (!deps.libraryRepository) return fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503);
     const suiteId = decodeParam(params.suiteId);
@@ -173,6 +136,4 @@ export function registerLibraryRoutes(router: Router, { deps }: StudioServices) 
     if (archived?.resourceType === "prompt_template" && isRegularUser()) return ok({ id: archived.id, archivedAt: archived.archivedAt });
     return archived ? ok(archived) : fail("LIBRARY_RESOURCE_NOT_FOUND", 404);
   });
-
-  return { previewLibraryResource };
 }
