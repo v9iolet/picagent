@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { UnrecoverableError } from "bullmq";
 import { workspaceOwnerId } from "../auth/request-actor.js";
 import { currentRequestId } from "../observability.js";
 import type { PipelineRepository, SuitePipelineRun, SuiteRepository } from "../types.js";
@@ -47,12 +48,12 @@ export function createStudioJobs(queue: QueueRuntime, suites: SuiteRepository, r
     return async (run: SuitePipelineRun) => {
       try {
         await submit(queue, pipelineJob(name, run));
-      } catch (error) {
+      } catch {
         await runs.updateRun(run.id, {
           status: "failed", errorCode: "PIPELINE_INTERRUPTED", errorMessage: "提交队列失败，请继续流水线",
           completedAt: new Date().toISOString(),
         }, run);
-        throw new Error("PIPELINE_INTERRUPTED", { cause: error });
+        throw new UnrecoverableError("PIPELINE_INTERRUPTED");
       }
     };
   }

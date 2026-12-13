@@ -5,6 +5,9 @@ import { currentRequestId } from "@picagent/core/observability";
 import { loadQueueConfig } from "@picagent/core/config";
 import { AuthError } from "@picagent/core/errors/auth";
 import { InlineTestQueueAdapter } from "@picagent/core/queue/inline";
+import { createStudioJobs } from "@picagent/core/queue/studio-jobs";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { isTransientError, QueueExecutor } from "@picagent/core/queue/runtime";
 import { payload } from "./queue-fixture.js";
 
@@ -86,6 +89,30 @@ test("reject binary, encoded media and unexpected job metadata before scheduling
     // @ts-expect-error Binary content is invalid both at compile time and for untyped producers.
     await assert.rejects(queue.enqueue("image-gen", "render", Object.assign(payload("key"), extra)), { name: "UnrecoverableError" });
   }
+});
+
+test("流水线提交遇 ECONNRESET 并写回中断后，不再触发队列自动重试", async t => {
+  const queue = new InlineTestQueueAdapter();
+  t.after(() => queue.close());
+  const suites = new MemorySuiteRepository();
+  const runs = new MemoryPipelineRepository();
+  const suite = await suites.createSuite("中断测试");
+  const now = new Date().toISOString();
+  const { run } = await runs.createRun({
+    id: "run", suiteId: suite.id, idempotencyKey: "key", status: "running", currentPhase: "category_prompting",
+    config: {}, errorCode: null, errorMessage: null, createdAt: now, updatedAt: now, completedAt: null,
+  });
+  const submit = createStudioJobs(queue, suites, runs).pipeline("suite-categories", async () => {});
+  t.mock.method(queue, "enqueue", async () => {
+    throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+  });
+  await assert.rejects(submit(run), error => {
+    assert.equal(isTransientError(error), false);
+    return error instanceof Error && error.message === "PIPELINE_INTERRUPTED";
+  });
+  const failed = await runs.getRun(run.id);
+  assert.equal(failed?.status, "failed");
+  assert.equal(failed?.errorCode, "PIPELINE_INTERRUPTED");
 });
 
 test("only transient provider or network failures retry", () => {

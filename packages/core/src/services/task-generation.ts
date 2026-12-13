@@ -370,11 +370,12 @@ export function createTaskGeneration(deps: StudioDependencies, {
           studioJob("llm-plan", "image-settle", batch.id, suiteId),
           attempts.map(attempt => studioJob("image-gen", "task-image", attempt.id, suiteId)),
         );
-      } catch (error) {
+      } catch {
         await Promise.all(attempts.map(attempt => deps.taskRepository!.failAttempt(
           attempt.id, "PIPELINE_INTERRUPTED", errorMessages.PIPELINE_INTERRUPTED, new Date().toISOString(),
         )));
-        throw new Error("PIPELINE_INTERRUPTED", { cause: error });
+        // The batch key now points to terminal attempts. Only a manual resume creates a new key.
+        throw new UnrecoverableError("PIPELINE_INTERRUPTED");
       }
     }
     return reservation;

@@ -8,6 +8,7 @@ import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/
 import { createImageEditorApi } from "@picagent/api/image-editor-api";
 import { REPLICA_MAX_BASE64_CHARS } from "@picagent/core/replica/replica-pipeline";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { InlineTestQueueAdapter } from "@picagent/core/queue/inline";
 import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
 import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
 import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
@@ -916,6 +917,37 @@ test("analysis failure can be resumed via POST /api/replicas/:suiteId/resume and
   assert.equal(completedState.suite.name, "陶瓷马克杯");
   assert.equal(completedState.cards.length, 1);
   assert.equal(f.llmCalls.length, 2);
+  assert.equal(f.providerCalls.length, 1);
+});
+
+test("复刻生图 Flow 遇 ECONNRESET 后标记中断，手动恢复复用已分析的提示词", async t => {
+  const f = await replicaFixture();
+  t.after(() => f.app.dispose());
+  const submission = t.mock.method(InlineTestQueueAdapter.prototype, "enqueueFlow", async () => {
+    throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+  });
+  const created = await f.app.request("POST", "/api/replicas", {
+    headers: { "Idempotency-Key": "replica-reset" },
+    body: {
+      references: [{ filename: "ref.png", mimeType: "image/png", bytesBase64: f.defaultResultPng.toString("base64") }],
+      products: [], sceneType: "ecommerce_product", cloneLevel: "high", language: "zh", ratio: "1:1", size: "1K",
+    },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const { suiteId } = (created.body as any).data;
+  const failed = await waitStudioState(f.app, suiteId, data => data.pipeline?.status === "failed");
+  assert.equal(failed.pipeline.errorCode, "PIPELINE_INTERRUPTED");
+  assert.equal(failed.pipeline.currentPhase, "image_generating");
+  assert.equal(f.providerCalls.length, 0);
+  assert.equal((await f.taskRepository.listBatches(suiteId))[0].status, "failed");
+  submission.mock.restore();
+  const resumed = await f.app.request("POST", `/api/replicas/${suiteId}/resume`, {
+    headers: { "Idempotency-Key": "resume-replica" },
+  });
+  assert.equal(resumed.status, 202);
+  const completed = await waitStudioState(f.app, suiteId, data => data.pipeline?.status === "completed");
+  assert.equal(completed.pipeline.resumeCount, 1);
+  assert.equal(f.llmCalls.length, 1);
   assert.equal(f.providerCalls.length, 1);
 });
 

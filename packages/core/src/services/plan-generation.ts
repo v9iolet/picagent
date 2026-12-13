@@ -93,7 +93,9 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
     if (attempt?.status === "running" && attempt.suiteId === suiteId) await executeStructure(attempt, versionId === "original", last);
   });
 
-  async function executeStructure(attempt: PlanAttempt, useOriginalImages: boolean, last: boolean) {
+  async function executeStructure(attempt: PlanAttempt, originalsRequested: boolean, last: boolean) {
+    // A retry can enter structure_planning after base_refining. The reserved input wins.
+    const useOriginalImages = originalsRequested && attempt.baseVersionIds.length === 0;
     const { templateVersionId, humanInput, suiteId } = attempt;
     const { dynamicInput, provider } = attempt;
     try {
