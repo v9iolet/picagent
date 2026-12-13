@@ -21,7 +21,7 @@ export const paginationQuerySchema = pageQuerySchema.extend({
 }).transform(({ page = 1, pageSize = 24, limit, offset }, ctx) => {
   if (limit !== undefined || offset !== undefined) return { limit: limit ?? 24, offset: offset ?? 0 };
   const start = (page - 1) * pageSize;
-  if (!Number.isSafeInteger(start)) ctx.addIssue({ code: "custom", path: ["page"], message: "分页参数无效" });
+  if (!Number.isSafeInteger(start)) ctx.addIssue({ code: "custom", path: ["page"], message: "INVALID_PAGINATION" });
   return { limit: pageSize, offset: start };
 });
 
