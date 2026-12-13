@@ -24,7 +24,7 @@ export function errorHandler(error: FastifyError, request: FastifyRequest, reply
     const issues = error instanceof z.ZodError ? error.issues : error.validation.map(issue => ({
       path: issue.instancePath.split("/").slice(1), message: issue.message ?? "",
     }));
-    const isAuth = /^\/api\/(auth|admin)\//.test(request.url);
+    const isAuth = request.requestTarget?.isAuth;
     const fallback = isAuth && error.validationContext === "params" ? "USER_NOT_FOUND"
       : isAuth ? "INVALID_AUTH_INPUT" : "INVALID_REQUEST_BODY";
     const { code, message, details } = validationError(issues, fallback);

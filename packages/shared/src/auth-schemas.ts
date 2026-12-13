@@ -31,7 +31,7 @@ export const accountNamesSchema = z.object({
 export const sendCodeSchema = z.object({
   ...captcha,
   purpose: z.enum(["register", "bind_email", "change_password", "reset_password"]),
-  email: emailSchema.optional(),
+  email: emailSchema.or(z.literal("").transform(() => undefined)).optional(),
 }).refine(data => data.purpose === "change_password" || !!data.email, { path: ["email"] });
 export const registerSchema = accountNamesSchema.extend({ email: emailSchema, password: passwordSchema, emailCode: emailCodeSchema });
 export const resetPasswordSchema = z.object({ newPassword: passwordSchema, email: emailSchema, emailCode: emailCodeSchema });

@@ -157,6 +157,79 @@ test("访客仅读系统达人和平台，工作区并发隔离，拒绝访问�
   assert.equal(consumed, false);
 });
 
+test("编码的 API 路径在静态回退和通配符路由上同样检查身份与资源权限", async t => {
+  const { service, reader, admin } = await createRoleSessions();
+  const app = host(t, { authService: service });
+  error(await app.inject("/%61pi"), 401, "UNAUTHORIZED");
+  error(await app.inject({ url: "/%61pi", headers: reader }), 404, "NOT_FOUND");
+  const url = "/%61pi/admin/unknown";
+  const denied = await app.inject({ url, headers: reader });
+  error(denied, 403, "FORBIDDEN");
+  assert.equal(denied.headers["cache-control"], "no-store");
+  const missing = await app.inject({ url, headers: admin });
+  error(missing, 404, "NOT_FOUND");
+  assert.equal(missing.headers["cache-control"], "no-store");
+  error(await app.inject({ url: "/%61pi/library/resources/prompt%3Afoo", headers: reader }), 403, "FORBIDDEN");
+  error(await app.inject({ url: "/%61pi/library/assets?resourceType=prompt_template", headers: reader }), 403, "FORBIDDEN");
+  error(await app.inject({ url: "/api/library%2Fresources/prompt%3Afoo", headers: reader }), 404, "NOT_FOUND");
+});
+
+test("原生参数路由按实际资源 ID 鉴权，编码斜杠保留在同一个参数中", async t => {
+  const { service, reader } = await createRoleSessions();
+  const app = host(t, { authService: service });
+  app.register(async api => {
+    api.get("/api/library/resources/:id", async request => request.params);
+  });
+  const base = "/%61pi/library/resources/";
+  error(await app.inject({ url: base + "prompt%3Afoo", headers: reader }), 403, "FORBIDDEN");
+  const result = await app.inject({ url: base + "a%2Fb", headers: reader });
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.json().id, "a/b");
+});
+
+test("拒绝双斜杠、非法转义和控制字符，不进入静态回退", async t => {
+  const app = host(t);
+  for (const url of ["//[", "//api/health", "/api%2Fhealth", "/api/auth/%", "/%E0%A4", "/api/%00"]) {
+    const response = await app.inject(url);
+    error(response, 400, "INVALID_REQUEST_BODY");
+    assert.equal(response.headers["cache-control"], "no-store");
+  }
+});
+
+test("编码的管理路由保留参数和查询校验错误", async t => {
+  const { service, admin } = await createRoleSessions();
+  const app = host(t, { authService: service });
+  const url = "/%61pi/admin/users";
+  error(await app.inject({ method: "PATCH", url: url + "/not-a-uuid/status", headers: admin,
+    payload: { status: "active" } }), 404, "USER_NOT_FOUND");
+  error(await app.inject({ url: url + "?pageSize=101", headers: admin }), 400, "INVALID_AUTH_INPUT");
+});
+
+test("认证接口拒绝纯文本，即使正文是合法 JSON", async t => {
+  const app = host(t, { authService: new AuthService(new MemoryAuthRepository()) });
+  for (const url of ["/api/auth/login", "/api/auth/logout"]) {
+    const result = await app.inject({ method: "POST", url, headers: { "content-type": "text/plain" }, payload: "{}" });
+    error(result, 415, "UNSUPPORTED_MEDIA_TYPE");
+    assert.equal(result.headers["cache-control"], "no-store");
+  }
+});
+
+test("登出和强制下线允许 JSON 空体或空白，仍拒绝损坏的 JSON", async t => {
+  const { service, admin, reader } = await createRoleSessions();
+  const app = host(t, { authService: service });
+  const id = (await app.inject({ url: "/api/auth/session", headers: reader })).json().data.user.id;
+  const headers = { "content-type": "application/json" };
+  const logout = { method: "POST" as const, url: "/api/auth/logout", headers };
+  error(await app.inject({ ...logout, payload: "{" }), 400, "INVALID_REQUEST_BODY");
+  for (const payload of ["", "  \n"]) {
+    assert.equal((await app.inject({ ...logout, payload })).statusCode, 200);
+    const result = await app.inject({ method: "POST", url: "/api/admin/users/" + id + "/revoke-sessions",
+      headers: { ...admin, ...headers }, payload });
+    assert.equal(result.statusCode, 200);
+  }
+  error(await app.inject({ url: "/api/health", headers: reader }), 401, "UNAUTHORIZED");
+});
+
 test("原生和桥接路由都按方法与路径限制请求体，支持分块与 multipart 总量限制", async t => {
   const app = host(t);
   const mib = 1024 ** 2;
@@ -274,5 +347,4 @@ test("错误统一返回中文信封，未知错误不会泄漏堆栈或异常�
   error(failed, 500, "INTERNAL_ERROR");
   assert.doesNotMatch(failed.payload, /private data|stack/);
   error(await app.inject("/api/unknown"), 404, "NOT_FOUND");
-  error(await app.inject("/api/auth/%"), 400, "INVALID_REQUEST_BODY");
 });

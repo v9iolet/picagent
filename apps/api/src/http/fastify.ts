@@ -17,7 +17,7 @@ import { registerAuthRoutes, sessionHeaders } from "../routes/auth-routes.js";
 import { registerAdminUserRoutes } from "../routes/admin-user-routes.js";
 import { createStaticAssetHandler } from "./static-assets.js";
 import { requireRouteAccess } from "./request-access.js";
-import { isApiPathname } from "./router.js";
+import { decodeParam, isApiPathname } from "./router.js";
 import { errorHandler, notFound } from "./http-errors.js";
 
 interface BusinessApp {
@@ -26,7 +26,40 @@ interface BusinessApp {
   dispatchHttp(method: string, url: URL, headers: RequestHeaders, body: Buffer): Promise<AppResponse>;
 }
 
+function parseRequestTarget(raw: string, route?: string) {
+  if (!raw.startsWith("/") || raw.startsWith("//") || /[\x00-\x1f\x7f#]/.test(raw)) return null;
+  const pathname = raw.split("?", 1)[0];
+  const search = raw.slice(pathname.length);
+  const segments = pathname.split("/");
+  for (let i = 1; i < segments.length; i++) {
+    const part = decodeParam(segments[i]);
+    if (part === null || /[\x00-\x1f\x7f\\]/.test(part) || part === "." || part === "..") return null;
+    // An encoded separator must not introduce an API prefix or split a resource ID.
+    if (i === 1 && part.includes("/")) return null;
+    segments[i] = part.replaceAll("%", "%25").replaceAll("/", "%2F").replaceAll("?", "%3F");
+  }
+  const paths = new Set([pathname, segments.join("/")]);
+  if (route && !route.endsWith("*")) paths.add(route);
+  const candidates = [...paths];
+  const isApi = candidates.some(isApiPathname);
+  const isAuth = candidates.some(path => /^\/api\/(?:auth|admin)(?:\/|$)/i.test(path));
+  return { pathname, search, candidates, isApi, isAuth };
+}
+
+declare module "fastify" {
+  interface FastifyRequest {
+    requestTarget: ReturnType<typeof parseRequestTarget>;
+  }
+}
+
+function invalidTarget(request: FastifyRequest, reply: FastifyReply) {
+  return reply.header("cache-control", "no-store").code(400).send({
+    error: { code: "INVALID_REQUEST_BODY", message: "请求地址格式不正确" }, requestId: request.id,
+  });
+}
+
 function installAccess(app: FastifyInstance, { authService }: StudioDependencies) {
+  app.decorateRequest("requestTarget", null);
   app.addHook("onRequest", (request, reply, done) => {
     // Fastify uses the last forwarded protocol by default. The existing proxy
     // contract uses the first, and never downgrades a real TLS connection.
@@ -35,19 +68,18 @@ function installAccess(app: FastifyInstance, { authService }: StudioDependencies
       request.headers["x-forwarded-proto"] = "encrypted" in request.socket && request.socket.encrypted
         ? "https" : forwarded.split(",")[0].trim().toLowerCase();
     }
-    const { pathname, search } = new URL(request.url, "http://localhost");
-    // Fastify decodes static segments when matching routes. Check both the actual
-    // target and the matched template so an encoded prefix cannot bypass a guard.
-    const route = request.routeOptions.url ?? "";
-    if (!isApiPathname(pathname) && !isApiPathname(route)) return done();
-    const privateResponse = /^\/api\/(?:auth|admin)(?:\/|$)/i;
-    if (privateResponse.test(pathname) || privateResponse.test(route)) reply.header("cache-control", "no-store");
+    const route = request.routeOptions.url;
+    const target = parseRequestTarget(request.url, route);
+    if (!target) return invalidTarget(request, reply);
+    request.requestTarget = target;
+    const { pathname, search, candidates, isAuth } = target;
+    if (!target.isApi) return done();
+    if (isAuth) reply.header("cache-control", "no-store");
 
     function authorize(actor: RequestActor) {
       runWithRequestActor(actor, () => {
         try {
-          requireRouteAccess(request.method, pathname + search);
-          if (route && route !== pathname && !route.endsWith("*")) requireRouteAccess(request.method, route + search);
+          for (const path of candidates) requireRouteAccess(request.method, path + search);
           if (route === "/api/openapi.json" && actor.kind === "offline_test" && process.env.NODE_ENV === "production") {
             throw new AuthError("UNAUTHORIZED", 401);
           }
@@ -70,7 +102,9 @@ function installBridge(app: FastifyInstance, business: BusinessApp) {
   app.removeAllContentTypeParsers();
   app.addContentTypeParser("*", { parseAs: "buffer" }, (_req, body, done) => done(null, body));
   async function handle(request: FastifyRequest, reply: FastifyReply) {
-    const url = new URL(request.url, "http://localhost");
+    const target = request.requestTarget;
+    if (!target) return invalidTarget(request, reply);
+    const url = new URL("http://localhost" + target.pathname + target.search);
     const bytes = Buffer.isBuffer(request.body) ? request.body : Buffer.alloc(0);
     const result = await business.dispatchHttp(request.method, url, request.headers as RequestHeaders, bytes);
     reply.code(result.status).headers(result.headers ?? {});
@@ -94,9 +128,7 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
   const trust = deps.trustProxy ?? trustProxyFromEnv();
   const app = Fastify({
     frameworkErrors(_error, request, reply: FastifyReply) {
-      reply.header("cache-control", "no-store").code(400).send({
-        error: { code: "INVALID_REQUEST_BODY", message: "请求地址格式不正确" }, requestId: request.id,
-      });
+      invalidTarget(request, reply);
     },
     genReqId: () => randomUUID(), exposeHeadRoutes: false, bodyLimit: DEFAULT_REQUEST_BODY_MAX_BYTES,
     // Once a trusted peer has supplied the chain, use its first address as before.
@@ -117,7 +149,12 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
   app.after(() => installAccess(app, deps));
   app.register(async api => {
     // Authentication and account management accept JSON only. Bound even unexpected multipart payloads.
-    api.removeContentTypeParser("multipart/form-data");
+    api.removeContentTypeParser(["multipart/form-data", "text/plain", "application/json"]);
+    const parseJson = api.getDefaultJsonParser("error", "error");
+    api.addContentTypeParser<string>("application/json", { parseAs: "string" }, (request, body, done) => {
+      if (!body.trim()) return done(null, undefined);
+      parseJson(request, body, done);
+    });
     api.addContentTypeParser("*", { parseAs: "buffer" }, (_req, _body, done) => {
       done(Object.assign(new Error("不支持的请求格式"), { statusCode: 415 }));
     });
@@ -129,8 +166,10 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
     });
     api.register(async bridge => installBridge(bridge, business));
     api.setNotFoundHandler(async (request, reply) => {
-      if (request.method === "GET" && !isApiPathname(request.url.split("?")[0])) {
-        const asset = await serveStatic(request.url);
+      const target = request.requestTarget;
+      if (!target) return invalidTarget(request, reply);
+      if (request.method === "GET" && !target.isApi) {
+        const asset = await serveStatic(target.pathname);
         if (asset) return reply.type(asset.contentType).header("cache-control", asset.cacheControl).send(asset.bytes);
       }
       return notFound(request, reply);

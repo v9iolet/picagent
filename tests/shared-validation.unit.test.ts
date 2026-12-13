@@ -16,9 +16,14 @@ test("共享标识符、非空文字和两种分页参数沿用 API 约束", () 
   assert.deepEqual(paginationQuerySchema.parse({ page: "3", pageSize: 100 }), { limit: 100, offset: 200 });
   assert.deepEqual(paginationQuerySchema.parse({ limit: "1", offset: "5" }), { limit: 1, offset: 5 });
   for (const query of [{ limit: 101 }, { pageSize: 0 }, { page: 0 }, { offset: -1 }, { page: "1e2" },
-    { offset: null }, { limit: 1.1 }, { page: Number.MAX_SAFE_INTEGER, pageSize: 100 }]) {
+    { offset: null }, { limit: 1.1 }]) {
     assert.equal(paginationQuerySchema.safeParse(query).success, false);
   }
+  const overflow = paginationQuerySchema.safeParse({ page: Number.MAX_SAFE_INTEGER, pageSize: 100 });
+  assert.ok(!overflow.success);
+  const error = validationError(overflow.error);
+  assert.equal(error.code, "INVALID_PAGINATION");
+  assert.equal(error.message, "分页参数无效");
 });
 
 test("认证契约规范化邮箱和验证码，保留密码空格与 Unicode 字符计数", () => {
@@ -32,6 +37,10 @@ test("认证契约规范化邮箱和验证码，保留密码空格与 Unicode �
   assert.equal(account.emailCode, "001234");
   assert.equal(loginSchema.parse({ ...captcha, identifier: " reader ", password }).identifier, "reader");
   assert.equal(sendCodeSchema.safeParse({ ...captcha, purpose: "change_password" }).success, true);
+  assert.equal(sendCodeSchema.parse({ ...captcha, purpose: "change_password", email: "" }).email, undefined);
+  for (const purpose of ["register", "reset_password", "bind_email"]) {
+    for (const email of ["", "invalid"]) assert.equal(sendCodeSchema.safeParse({ ...captcha, purpose, email }).success, false);
+  }
   assert.equal(sendCodeSchema.safeParse({ ...captcha, purpose: "register" }).success, false);
   assert.equal(resetPasswordSchema.parse({ ...otp, newPassword: password }).emailCode, "001234");
   assert.equal(changePasswordSchema.safeParse({ currentPassword: "old", newPassword: password }).success, true);
