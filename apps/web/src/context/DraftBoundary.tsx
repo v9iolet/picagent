@@ -1,24 +1,21 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useOptionalAuth } from "./AuthContext";
 import { claimGuestDraft, draftScope, hasPendingClaim } from "../lib/draft-scope";
+import { createDraftStores } from "../lib/workbench-store";
 
 export const useDraftScope = () => draftScope(useOptionalAuth());
 
-const DraftStores = createContext<Map<string, unknown> | null>(null);
+const DraftStores = createContext<ReturnType<typeof createDraftStores> | null>(null);
 export function DraftStoresProvider({ children }: { children: ReactNode }) {
-  const [stores] = useState(() => new Map<string, unknown>());
-  return <DraftStores.Provider value={stores}>{children}</DraftStores.Provider>;
+  const scope = useDraftScope();
+  const stores = useMemo(() => createDraftStores(scope), [scope]);
+  return <DraftStores.Provider key={scope} value={stores}>{children}</DraftStores.Provider>;
 }
 
 // A store keeps its in-flight saves and previews across navigation in this auth session.
 export function useStudioStore<T>(area: string, create: () => T): T {
   const stores = useContext(DraftStores);
-  const [store] = useState(() => {
-    if (stores?.has(area)) return stores.get(area) as T;
-    const next = create();
-    stores?.set(area, next);
-    return next;
-  });
+  const [store] = useState(() => stores ? stores.getOrCreate(area, create) : create());
   return store;
 }
 

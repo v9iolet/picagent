@@ -2,8 +2,10 @@ import { createIdempotencyKey } from "../api/http";
 import { createIdbBlobStore, type KeepBlobKeysInput, type StorageLike } from "./draft-storage";
 
 export type DraftScope = "guest" | "offline" | `user:${string}`;
-export function draftScope(auth: { authEnabled: boolean; user: { id: string } | null } | null): DraftScope {
-  return !auth?.authEnabled ? "offline" : auth.user ? `user:${auth.user.id}` : "guest";
+export function draftScope(auth: { authEnabled: boolean; authenticated?: boolean; user: { id: string } | null } | null): DraftScope {
+  if (!auth?.authEnabled) return "offline";
+  if (auth.authenticated === false || !auth.user) return "guest";
+  return `user:${auth.user.id}`;
 }
 
 export function scopedStorage(scope: DraftScope): StorageLike {

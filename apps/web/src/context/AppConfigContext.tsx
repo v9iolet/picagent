@@ -1,18 +1,16 @@
-import { useOptionalAuth } from "./AuthContext";
-import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ApiPlatformProfile } from "../api/types";
-import { createConfigCache } from "./app-config-cache";
-
-function createAppConfig() {
-  const platforms = createConfigCache(async () => (await import("../api/suites")).suiteApi.listPlatforms());
-  const modelSettings = createConfigCache(async () => (await import("../api/model-settings")).modelSettingsApi.get());
-  return { platforms, modelSettings, refreshPlatforms: platforms.refresh, refreshModelSettings: modelSettings.refresh };
-}
+import { useOptionalAuth } from "./AuthContext";
+import { draftScope } from "../lib/draft-scope";
+import { createAppConfig } from "./app-config-cache";
 
 const AppConfigContext = createContext<ReturnType<typeof createAppConfig> | null>(null);
 
 export function AppConfigProvider({ children }: { children: ReactNode }) {
-  const [config] = useState(createAppConfig);
+  const client = useQueryClient();
+  const scope = draftScope(useOptionalAuth());
+  const config = useMemo(() => createAppConfig(client, scope), [client, scope]);
   return <AppConfigContext.Provider value={config}>{children}</AppConfigContext.Provider>;
 }
 
@@ -22,25 +20,18 @@ export function useAppConfig() {
   return config;
 }
 
-function useConfigSnapshot<T>(cache: ReturnType<typeof createConfigCache<T>>, enabled = true) {
-  const snapshot = useSyncExternalStore(cache.subscribe, cache.getSnapshot);
-  useEffect(() => { if (enabled) void cache.load(); }, [cache, enabled]);
-  return snapshot;
-}
-
 const emptyPlatforms: ApiPlatformProfile[] = [];
 
 export function usePlatforms() {
   const config = useAppConfig();
-  const { data, loading, error } = useConfigSnapshot(config.platforms);
-  return { platforms: data ?? emptyPlatforms, loading, error, refreshPlatforms: config.refreshPlatforms };
+  const { data, isFetching, error } = useQuery(config.platforms.options);
+  return { platforms: data ?? emptyPlatforms, loading: isFetching, error, refreshPlatforms: config.refreshPlatforms };
 }
 
 export function useModelSettings() {
-  const auth = useOptionalAuth();
   const config = useAppConfig();
-  const { data, loading, error } = useConfigSnapshot(config.modelSettings, !auth?.authEnabled || auth.authenticated);
-  return { modelSettings: data, loading, error, refreshModelSettings: config.refreshModelSettings };
+  const { data, isFetching, error } = useQuery(config.modelSettings.options);
+  return { modelSettings: data ?? null, loading: isFetching, error, refreshModelSettings: config.refreshModelSettings };
 }
 
 export function modelSettingsReadNotice(settings: ReturnType<typeof useModelSettings>) {
