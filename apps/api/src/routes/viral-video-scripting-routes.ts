@@ -1,10 +1,13 @@
+import { VIRAL_AI_WRITE_BODY_MAX_BYTES } from "../request-body-limit.js";
 import { workspaceOwnerId } from "@picagent/core/auth/request-actor";
 import { randomUUID } from "node:crypto";
 import { formatProductCardFacts } from "@picagent/shared/product-card";
 import { VIRAL_MARKETS, VIRAL_LANGUAGES, VIRAL_PLATFORM_RATIOS } from "@picagent/shared/viral-video";
 import { fail } from "@picagent/core/api-errors";
 import { asRecord, ok, type AppResponse } from "@picagent/core/api-response";
-import type { Router } from "../http/router.js";
+import type { FastifyInstance } from "fastify";
+import { input, respond } from "../http/creation.js";
+import * as schemas from "@picagent/shared/creation-schemas";
 import { isUuid } from "@picagent/core/http/validators";
 import sharp from "sharp";
 import { VIRAL_ORIGINAL_MAX_BYTES } from "../request-body-limit.js";
@@ -72,8 +75,8 @@ function stripPlaceholders(text: string) {
   return text.replace(/【待补充[^】\n]*(?:】|$)/gmu, "").trim();
 }
 
-export function registerViralVideoScriptingRoutes(router: Router, services: StudioServices) {
-  router.post("/api/viral-video/ai-write", async ({ body: payload }) => {
+export function registerViralVideoScriptingRoutes(app: FastifyInstance, services: StudioServices) {
+  app.post("/api/viral-video/ai-write", { bodyLimit: VIRAL_AI_WRITE_BODY_MAX_BYTES, ...input(schemas.videoAiWriteSchema, { draftText: "VIRAL_INVALID_DRAFT_TEXT", images: "VIRAL_IMAGES_REQUIRED", _: "VIRAL_INVALID_OPTION" }) }, respond(async ({ body: payload }) => {
     const body = asRecord(payload);
     let card;
     try {
@@ -122,5 +125,5 @@ export function registerViralVideoScriptingRoutes(router: Router, services: Stud
         templateSnapshot: { code: template.code, templateVersionId: template.templateVersionId, versionNo: template.versionNo, sourceSha256: template.sourceSha256 },
       });
     } catch { return failed(); }
-  });
+  }));
 }

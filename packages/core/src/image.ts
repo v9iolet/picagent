@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import sharp from "sharp";
 
-const MAX_BYTES = 12 * 1024 * 1024;
+export const IMAGE_MAX_BYTES = 12 * 1024 * 1024;
 const MAX_PIXELS = 40_000_000;
 const MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
@@ -10,7 +10,7 @@ export interface ProcessedGeneratedImage { bytes: Buffer; sha256: string; width:
 
 export async function processImage(bytes: Buffer, claimedMime: string): Promise<ProcessedImage> {
   if (!MIME_TYPES.has(claimedMime)) throw new Error("UNSUPPORTED_IMAGE_MIME");
-  if (bytes.length === 0 || bytes.length > MAX_BYTES) throw new Error("IMAGE_TOO_LARGE");
+  if (bytes.length === 0 || bytes.length > IMAGE_MAX_BYTES) throw new Error("IMAGE_TOO_LARGE");
   const metadata = await sharp(bytes, { failOn: "error" }).metadata().catch(() => null);
   if (!metadata?.width || !metadata.height || !metadata.format) throw new Error("INVALID_IMAGE");
   const actualMime = metadata.format === "jpeg" ? "image/jpeg" : `image/${metadata.format}`;
@@ -22,7 +22,7 @@ export async function processImage(bytes: Buffer, claimedMime: string): Promise<
 }
 
 export async function processGeneratedImage(bytes: Buffer): Promise<ProcessedGeneratedImage> {
-  if (bytes.length === 0 || bytes.length > MAX_BYTES) throw new Error("INVALID_GENERATED_IMAGE");
+  if (bytes.length === 0 || bytes.length > IMAGE_MAX_BYTES) throw new Error("INVALID_GENERATED_IMAGE");
   const output = await sharp(bytes, { failOn: "error" }).rotate().png().toBuffer({ resolveWithObject: true }).catch(() => null);
   if (!output?.info.width || !output.info.height || output.info.width * output.info.height > MAX_PIXELS) throw new Error("INVALID_GENERATED_IMAGE");
   return {

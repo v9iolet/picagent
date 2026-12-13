@@ -1,4 +1,5 @@
 import { isUuid } from "./http/validators.js";
+import { IMAGE_MAX_BYTES } from "./image.js";
 import { workspaceOwnerId, runAsWorkspaceOwner } from "./auth/request-actor.js";
 import type { ModelChannelSnapshot } from "@picagent/shared/model-settings";
 import type { AplusImageSize, AplusImageVersionMetadata, AplusSizePresetKey } from "@picagent/shared/aplus";
@@ -131,7 +132,6 @@ export interface ImageEditAttachedInput { objectKey: string; role: string }
 
 const PRODUCT_INPUT_ROLES = new Set(["product", "product_primary", "product_detail"]);
 const IMAGE_EDIT_INPUT_ROLES = "第 1 张为待编辑图，其余为商品外观依据，不得复制其背景与文字。下文提到的输入图顺序以此处声明为准。";
-const RESTORE_INPUT_MAX_BYTES = 10 * 1024 * 1024;
 const RESTORE_INPUT_FORMATS = new Map([["image/png", "png"], ["image/jpeg", "jpeg"], ["image/webp", "webp"]]);
 
 export function imageEditProductInputs(inputImages: unknown): ImageEditAttachedInput[] {
@@ -653,7 +653,7 @@ export class ImageEditorService {
   async uploadRestoreInput(sessionId: string, sourceVersionId: string, bytes: Buffer, mimeType: string) {
     const format = RESTORE_INPUT_FORMATS.get(mimeType);
     if (!format || !bytes.length) throw new Error("RESTORE_PRODUCT_IMAGE_INVALID");
-    if (bytes.length > RESTORE_INPUT_MAX_BYTES) throw new Error("RESTORE_PRODUCT_IMAGE_TOO_LARGE");
+    if (bytes.length > IMAGE_MAX_BYTES) throw new Error("RESTORE_PRODUCT_IMAGE_TOO_LARGE");
     await this.assertSessionSource(sessionId, sourceVersionId);
     try {
       const image = sharp(bytes);

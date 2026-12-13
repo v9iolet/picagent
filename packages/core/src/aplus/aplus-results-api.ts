@@ -8,7 +8,7 @@ import { fail } from "../api-errors.js";
 import { asRecord, dataOf, ok, type AppResponse } from "../api-response.js";
 import { composeVerticalImages } from "../delivery-image.js";
 import type { StorageAdapter, Suite, SuiteRepository, SuiteTaskStatus, TaskRepository } from "../types.js";
-import { createZipBuffer, type ZipEntryInput } from "../zip.js";
+import { zipResponse, type ZipEntryInput } from "../zip.js";
 
 interface ResultCard extends ResolvedDeliverySlot {
   moduleCode: AplusModuleCode;
@@ -113,7 +113,7 @@ export function createAplusResultsApi(deps: {
       const manifest = { suiteId, suiteName: suite.name, groups };
       entries.push({ name: "manifest.json", data: Buffer.from(JSON.stringify(manifest, null, 2)) });
       const filename = `${sanitizeDeliveryName(suite.name, "Aplus")}.zip`;
-      return binaryResponse(createZipBuffer(entries), "application/zip", {
+      return zipResponse(entries, {
         "content-disposition": attachmentDisposition(filename, "Aplus.zip"),
         "cache-control": "no-store",
       }, manifest);

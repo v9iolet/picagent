@@ -17,11 +17,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { materializeCategoryPlanItems } from "@picagent/core/suite-task-prompt";
 import { ADDITIONAL_PROMPT_MAX_LENGTH } from "@picagent/shared/workbench-delivery";
 import type { PlanSnapshot, TaskRepository, SuiteTask } from "@picagent/core/types";
-import type { Router } from "../http/router.js";
+import type { FastifyInstance } from "fastify";
+import { input, keyed, respondKeyed, respond } from "../http/creation.js";
+import * as schemas from "@picagent/shared/creation-schemas";
 import type { StudioServices } from "@picagent/core/services/studio-services";
 import { samePlanItems } from "@picagent/core/services/structure-plan";
 
-export function registerTaskRoutes(router: Router, {
+export function registerTaskRoutes(app: FastifyInstance, {
   deps,
   loadSuiteImageEditChildren,
   createTaskBatch,
@@ -40,7 +42,7 @@ export function registerTaskRoutes(router: Router, {
     return objectKey ? previewStorageObject(deps.storage, objectKey) : fail("INVALID_TASK_VERSION", 404);
   };
 
-  router.get("/api/suites/:suiteId/workbench", async ({ params }) => {
+  app.get("/api/suites/:suiteId/workbench", respond(async ({ params }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const suite = await deps.repository.getSuite(params.suiteId);
     if (!suite) return fail("INVALID_SUITE_ID", 404);
@@ -71,9 +73,9 @@ export function registerTaskRoutes(router: Router, {
       styleOverride: suite.styleOverride ?? null,
       effectiveStyleGuide: suite.styleOverride?.trim() || planStyleGuide,
     });
-  });
+  }));
 
-  router.post("/api/suites/:suiteId/tasks/custom", async ({ params, idempotencyKey, body: requestBody }) => {
+  app.post("/api/suites/:suiteId/tasks/custom", input(schemas.customTaskSchema, "CUSTOM_TASK_FIELDS_REQUIRED"), respond(async ({ params, idempotencyKey, body: requestBody }) => {
     if (!deps.taskRepository?.createCustomTask) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const suite = await deps.repository.getSuite(params.suiteId);
     if (!suite) return fail("INVALID_SUITE_ID", 404);
@@ -106,9 +108,9 @@ export function registerTaskRoutes(router: Router, {
       idempotencyKey,
     });
     return ok(result.task, result.duplicate ? 200 : 201);
-  });
+  }));
 
-  router.post("/api/suites/:suiteId/tasks/batch-params", async ({ params, body: requestBody }) => {
+  app.post("/api/suites/:suiteId/tasks/batch-params", input(schemas.batchParamsSchema), respond(async ({ params, body: requestBody }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const suite = await deps.repository.getSuite(params.suiteId);
     if (!suite) return fail("INVALID_SUITE_ID", 404);
@@ -132,9 +134,9 @@ export function registerTaskRoutes(router: Router, {
       if (next) updated.push(next);
     }
     return ok({ updatedCount: updated.length, tasks: updated });
-  });
+  }));
 
-  router.post("/api/suites/:suiteId/tasks", async ({ params, body: requestBody }) => {
+  app.post("/api/suites/:suiteId/tasks", input(schemas.planSnapshotSchema.nullish()), respond(async ({ params, body: requestBody }) => {
     if (!deps.taskRepository || !deps.planRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const suite = await deps.repository.getSuite(params.suiteId);
     if (!suite) return fail("INVALID_SUITE_ID", 404);
@@ -155,9 +157,9 @@ export function registerTaskRoutes(router: Router, {
     if (!snapshot.items.length) return fail("INVALID_PLAN_SNAPSHOT", 409);
     const result = await deps.taskRepository.createTasksFromSnapshot(suite.id, snapshot, await deps.repository.getInputImages(suite.id));
     return ok({ planSnapshotId: snapshot.id, tasks: result.tasks, createdTaskIds: result.created.map((task) => task.id) }, result.created.length ? 201 : 200);
-  });
+  }));
 
-  router.patch("/api/suite-tasks/:taskId", async ({ params, body: requestBody }) => {
+  app.patch("/api/suite-tasks/:taskId", input(schemas.taskPatchSchema), respond(async ({ params, body: requestBody }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const body = asRecord(requestBody, { allowArrays: true });
     const patch: Parameters<TaskRepository["updateTask"]>[1] = {};
@@ -185,10 +187,9 @@ export function registerTaskRoutes(router: Router, {
     }
     const task = await deps.taskRepository.updateTask(params.taskId, patch);
     return task ? ok(task) : fail("INVALID_SUITE_TASK", 404);
-  });
+  }));
 
-  router.post("/api/suite-tasks/:taskId/white-resource", async ({ params, idempotencyKey, body: requestBody }) => {
-    if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
+  app.post("/api/suite-tasks/:taskId/white-resource", keyed(schemas.whiteResourceSchema), respond(async ({ params, idempotencyKey, body: requestBody }) => {
     if (!deps.taskRepository || !deps.libraryRepository) return fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503);
     const task = await deps.taskRepository.getTask(params.taskId); if (!task) return fail("INVALID_SUITE_TASK", 404);
     if (task.status === "generating" || task.status === "archived") return fail("TASK_INVALID_SOURCE", 409);
@@ -216,14 +217,14 @@ export function registerTaskRoutes(router: Router, {
       const duplicate = references.every((reference) => existing.some((item) => item.id === reference.id));
       return ok({ task: updated, references, reference: first, duplicate }, duplicate ? 200 : 201);
     } catch (error) { const code = error instanceof Error ? error.message : "LIBRARY_RESOURCE_FORBIDDEN"; return fail(code, code === "LIBRARY_RESOURCE_NOT_FOUND" ? 404 : 403); }
-  });
+  }));
 
-  router.get("/api/suites/:suiteId/workbench/layout", async ({ params }) => {
+  app.get("/api/suites/:suiteId/workbench/layout", respond(async ({ params }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     return ok(await deps.taskRepository.getLayout(params.suiteId));
-  });
+  }));
 
-  router.patch("/api/suites/:suiteId/workbench/layout", async ({ params, body: requestBody }) => {
+  app.patch("/api/suites/:suiteId/workbench/layout", input(schemas.layoutSchema), respond(async ({ params, body: requestBody }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const body = asRecord(requestBody, { allowArrays: true });
     const expectedVersion = Number(body.layoutVersion ?? 0);
@@ -232,10 +233,9 @@ export function registerTaskRoutes(router: Router, {
     const groups = Array.isArray(body.groups) ? body.groups : [];
     try { return ok(await deps.taskRepository.saveLayout(params.suiteId, expectedVersion, { viewport, nodes: nodes as never, groups: groups as never })); }
     catch (error) { return fail(error instanceof Error && error.message === "LAYOUT_VERSION_CONFLICT" ? "LAYOUT_VERSION_CONFLICT" : "GENERATION_PERSIST_FAILED", error instanceof Error && error.message === "LAYOUT_VERSION_CONFLICT" ? 409 : 500); }
-  });
+  }));
 
-  router.post("/api/suites/:suiteId/generation", async ({ params, idempotencyKey, body: requestBody }) => {
-    if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
+  app.post("/api/suites/:suiteId/generation", keyed(schemas.batchGenerationSchema.nullish()), respondKeyed(async ({ params, idempotencyKey, body: requestBody }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const allTasks = await deps.taskRepository.listTasks(params.suiteId);
     const body = asRecord(requestBody, { allowArrays: true });
@@ -245,10 +245,9 @@ export function registerTaskRoutes(router: Router, {
     if (!tasks.length) return fail("NO_TASKS_TO_GENERATE", 409);
     try { const result = await createTaskBatch(params.suiteId, tasks, "batch", idempotencyKey); return ok({ batchId: result.batch.id, status: result.batch.status, requestedCount: result.batch.requestedCount }, result.duplicate ? 200 : 202); }
     catch (error) { return fail(error instanceof Error ? error.message : "TASK_INVALID_SOURCE", 409); }
-  });
+  }));
 
-  router.post("/api/suite-tasks/:taskId/generation", async ({ params, idempotencyKey, body: requestBody }) => {
-    if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
+  app.post("/api/suite-tasks/:taskId/generation", keyed(schemas.taskGenerationSchema.nullish(), "APLUS_INVALID_ADDITIONAL_PROMPT"), respondKeyed(async ({ params, idempotencyKey, body: requestBody }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const task = await deps.taskRepository.getTask(params.taskId);
     if (!task || task.status === "archived") return fail("INVALID_SUITE_TASK", 404);
@@ -283,10 +282,9 @@ export function registerTaskRoutes(router: Router, {
       return ok({ batchId: result.batch.id, status: result.batch.status }, result.duplicate ? 200 : 202);
     }
     catch (error) { return fail(error instanceof Error ? error.message : "TASK_INVALID_SOURCE", 409); }
-  });
+  }));
 
-  router.post("/api/generation-attempts/:attemptId/retry", async ({ params, idempotencyKey }) => {
-    if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
+  app.post("/api/generation-attempts/:attemptId/retry", keyed(), respondKeyed(async ({ params, idempotencyKey }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     if (!hasValidUuids(params.attemptId)) return fail("INVALID_TASK_ATTEMPT", 404);
     const failed = await deps.taskRepository.getAttempt(params.attemptId);
@@ -296,9 +294,9 @@ export function registerTaskRoutes(router: Router, {
     if (failed.status !== "failed") return fail("INVALID_TASK_ATTEMPT", 409);
     try { const result = await createTaskBatch(task.suiteId, [task], "retry", idempotencyKey, failed); return ok({ batchId: result.batch.id, status: result.batch.status }, result.duplicate ? 200 : 202); }
     catch (error) { return fail(error instanceof Error ? error.message : "TASK_INVALID_SOURCE", 409); }
-  });
+  }));
 
-  router.get("/api/generation-batches/:batchId", async ({ params }) => {
+  app.get("/api/generation-batches/:batchId", respond(async ({ params }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     if (!hasValidUuids(params.batchId)) return fail("INVALID_TASK_BATCH", 404);
     const batch = await deps.taskRepository.getBatch(params.batchId);
@@ -306,15 +304,15 @@ export function registerTaskRoutes(router: Router, {
     const slots = (await deps.taskRepository.listSlots(batch.suiteId)).filter((slot) => slot.batchId === batch.id);
     const attempts = await Promise.all(slots.map(async (slot) => deps.taskRepository!.getAttempt((await deps.taskRepository!.listTaskVersions(slot.taskId)).attempts.find((attempt) => attempt.slotId === slot.id)?.id ?? ""))).then((items) => items.filter(Boolean));
     return ok({ batch, slots, attempts });
-  });
+  }));
 
-  router.get("/api/suite-tasks/:taskId/versions", async ({ params }) => {
+  app.get("/api/suite-tasks/:taskId/versions", respond(async ({ params }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const task = await deps.taskRepository.getTask(params.taskId); if (!task) return fail("INVALID_SUITE_TASK", 404);
     return ok(await deps.taskRepository.listTaskVersions(task.id));
-  });
+  }));
 
-  router.post("/api/suite-tasks/:taskId/versions/:versionId/select", async ({ params, body: requestBody }) => {
+  app.post("/api/suite-tasks/:taskId/versions/:versionId/select", input(schemas.versionSelectionSchema.nullish()), respond(async ({ params, body: requestBody }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const selection = asRecord(requestBody, { allowArrays: true }).selection === "final" ? "final" : "current";
     const version = await deps.taskRepository.selectVersion(params.taskId, params.versionId, selection);
@@ -322,9 +320,9 @@ export function registerTaskRoutes(router: Router, {
       await deps.libraryRepository.restoreResource(`task-version:${version.id}`);
     }
     return version ? ok(version) : fail("INVALID_TASK_VERSION", 404);
-  });
+  }));
 
-  router.get(/^\/api\/suite-tasks\/(?<taskId>[^/]+)\/versions\/(?<versionId>[^/]+)\/preview(?<delivery>\/delivery)?$/, ({ params }) => previewTaskVersion(params.taskId, params.versionId, Boolean(params.delivery)));
-
-  return { previewTaskVersion };
+  for (const suffix of ["", "/delivery"]) {
+    app.get("/api/suite-tasks/:taskId/versions/:versionId/preview" + suffix, respond(({ params }) => previewTaskVersion(params.taskId, params.versionId, Boolean(suffix))));
+  }
 }

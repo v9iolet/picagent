@@ -4,10 +4,12 @@ import { fail } from "@picagent/core/api-errors";
 import { ok, asRecord, type AppResponse } from "@picagent/core/api-response";
 import { randomUUID } from "node:crypto";
 import type { ReverseReference, ReversePromptVersion } from "@picagent/core/types";
-import type { RouteContext, Router } from "../http/router.js";
+import type { FastifyInstance } from "fastify";
+import { keyed, respondKeyed, respond, type CreationContext } from "../http/creation.js";
+import * as schemas from "@picagent/shared/creation-schemas";
 import type { StudioServices } from "@picagent/core/services/studio-services";
 
-export function registerReverseRoutes(router: Router, { deps, reverseRepository }: StudioServices) {
+export function registerReverseRoutes(app: FastifyInstance, { deps, reverseRepository }: StudioServices) {
   const previewReverseReference = async (
     planId: string, referenceId: string, kind: "original" | "thumbnail" = "thumbnail",
   ): Promise<AppResponse> => {
@@ -19,33 +21,34 @@ export function registerReverseRoutes(router: Router, { deps, reverseRepository 
     return { ...ok({ contentType: object.contentType }), headers: { "content-type": object.contentType }, raw: object.bytes };
   };
 
-  const readOnly = async ({ params }: RouteContext) =>
+  const readOnly = async ({ params }: CreationContext) =>
     getCurrentActor().kind === "user" && params.planId && !await reverseRepository.getPlan(params.planId)
       ? fail("INVALID_REVERSE_PLAN", 404) : fail("REVERSE_PLAN_READ_ONLY", 410);
-  router.post("/api/reverse-plans", readOnly);
-  router.patch("/api/reverse-plans/:planId", readOnly);
-  router.post("/api/reverse-plans/:planId/references", readOnly);
-  router.patch("/api/reverse-plans/:planId/references/:referenceId", readOnly);
-  router.delete("/api/reverse-plans/:planId/references/:referenceId", readOnly);
-  router.post(/^\/api\/reverse-plans\/(?<planId>[^/]+)\/references\/[^/]+\/(?:run|retry)$/, readOnly);
-  router.post("/api/reverse-plans/:planId/attempts", readOnly);
-  router.patch("/api/reverse-plans/:planId/references/:referenceId/prompt", readOnly);
+  app.post("/api/reverse-plans", respond(readOnly));
+  app.patch("/api/reverse-plans/:planId", respond(readOnly));
+  app.post("/api/reverse-plans/:planId/references", respond(readOnly));
+  app.patch("/api/reverse-plans/:planId/references/:referenceId", respond(readOnly));
+  app.delete("/api/reverse-plans/:planId/references/:referenceId", respond(readOnly));
+  app.post("/api/reverse-plans/:planId/references/:referenceId/run", respond(readOnly));
+  app.post("/api/reverse-plans/:planId/references/:referenceId/retry", respond(readOnly));
+  app.post("/api/reverse-plans/:planId/attempts", respond(readOnly));
+  app.patch("/api/reverse-plans/:planId/references/:referenceId/prompt", respond(readOnly));
 
-  router.get("/api/reverse-plans", async () => ok(await reverseRepository.listPlans()));
+  app.get("/api/reverse-plans", respond(async () => ok(await reverseRepository.listPlans())));
 
-  router.get("/api/reverse-plans/:planId", async ({ params }) => {
+  app.get("/api/reverse-plans/:planId", respond(async ({ params }) => {
     const plan = await reverseRepository.getPlan(params.planId);
     return plan ? ok(plan) : fail("INVALID_REVERSE_PLAN", 404);
-  });
+  }));
 
-  router.get("/api/reverse-plans/:planId/attempts/:attemptId", async ({ params }) => {
+  app.get("/api/reverse-plans/:planId/attempts/:attemptId", respond(async ({ params }) => {
     const plan = await reverseRepository.getPlan(params.planId);
     if (!plan) return fail("INVALID_REVERSE_PLAN", 404);
     const found = plan.references.flatMap((item) => item.attempts).find((item) => item.id === params.attemptId);
     return found ? ok(found) : fail("REVERSE_REFERENCE_NOT_FOUND", 404);
-  });
+  }));
 
-  router.post("/api/reverse-plans/:planId/references/:referenceId/asset", async ({ params }) => {
+  app.post("/api/reverse-plans/:planId/references/:referenceId/asset", respond(async ({ params }) => {
     if (!deps.libraryRepository) return fail("LIBRARY_REPOSITORY_NOT_CONFIGURED", 503);
     const plan = await reverseRepository.getPlan(params.planId);
     if (!plan) return fail("INVALID_REVERSE_PLAN", 404);
@@ -55,10 +58,9 @@ export function registerReverseRoutes(router: Router, { deps, reverseRepository 
     if (!prompt) return fail("REVERSE_OUTPUT_INVALID");
     const result = await deps.libraryRepository.createReverseReferenceAsset({ title: ref.filename, summary: `${plan.mode === "main" ? "主图" : "详情图"}反推资产，不作为商品事实`, objectKey: ref.objectKey, mimeType: ref.mimeType, promptSnapshot: { prompt: prompt.prompt, promptVersionId: prompt.id }, visualStructure: { mode: plan.mode }, source: { reversePlanId: plan.id, referenceId: ref.id, sha256: ref.sha256, templateVersionId: prompt.templateVersionId, provider: prompt.provider } });
     return ok(result, 201);
-  });
+  }));
 
-  router.post("/api/reverse-plans/:planId/canvas-imports", async ({ params, idempotencyKey, body: requestBody }) => {
-    if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
+  app.post("/api/reverse-plans/:planId/canvas-imports", keyed(schemas.canvasImportSchema.nullish()), respondKeyed(async ({ params, idempotencyKey, body: requestBody }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const plan = await reverseRepository.getPlan(params.planId);
     if (!plan) return fail("INVALID_REVERSE_PLAN", 404);
@@ -75,9 +77,9 @@ export function registerReverseRoutes(router: Router, { deps, reverseRepository 
     const taskGroupId = typeof body.taskGroupId === "string" ? body.taskGroupId : randomUUID();
     const result = await deps.taskRepository.createReverseTasks({ suiteId: suite.id, reversePlanId: plan.id, taskGroupId, mode: plan.mode, idempotencyKey, items: items.map(({ reference, prompt }) => ({ referenceId: reference.id, ordinal: reference.ordinal, filename: reference.filename, promptVersionId: prompt.id, prompt: prompt.prompt })) });
     return ok({ suiteId: suite.id, taskGroupId: result.created[0]?.reverseTaskGroupId ?? taskGroupId, taskIds: result.created.map((task) => task.id), duplicate: result.duplicate }, result.duplicate ? 200 : 201);
-  });
+  }));
 
-  router.get(/^\/api\/reverse-plans\/(?<planId>[^/]+)\/references\/(?<referenceId>[^/]+)\/preview(?:\/(?<kind>original|thumbnail))?$/, ({ params }) => previewReverseReference(params.planId, params.referenceId, params.kind === "original" ? "original" : "thumbnail"));
-
-  return { previewReverseReference };
+  for (const kind of ["", "original", "thumbnail"] as const) {
+    app.get("/api/reverse-plans/:planId/references/:referenceId/preview" + (kind ? "/" + kind : ""), respond(({ params }) => previewReverseReference(params.planId, params.referenceId, kind || "thumbnail")));
+  }
 }

@@ -6,7 +6,9 @@ import { VIRAL_HOOK_CATEGORIES } from "@picagent/shared/viral-video";
 import type { HookCategory, HookFields, HookRecord, HookView } from "@picagent/shared/viral-video-hooks";
 import { fail } from "@picagent/core/api-errors";
 import { ok, type AppResponse } from "@picagent/core/api-response";
-import type { Router, RouteContext } from "../http/router.js";
+import type { FastifyInstance } from "fastify";
+import { input, respond, type CreationContext } from "../http/creation.js";
+import * as schemas from "@picagent/shared/creation-schemas";
 import { isPlainObject, isUuid } from "@picagent/core/http/validators";
 import { storageRangeResponse } from "../http/storage-range.js";
 import type { HookRepository } from "@picagent/core/repositories/viral-hook-repository";
@@ -16,7 +18,6 @@ import {
   parseHookVideo,
   validateVideoSize,
   publicHookUrl,
-  uploadHookMedia,
   validDuration,
 } from "@picagent/core/viral-video/hook-media";
 
@@ -33,8 +34,8 @@ function textField(value: unknown, max: number, name: string) {
   if (!text || [...text].length > max) invalid(`${name}须为 1 至 ${max} 字`);
   return text;
 }
-function withValidation(handler: (ctx: RouteContext) => Promise<AppResponse>) {
-  return async (ctx: RouteContext) => {
+function withValidation(handler: (ctx: CreationContext) => Promise<AppResponse>) {
+  return async (ctx: CreationContext) => {
     try {
       return await handler(ctx);
     } catch (err) {
@@ -100,7 +101,7 @@ async function mediaFields(storage: StorageAdapter, data: Record<string, unknown
   };
 }
 
-export function registerHookRoutes(router: Router, repo: HookRepository, storage: StorageAdapter) {
+export function registerHookRoutes(app: FastifyInstance, repo: HookRepository, storage: StorageAdapter) {
   function view(row: HookRecord): HookView {
     return {
       ...row,
@@ -113,9 +114,7 @@ export function registerHookRoutes(router: Router, repo: HookRepository, storage
       ),
     };
   }
-  router.get(
-    path,
-    withValidation(async ({ query }) => {
+  app.get(path, { schema: { querystring: schemas.hookQuerySchema } }, respond(withValidation(async ({ query }) => {
       const filter = query.get("category") ?? "all";
       const limit = Number(query.get("limit") ?? 24);
       if ((filter !== "all" && !category(filter)) || !Number.isInteger(limit) || limit < 1 || limit > 50)
@@ -139,36 +138,14 @@ export function registerHookRoutes(router: Router, repo: HookRepository, storage
           count: counts[code as HookCategory] ?? 0,
         })),
       });
-    }),
-  );
-  router.get(path + "/:hookId/:kind", async ({ params, headers }) => {
+  })));
+  app.get(path + "/:hookId/:kind", respond(async ({ params, headers }) => {
     const row = isUuid(params.hookId) && (await repo.getHook(params.hookId));
     if (!row || (params.kind !== "video" && params.kind !== "cover")) return missing();
     const key = params.kind === "video" ? row.videoObjectKey : row.coverObjectKey;
     return localKey(key, params.kind) ? storageRangeResponse(storage, key, headers.range) : missing();
-  });
-  router.post(
-    path + "/upload",
-    withValidation(async ({ body, headers }) => {
-      let form: FormData;
-      if (!(body instanceof FormData)) {
-        if (!Buffer.isBuffer(body) || !/^multipart\/form-data;/i.test(headers["content-type"] ?? ""))
-          invalid("请使用表单上传视频");
-        try {
-          const bytes = body.buffer instanceof ArrayBuffer
-            ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
-            : Uint8Array.from(body);
-          form = await new Response(bytes, {
-            headers: { "content-type": headers["content-type"]! },
-          }).formData();
-        } catch {
-          invalid("上传表单格式无效");
-        }
-      } else form = body;
-      return ok(await uploadHookMedia(storage, form), 201);
-    }),
-  );
-  async function save({ body, params }: RouteContext) {
+  }));
+  async function save({ body, params }: CreationContext) {
     const existing = params.hookId && isUuid(params.hookId) ? await repo.getHook(params.hookId) : null;
     if (existing?.isBuiltin) requireAdminActor();
     if (!isPlainObject(body)) invalid("钩子字段无效");
@@ -217,11 +194,11 @@ export function registerHookRoutes(router: Router, repo: HookRepository, storage
     await repo.createHook(row);
     return ok(view(row), 201);
   }
-  router.post(path, withValidation(save));
-  router.patch(path + "/:hookId", withValidation(save));
-  router.delete(path + "/:hookId", async ({ params }) => {
+  app.post(path, input(schemas.hookSchema, "HOOK_INPUT_INVALID"), respond(withValidation(save)));
+  app.patch(path + "/:hookId", input(schemas.hookPatchSchema.nullish(), "HOOK_INPUT_INVALID"), respond(withValidation(save)));
+  app.delete(path + "/:hookId", respond(async ({ params }) => {
     if (!isUuid(params.hookId)) return missing();
     if (isRegularUser() && (await repo.getHook(params.hookId))?.isBuiltin) requireAdminActor();
     return await repo.deleteHook(params.hookId) ? ok({ id: params.hookId }) : missing();
-  });
+  }));
 }

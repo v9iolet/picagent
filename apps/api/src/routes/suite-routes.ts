@@ -9,7 +9,9 @@ import { processGeneratedImage, processImage } from "@picagent/core/image";
 import { renderPromptTemplate, validateDynamicInput } from "@picagent/core/prompt-library";
 import type { BaseImageVersion, GenerationAttempt, InputImage, SuiteAggregate, SuiteRepository, UploadFile } from "@picagent/core/types";
 import { observedPromptLoad } from "@picagent/core/services/prompt-load";
-import type { Router } from "../http/router.js";
+import type { FastifyInstance } from "fastify";
+import { input, keyed, respondKeyed, respond } from "../http/creation.js";
+import * as schemas from "@picagent/shared/creation-schemas";
 import type { StudioServices } from "@picagent/core/services/studio-services";
 
 function versionView(version: BaseImageVersion) {
@@ -52,7 +54,7 @@ async function withTimeout<T>(promise: Promise<T>, milliseconds: number, code: s
   }
 }
 
-export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveImage, viralVideoRepository }: StudioServices) {
+export function createSuiteUpload({ deps }: StudioServices) {
   const uploadIdempotency = new Map<string, InputImage>();
   const upload = async (suiteId: string, file: UploadFile): Promise<AppResponse> => {
     const suite = await deps.repository.getSuite(suiteId);
@@ -88,6 +90,10 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
     }
   };
 
+  return upload;
+}
+
+export function registerSuiteRoutes(app: FastifyInstance, { deps, pipeline, resolveImage, viralVideoRepository }: StudioServices) {
   const preview = async (suiteId: string, imageId: string, kind: "original" | "thumbnail") => {
     if (!await deps.repository.getSuite(suiteId)) return fail("INVALID_SUITE_ID", 404);
     const image = await deps.repository.getInputImage(suiteId, imageId);
@@ -102,22 +108,22 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
     return previewStorageObject(deps.storage, version.objectKey);
   };
 
-  router.post("/api/suites/one-click-generate", ({ idempotencyKey, body: requestBody }) => pipeline.startRun(idempotencyKey, requestBody));
+  app.post("/api/suites/one-click-generate", keyed(schemas.suitePipelineSchema), respond(({ idempotencyKey, body: requestBody }) => pipeline.startRun(idempotencyKey, requestBody)));
 
-  router.post("/api/suites/:suiteId/pipeline", async ({ params, idempotencyKey, body: requestBody }) => {
+  app.post("/api/suites/:suiteId/pipeline", keyed(schemas.suitePipelineSchema), respond(async ({ params, idempotencyKey, body: requestBody }) => {
     return pipeline.startRun(idempotencyKey, {
       ...asRecord(requestBody),
       suiteId: params.suiteId,
     });
-  });
+  }));
 
-  router.post("/api/suites/:suiteId/one-click-generate/resume", ({ params, idempotencyKey, body: requestBody }) => pipeline.resumeRun(params.suiteId, idempotencyKey, requestBody));
+  app.post("/api/suites/:suiteId/one-click-generate/resume", keyed(schemas.suiteResumeSchema), respond(({ params, idempotencyKey, body: requestBody }) => pipeline.resumeRun(params.suiteId, idempotencyKey, requestBody)));
 
-  router.get("/api/suites/:suiteId/studio-state", ({ params }) => pipeline.getStudioState(params.suiteId));
+  app.get("/api/suites/:suiteId/studio-state", respond(({ params }) => pipeline.getStudioState(params.suiteId)));
 
-  router.get("/api/suites/feed", ({ query }) => pipeline.getFeed(query.toString()));
+  app.get("/api/suites/feed", respond(({ query }) => pipeline.getFeed(query.toString())));
 
-  router.post("/api/suites", async ({ idempotencyKey, body: requestBody }) => {
+  app.post("/api/suites", input(schemas.suiteCreateSchema, { origin: "INVALID_SUITE_ORIGIN", _: "EMPTY_NAME" }), respond(async ({ idempotencyKey, body: requestBody }) => {
     const body = asRecord(requestBody, { allowArrays: true });
     const name = "name" in body ? String(body.name).trim() : "";
     if (!name) return fail("EMPTY_NAME");
@@ -126,16 +132,16 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
     }
     const origin = body.origin === "canvas" ? "canvas" : "suite_studio";
     return ok(await deps.repository.createSuite(name, idempotencyKey, origin), 201);
-  });
+  }));
 
-  router.get("/api/suites/:suiteId/video-cover", async ({ params }) => {
+  app.get("/api/suites/:suiteId/video-cover", respond(async ({ params }) => {
     const suite = await deps.repository.getSuite(params.suiteId);
     if (suite?.origin !== "viral_video") return fail("INVALID_SUITE_ID", 404);
     const { coverKey } = await viralVideoRepository.getFeedSummary(suite.id);
     return coverKey ? previewStorageObject(deps.storage, coverKey) : fail("OBJECT_NOT_FOUND", 404);
-  });
+  }));
 
-  router.get("/api/suites", async ({ query }) => {
+  app.get("/api/suites", respond(async ({ query }) => {
     const canvasOnly = query.get("view") === "canvas";
     const suites = await deps.repository.listSuites();
     const visibleSuites = canvasOnly ? suites.filter(({ origin }) => !canvasExcludedBatch(origin)) : suites;
@@ -172,10 +178,10 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
       };
     }));
     return ok(canvasOnly ? enriched.filter((suite) => suite.origin === "canvas" || suite.taskCount > 0) : enriched);
-  });
+  }));
 
 
-  router.delete("/api/suites/:suiteId/input-images/:inputImageId", async ({ params }) => {
+  app.delete("/api/suites/:suiteId/input-images/:inputImageId", respond(async ({ params }) => {
     const { suiteId, inputImageId } = params;
     const suite = await deps.repository.getSuite(suiteId);
     if (suite?.origin === "viral_video") return fail("INVALID_SUITE_ORIGIN", 400);
@@ -193,11 +199,10 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
       const code = error instanceof Error ? error.message : "INPUT_IMAGE_HAS_HISTORY";
       return fail(code, code === "INPUT_IMAGE_HAS_HISTORY" ? 409 : 500);
     }
-  });
+  }));
 
-  router.post("/api/suites/:suiteId/input-images/:inputImageId/base-generation", async ({ params, idempotencyKey, body: requestBody }) => {
+  app.post("/api/suites/:suiteId/input-images/:inputImageId/base-generation", keyed(schemas.templateInputSchema), respondKeyed(async ({ params, idempotencyKey, body: requestBody }) => {
     const { suiteId, inputImageId } = params;
-    if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
     if (!deps.promptRepository) return fail("PROMPT_REPOSITORY_NOT_CONFIGURED", 503);
     const body = asRecord(requestBody);
     const templateVersionId = typeof body.templateVersionId === "string" ? body.templateVersionId : "";
@@ -326,9 +331,9 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
       await deps.repository.failBaseGeneration(reservation.attempt.id, "GENERATION_PERSIST_FAILED", errorMessages.GENERATION_PERSIST_FAILED, new Date().toISOString()).catch(() => undefined);
     }));
     return ok({ attempt: attemptView(reservation.attempt), version: null }, 202);
-  });
+  }));
 
-  router.get("/api/suites/:suiteId/input-images/:inputImageId/base-versions", async ({ params }) => {
+  app.get("/api/suites/:suiteId/input-images/:inputImageId/base-versions", respond(async ({ params }) => {
     const { suiteId, inputImageId } = params;
     const image = await deps.repository.getInputImage(suiteId, inputImageId);
     if (!image) return fail("INVALID_INPUT_IMAGE", 404);
@@ -337,39 +342,39 @@ export function registerSuiteRoutes(router: Router, { deps, pipeline, resolveIma
       deps.repository.listGenerationAttempts(suiteId, inputImageId),
     ]);
     return ok({ currentVersionId: image.currentBaseVersionId, versions: versions.map(versionView), attempts: attempts.map(attemptView) });
-  });
+  }));
 
-  router.post("/api/suites/:suiteId/input-images/:inputImageId/base-versions/:versionId/select", async ({ params }) => {
+  app.post("/api/suites/:suiteId/input-images/:inputImageId/base-versions/:versionId/select", respond(async ({ params }) => {
     const selected = await deps.repository.selectBaseImageVersion(params.suiteId, params.inputImageId, params.versionId);
     return selected ? ok(versionView(selected)) : fail("INVALID_BASE_VERSION", 404);
-  });
+  }));
 
-  router.get("/api/suites/:suiteId", async ({ params }) => {
+  app.get("/api/suites/:suiteId", respond(async ({ params }) => {
     const suite = await deps.repository.getSuite(params.suiteId);
     if (!suite) return fail("INVALID_SUITE_ID", 404);
     const inputImages = await deps.repository.getInputImages(suite.id);
     return ok({ ...suite, inputImages } satisfies SuiteAggregate);
-  });
+  }));
 
-  router.patch("/api/suites/:suiteId", async ({ params, body: requestBody }) => {
+  app.patch("/api/suites/:suiteId", input(schemas.suiteNameSchema, "EMPTY_NAME"), respond(async ({ params, body: requestBody }) => {
     const body = asRecord(requestBody, { allowArrays: true });
     const name = "name" in body ? String(body.name).trim() : "";
     if (!name) return fail("EMPTY_NAME");
     if (!deps.repository.renameSuite) return fail("NOT_FOUND", 404);
     const updated = await deps.repository.renameSuite(params.suiteId, name);
     return updated ? ok(updated) : fail("INVALID_SUITE_ID", 404);
-  });
+  }));
 
-  router.delete("/api/suites/:suiteId", async ({ params }) => {
+  app.delete("/api/suites/:suiteId", respond(async ({ params }) => {
     if (!deps.repository.deleteSuite) return fail("NOT_FOUND", 404);
     const deleted = await deps.repository.deleteSuite(params.suiteId);
     return deleted ? ok(deleted) : fail("INVALID_SUITE_ID", 404);
-  });
+  }));
 
-  router.get("/api/suites/:suiteId/input-images/:imageId/original", ({ params }) => preview(params.suiteId, params.imageId, "original"));
-  router.get(/^\/api\/suites\/(?<suiteId>[^/]+)\/input-images\/(?<imageId>[^/]+)\/preview\/(?<kind>original|thumbnail)$/, ({ params }) => preview(params.suiteId, params.imageId, params.kind === "original" ? "original" : "thumbnail"));
+  app.get("/api/suites/:suiteId/input-images/:imageId/original", respond(({ params }) => preview(params.suiteId, params.imageId, "original")));
+  for (const kind of ["original", "thumbnail"] as const) {
+    app.get("/api/suites/:suiteId/input-images/:imageId/preview/" + kind, respond(({ params }) => preview(params.suiteId, params.imageId, kind)));
+  }
 
-  router.get("/api/suites/:suiteId/input-images/:imageId/base-versions/:versionId/preview", ({ params }) => previewBaseVersion(params.suiteId, params.imageId, params.versionId));
-
-  return { upload, preview, previewBaseVersion };
+  app.get("/api/suites/:suiteId/input-images/:imageId/base-versions/:versionId/preview", respond(({ params }) => previewBaseVersion(params.suiteId, params.imageId, params.versionId)));
 }

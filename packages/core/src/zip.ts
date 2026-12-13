@@ -1,3 +1,6 @@
+import { Readable } from "node:stream";
+import { ok, type AppResponse } from "./api-response.js";
+
 export interface ZipEntryInput {
   name: string;
   data: Buffer;
@@ -25,7 +28,11 @@ export function crc32(buffer: Buffer): number {
 
 /** Creates a standards-compliant uncompressed (STORE) ZIP buffer with UTF-8 filenames. */
 export function createZipBuffer(entries: ZipEntryInput[]): Buffer {
-  const localParts: Buffer[] = [];
+  return Buffer.concat([...zipChunks(entries)]);
+}
+
+// Write local records directly, retaining only the small central directory.
+function* zipChunks(entries: ZipEntryInput[]) {
   const centralParts: Buffer[] = [];
   let offset = 0;
 
@@ -48,7 +55,9 @@ export function createZipBuffer(entries: ZipEntryInput[]): Buffer {
     localHeader.writeUInt16LE(nameBytes.length, 26);
     localHeader.writeUInt16LE(0, 28); // extra field length
 
-    localParts.push(localHeader, nameBytes, data);
+    yield localHeader;
+    yield nameBytes;
+    yield data;
 
     const centralHeader = Buffer.alloc(46);
     centralHeader.writeUInt32LE(0x02014b50, 0); // central directory header signature
@@ -84,7 +93,16 @@ export function createZipBuffer(entries: ZipEntryInput[]): Buffer {
   eocd.writeUInt32LE(offset, 16);
   eocd.writeUInt16LE(0, 20); // comment length
 
-  return Buffer.concat([...localParts, centralDirectory, eocd]);
+  yield centralDirectory;
+  yield eocd;
+}
+
+export function zipResponse(entries: ZipEntryInput[], headers: Record<string, string>, data: unknown = null): AppResponse {
+  return {
+    ...ok(data),
+    headers: { "content-type": "application/zip", "cache-control": "private, max-age=60", ...headers },
+    stream: Readable.from(zipChunks(entries)),
+  };
 }
 
 /** Reads entries from a STORE ZIP buffer (useful for contract verification). */

@@ -3,12 +3,14 @@ import { injectNativeRequest } from "./http/compatibility.js";
 import type { FastifyInstance } from "fastify";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
-import { registerHookRoutes } from "./routes/viral-video-hook-routes.js";
 import { hasValidUuids } from "@picagent/core/http/validators";
 import { getCurrentActor, requireAuthenticatedActor, resolveRequestActor, runWithRequestActor } from "@picagent/core/auth/request-actor";
 import { requireRouteAccess } from "./http/request-access.js";
 import { AuthError } from "@picagent/core/errors/auth";
-import { dispatchInputImageUpload } from "./multipart.js";
+import { createSuiteUpload } from "./routes/suite-routes.js";
+import { createViralPipeline } from "@picagent/core/viral-video/pipeline";
+import { HookInputError, uploadHookMedia } from "@picagent/core/viral-video/hook-media";
+import { ok } from "@picagent/core/api-response";
 import { dispatchJsonRequest } from "./http/json-request.js";
 import { fail } from "@picagent/core/api-errors";
 import type { AppResponse } from "@picagent/core/api-response";
@@ -17,20 +19,9 @@ import type { StudioDependencies } from "@picagent/core/app-dependencies";
 import { createRouter, isApiPathname } from "./http/router.js";
 import type { ConnectionMeta, RequestHeaders } from "@picagent/core/auth/request-meta";
 import { createStudioServices } from "@picagent/core/services/studio-services";
-import { registerSuiteRoutes } from "./routes/suite-routes.js";
-import { registerReverseRoutes } from "./routes/reverse-routes.js";
 import { registerLibraryRoutes } from "./routes/library-routes.js";
 import { registerPromptRoutes } from "./routes/prompt-routes.js";
-import { registerPlanRoutes } from "./routes/plan-routes.js";
-import { registerDeliveryRoutes } from "./routes/delivery-routes.js";
-import { registerTaskRoutes } from "./routes/task-routes.js";
-import { registerReplicaRoutes } from "./routes/replica-routes.js";
-import { registerImageEditorRoutes } from "./routes/image-editor-routes.js";
-import { registerCreatorRoutes } from "./routes/viral-video-creator-routes.js";
-import { registerViralVideoScriptingRoutes } from "./routes/viral-video-scripting-routes.js";
-import { registerAplusRoutes } from "./routes/aplus-routes.js";
 
-import { registerViralVideoRoutes } from "./routes/viral-video-routes.js";
 
 export type { AppResponse } from "@picagent/core/api-response";
 
@@ -57,37 +48,23 @@ export function hasValidTaskVersionIds(taskId: string, versionId: string): boole
 }
 
 function createBusinessApp(deps: StudioDependencies) {
-  const router = createRouter({ decodeParams: false, async authorize({ params, pathname }) {
-    if (getCurrentActor().kind !== "user") return null;
-    if (params.suiteId && (!hasValidUuids(params.suiteId) || !await deps.repository.getSuite(params.suiteId))) return fail("INVALID_SUITE_ID", 404);
-    if (pathname.startsWith("/api/suite-tasks/")) {
-      const task = hasValidUuids(params.taskId) && await deps.taskRepository?.getTask(params.taskId);
-      if (!task || !await deps.repository.getSuite(task.suiteId)) return fail("INVALID_SUITE_TASK", 404);
-    }
+  const router = createRouter({ decodeParams: false, async authorize({ params }) {
+    // Suite library references remain on the legacy resource router.
+    if (getCurrentActor().kind === "user" && params.suiteId &&
+        (!hasValidUuids(params.suiteId) || !await deps.repository.getSuite(params.suiteId))) return fail("INVALID_SUITE_ID", 404);
     return null;
   } });
-  // Background pipelines call business routes after submission, without a browser session.
-  const services = createStudioServices(deps, dispatchBusinessRequest);
-  const { upload, preview, previewBaseVersion } = registerSuiteRoutes(router, services);
-  const { previewReverseReference } = registerReverseRoutes(router, services);
+  // Pipeline requests have a workspace owner but no HTTP session.
+  const services = createStudioServices(deps, (method, path, options = {}) =>
+    injectNativeRequest(fastify, method, path, options, deps, undefined, true));
+  const upload = createSuiteUpload(services);
+  const viral = createViralPipeline(services);
   const { previewLibraryResource } = registerLibraryRoutes(router, services);
   const usage = (id: string) => ({
     productCardCount: services.productCardRepository instanceof MemoryProductCardRepository ? services.productCardRepository.countOwned(id) : 0,
     suiteBatchCount: deps.repository instanceof MemorySuiteRepository ? deps.repository.countOwned(id) : 0,
   });
   registerPromptRoutes(router, services);
-  registerPlanRoutes(router, services);
-  registerDeliveryRoutes(router, services);
-  const { previewTaskVersion } = registerTaskRoutes(router, services);
-  registerReplicaRoutes(router, services);
-  registerImageEditorRoutes(router, services);
-  registerAplusRoutes(router, services);
-  registerCreatorRoutes(router, services);
-  registerViralVideoScriptingRoutes(router, services);
-  registerHookRoutes(router, services.viralVideoRepository, deps.storage);
-
-  const viral = registerViralVideoRoutes(router, services);
-
   function guarded<T>(headers: RequestHeaders = {}, access: () => void, run: () => Promise<T>): Promise<T | AppResponse> {
     if (!deps.authService) return runWithRequestActor({ kind: "offline_test" }, run);
     return resolveRequestActor(deps.authService, headers).then(actor => runWithRequestActor(actor, async () => {
@@ -106,54 +83,45 @@ function createBusinessApp(deps: StudioDependencies) {
   }
 
   async function dispatchHttp(method: string, url: URL, headers: RequestHeaders, body: Buffer) {
-    const path = url.pathname + url.search;
-    if (method === "POST") {
-      const uploaded = await dispatchInputImageUpload({ request: dispatchBusinessRequest, upload }, url.pathname, body, headers);
-      if (uploaded) return uploaded;
-      if (url.pathname === "/api/viral-video/hooks/upload") return dispatchBusinessRequest(method, path, { headers, body });
-    }
     return dispatchJsonRequest(dispatchBusinessRequest, method, url, headers, body);
   }
 
   async function dispatchBusinessRequest(method: string, path: string, options: RequestOptions = {}): Promise<AppResponse> {
     const routed = router.handle(method, path, options);
     if (routed) return routed;
-    if (/^\/api\/listing-copies(?:[/?]|$)/.test(path)) return services.listing.request(method, path, options.body);
     if (/^\/api\/product-cards(?:[/?]|$)/.test(path)) return services.productCards.request(method, path, options.body);
     if (/^\/api\/product-onboarding\/sessions(?:[/?]|$)/.test(path)) return services.productOnboarding.request(method, path, options.body);
     if (path === "/api/model-settings" || path.startsWith("/api/model-settings/")) {
       return deps.modelSettings ? deps.modelSettings.request(method, path, options.body) : fail("NOT_FOUND", 404);
     }
-    if (path.startsWith("/api/image-editor/")) {
-      return deps.imageEditorApi ? deps.imageEditorApi.request(method, path, options) : fail("IMAGE_EDITOR_NOT_CONFIGURED", 503);
-    }
     return fail("NOT_FOUND", 404);
   }
 
+  const preview = (path: string, headers?: RequestHeaders) => injectNativeRequest(fastify, "GET", path, { headers }, deps);
   const helpers: Omit<SuiteStudioApp, "request" | "requestHttp" | "fastify"> = {
     authorize: (headers) => authenticated(headers, async () => null), dispose: viral.dispose, resumeInFlightViralVideoTasks: viral.resumeInFlightViralVideoTasks,
     upload: (id, file, headers) => authenticated(headers, () => upload(id, file)),
-    preview: (id, imageId, kind, headers) => authenticated(headers, () => preview(id, imageId, kind)),
-    previewBaseVersion: (id, imageId, versionId, headers) => authenticated(headers, () => previewBaseVersion(id, imageId, versionId)),
-    previewTaskVersion: (id, versionId, delivery, headers) => authenticated(headers, () => previewTaskVersion(id, versionId, delivery)),
+    preview: (id, imageId, kind, headers) => preview(`/api/suites/${id}/input-images/${imageId}/preview/${kind}`, headers),
+    previewBaseVersion: (id, imageId, versionId, headers) => preview(`/api/suites/${id}/input-images/${imageId}/base-versions/${versionId}/preview`, headers),
+    previewTaskVersion: (id, versionId, delivery, headers) => preview(`/api/suite-tasks/${id}/versions/${versionId}/preview${delivery ? "/delivery" : ""}`, headers),
     previewLibraryResource: (id, headers) => authenticated(headers, () => previewLibraryResource(id)),
-    previewReverseReference: (id, ref, kind, headers) => authenticated(headers, () => previewReverseReference(id, ref, kind)),
-    previewReplicaReference: (id, ref, kind, headers) => authenticated(headers, () => services.replicaPipeline.previewReference(id, ref, kind)),
+    previewReverseReference: (id, ref, kind, headers) => preview(`/api/reverse-plans/${id}/references/${ref}/preview/${kind ?? "thumbnail"}`, headers),
+    previewReplicaReference: (id, ref, kind, headers) => preview(`/api/replicas/${id}/references/${ref}/preview/${kind ?? "thumbnail"}`, headers),
   };
-  return { helpers, usage, guarded, dispatchHttp, dispatchBusinessRequest };
+  const fastify: ReturnType<typeof buildHost> = buildHost(deps, { helpers, usage, dispatchHttp, services, viral, upload });
+  return { helpers, fastify, guarded, dispatchHttp, dispatchBusinessRequest };
 }
 
 export function createFastifyApp(deps: StudioDependencies) {
-  const business = createBusinessApp(deps);
-  return buildHost(deps, business);
+  return createBusinessApp(deps).fastify;
 }
 
 // Keep direct access to domain objects (including unconsumed streams) in legacy tests.
 // Native endpoints always use Fastify, including when called through requestHttp.
 export function createSuiteStudioApp(deps: StudioDependencies): SuiteStudioApp {
   const business = createBusinessApp(deps);
-  const fastify = buildHost(deps, business);
-  const native = (path: string) => /^\/api\/(?:auth|admin|health|openapi\.json)(?:[/?]|$)/i.test(path);
+  const { fastify } = business;
+  const native = (path: string) => /^\/api\/(?:auth|admin|health|suites|suite-tasks|plan-attempts|category-prompt-requests|generation-attempts|generation-batches|listing-copies|reverse-plans|replicas|aplus|image-editor|viral-video|openapi\.json)(?:[/?]|$)/i.test(path);
   return {
     ...business.helpers, fastify,
     async dispose() {
@@ -162,6 +130,17 @@ export function createSuiteStudioApp(deps: StudioDependencies): SuiteStudioApp {
     },
     async request(method, path, options = {}) {
       if (!isApiPathname(path.split("?", 1)[0])) return fail("NOT_FOUND", 404);
+      // The in-process API also accepts a pre-parsed form and preserves domain errors.
+      if (method === "POST" && path === "/api/viral-video/hooks/upload" && options.body instanceof FormData) {
+        const form = options.body;
+        return business.guarded(options.headers, requireAuthenticatedActor, async () => {
+          try { return ok(await uploadHookMedia(deps.storage, form), 201); }
+          catch (error) {
+            if (error instanceof HookInputError) return fail(error.code, 400, error.message);
+            throw error;
+          }
+        });
+      }
       if (native(path)) return injectNativeRequest(fastify, method, path, options, deps);
       return business.guarded(options.headers, () => requireRouteAccess(method, path),
         () => business.dispatchBusinessRequest(method, path, options));

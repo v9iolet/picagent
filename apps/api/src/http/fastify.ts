@@ -1,18 +1,19 @@
 import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
-import multipart from "@fastify/multipart";
+import { registerCreationRoutes, type CreationOptions } from "../routes/creation-routes.js";
+import { PipelineRequest } from "./compatibility.js";
 import rateLimit from "@fastify/rate-limit";
 import swagger from "@fastify/swagger";
 import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import { workspacePath } from "@picagent/core/workspace-path";
-import { resolveRequestActor, runWithRequestActor, type RequestActor } from "@picagent/core/auth/request-actor";
+import { getCurrentActor, resolveRequestActor, runWithRequestActor, type RequestActor } from "@picagent/core/auth/request-actor";
 import { isLoopbackProxy, trustProxyFromEnv, type RequestHeaders } from "@picagent/core/auth/request-meta";
 import type { ReadMemoryUsage } from "@picagent/core/auth/types";
 import type { AppResponse } from "@picagent/core/api-response";
 import type { StudioDependencies } from "@picagent/core/app-dependencies";
 import { AuthError } from "@picagent/core/errors/auth";
-import { DEFAULT_REQUEST_BODY_MAX_BYTES, largeBodyRoutes } from "../request-body-limit.js";
+import { DEFAULT_REQUEST_BODY_MAX_BYTES, bridgeBodyRoutes } from "../request-body-limit.js";
 import { registerAuthRoutes, sessionHeaders } from "../routes/auth-routes.js";
 import { registerAdminUserRoutes } from "../routes/admin-user-routes.js";
 import { createStaticAssetHandler } from "./static-assets.js";
@@ -20,7 +21,7 @@ import { requireRouteAccess } from "./request-access.js";
 import { isApiPathname } from "./router.js";
 import { errorHandler, notFound } from "./http-errors.js";
 
-interface BusinessApp {
+interface BusinessApp extends CreationOptions {
   helpers: { dispose(): Promise<void>; resumeInFlightViralVideoTasks(): Promise<void> };
   usage: ReadMemoryUsage;
   dispatchHttp(method: string, url: URL, headers: RequestHeaders, body: Buffer): Promise<AppResponse>;
@@ -57,6 +58,7 @@ function installAccess(app: FastifyInstance, { authService }: StudioDependencies
         done();
       });
     }
+    if (request.raw instanceof PipelineRequest) return authorize(getCurrentActor());
     if (!authService) return authorize({ kind: "offline_test" });
     // The session handler returns the full snapshot itself, without a second DB read.
     if (request.method === "GET" && pathname === "/api/auth/session") return authorize({ kind: "guest" });
@@ -65,7 +67,7 @@ function installAccess(app: FastifyInstance, { authService }: StudioDependencies
 }
 
 function installBridge(app: FastifyInstance, business: BusinessApp) {
-  // Only this child scope needs the original bytes for the legacy JSON/multipart parsers.
+  // Only this child scope needs the original bytes for the legacy JSON parser.
   // Fastify's buffer reader enforces the same total limit for fixed and chunked bodies.
   app.removeAllContentTypeParsers();
   app.addContentTypeParser("*", { parseAs: "buffer" }, (_req, body, done) => done(null, body));
@@ -84,7 +86,7 @@ function installBridge(app: FastifyInstance, business: BusinessApp) {
     return reply.send(result.body);
   }
   const schema = { hide: true };
-  for (const [method, url, bodyLimit] of largeBodyRoutes) {
+  for (const [method, url, bodyLimit] of bridgeBodyRoutes) {
     app.route({ method, url, bodyLimit, schema, handler: handle });
   }
   app.all("/api/*", { schema }, handle);
@@ -93,6 +95,8 @@ function installBridge(app: FastifyInstance, business: BusinessApp) {
 export function buildHost(deps: StudioDependencies, business: BusinessApp) {
   const trust = deps.trustProxy ?? trustProxyFromEnv();
   const app = Fastify({
+    // Restore thumbnails carry the entire encoded storage key in one path parameter.
+    routerOptions: { maxParamLength: 1024 },
     frameworkErrors(_error, request, reply: FastifyReply) {
       reply.header("cache-control", "no-store").code(400).send({
         error: { code: "INVALID_REQUEST_BODY", message: "请求地址格式不正确" }, requestId: request.id,
@@ -107,7 +111,6 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
   app.setErrorHandler(errorHandler);
   const parseOptions = { sameSite: "lax" as const, decode: (value: string) => value };
   app.register(cookie, { parseOptions });
-  app.register(multipart);
   app.register(rateLimit, { global: false });
   app.register(swagger, {
     openapi: { openapi: "3.1.0", info: { title: "PicAgent Studio", version: "1.0.0" } },
@@ -117,7 +120,6 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
   app.after(() => installAccess(app, deps));
   app.register(async api => {
     // Authentication and account management accept JSON only. Bound even unexpected multipart payloads.
-    api.removeContentTypeParser("multipart/form-data");
     api.addContentTypeParser("*", { parseAs: "buffer" }, (_req, _body, done) => {
       done(Object.assign(new Error("不支持的请求格式"), { statusCode: 415 }));
     });
@@ -127,6 +129,7 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
       reply.header("cache-control", "no-store");
       return api.swagger();
     });
+    api.register(registerCreationRoutes, business);
     api.register(async bridge => installBridge(bridge, business));
     api.setNotFoundHandler(async (request, reply) => {
       if (request.method === "GET" && !isApiPathname(request.url.split("?")[0])) {
