@@ -1,6 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { authApi, type ApiAuthSession, type RegisterInput, type ApiLoginInput } from "../api/auth";
 import { setUnauthorizedHandler } from "../api/http";
+import { useQueryClient } from "@tanstack/react-query";
+import { draftScope } from "../lib/draft-scope";
+import { switchQueryScope } from "../lib/query";
 
 import { authLink, currentPath, isPreviewPath } from "./auth-navigation";
 export { sanitizeNextPath } from "./auth-navigation";
@@ -33,6 +36,16 @@ const AuthContext = createContext<AuthValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState(initialState);
   const [attempt, setAttempt] = useState(0);
+  const client = useQueryClient();
+  const currentScope = useRef(draftScope(initialState));
+  // Clear before rendering the next workspace, so its observers are never
+  // detached by a late clear in a parent effect.
+  const setSession = useCallback((session: ApiAuthSession, notice: string | null = null) => {
+    const next = draftScope(session);
+    switchQueryScope(client, currentScope.current, next);
+    currentScope.current = next;
+    setState({ ...session, status: "ready", notice });
+  }, [client]);
 
   const loggingOut = useRef(false);
   const clearNotice = useCallback(() => setState(current => ({ ...current, notice: null })), []);
@@ -43,12 +56,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (typeof session?.authEnabled !== "boolean" || typeof session.authenticated !== "boolean") {
         throw new Error("登录状态响应无效");
       }
-      if (active) setState({ ...session, status: "ready", notice: null });
+      if (active) setSession(session);
     }).catch(() => {
       if (active) setState({ ...initialState, status: "error" });
     });
     return () => { active = false; };
-  }, [attempt]);
+  }, [attempt, setSession]);
 
   useLayoutEffect(() => {
     if (!state.authEnabled || !state.authenticated) return;
@@ -57,10 +70,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (loggingOut.current) return;
       setUnauthorizedHandler(null);
       replaceLocation(authLink("/login", currentPath()));
-      setState(current => ({ ...current, ...signedOut, notice: "登录状态已失效，请重新登录" }));
+      setSession({ ...signedOut, authEnabled: true }, "登录状态已失效，请重新登录");
     });
     return () => setUnauthorizedHandler(null);
-  }, [state.authEnabled, state.authenticated]);
+  }, [state.authEnabled, state.authenticated, state.user?.id, setSession]);
 
   function retry() {
     setState(initialState);
@@ -69,12 +82,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   async function login(input: ApiLoginInput) {
     const result = await authApi.login(input);
-    setState({ ...result, authEnabled: true, status: "ready", notice: null });
+    setSession({ ...result, authEnabled: true });
   }
 
   async function register(input: RegisterInput) {
     const result = await authApi.register(input);
-    setState({ ...result, authEnabled: true, status: "ready", notice: null });
+    setSession({ ...result, authEnabled: true });
   }
 
   async function bindEmail(input: Parameters<typeof authApi.bindEmail>[0]) {
@@ -91,7 +104,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       throw error;
     }
     if (!isPreviewPath(currentPath())) replaceLocation("/");
-    setState(current => ({ ...current, ...signedOut, notice: null }));
+    setSession({ ...signedOut, authEnabled: state.authEnabled });
   }
 
   return <AuthContext.Provider value={{ ...state, clearNotice, retry, login, logout, register, bindEmail,

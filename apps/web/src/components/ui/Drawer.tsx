@@ -1,6 +1,7 @@
 import { useId, type ReactNode } from "react";
 import { Icon } from "../../pages/shared";
-import { Modal } from "./Modal";
+import { ModalFrame } from "./Modal";
+import { SheetClose, SheetTitle } from "../shadcn/sheet";
 
 interface DrawerProps {
   title: string;
@@ -21,7 +22,8 @@ export function Drawer({
 }: DrawerProps) {
   const id = useId();
   return (
-    <Modal
+    <ModalFrame
+      kind="sheet"
       as="aside"
       aria-labelledby={titleId ?? id}
       onClose={onClose}
@@ -33,11 +35,11 @@ export function Drawer({
       <header>
         <div>
           {eyebrow && <span>{eyebrow}</span>}
-          <h2 id={titleId ?? id}>{title}</h2>
+          <SheetTitle id={titleId ?? id}>{title}</SheetTitle>
         </div>
-        <button type="button" aria-label={closeLabel} disabled={dismissDisabled} onClick={onClose}><Icon name="x" /></button>
+        <SheetClose aria-label={closeLabel} disabled={dismissDisabled}><Icon name="x" /></SheetClose>
       </header>
       {children}
-    </Modal>
+    </ModalFrame>
   );
 }

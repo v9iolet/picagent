@@ -12,7 +12,24 @@ const layers = {
   "apps/worker": ["shared", "core"],
   "apps/web": ["shared"],
 };
-const browserDependencies = new Set(["@xyflow/react", "konva", "react", "react-dom", "react-konva", "zod"]);
+const browserDependencies = new Set([
+  "@hookform/resolvers",
+  "@tanstack/react-query",
+  "@tanstack/react-table",
+  "@xyflow/react",
+  "class-variance-authority",
+  "clsx",
+  "konva",
+  "lucide-react",
+  "radix-ui",
+  "react",
+  "react-dom",
+  "react-hook-form",
+  "react-konva",
+  "tailwind-merge",
+  "zod",
+  "zustand"
+]);
 
 function* imports(node) {
   if (!node || typeof node !== "object") return;

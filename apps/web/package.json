@@ -10,17 +10,30 @@
     "./*": "./src/*"
   },
   "dependencies": {
+    "@hookform/resolvers": "5.9.2",
     "@picagent/shared": "workspace:*",
+    "@tanstack/react-query": "5.108.7",
+    "@tanstack/react-table": "8.21.3",
     "@xyflow/react": "12.11.3",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
     "konva": "10.3.2",
+    "lucide-react": "1.91.0",
+    "radix-ui": "1.8.4",
     "react": "19.2.8",
     "react-dom": "19.2.8",
-    "react-konva": "19.2.5"
+    "react-hook-form": "7.93.0",
+    "react-konva": "19.2.5",
+    "tailwind-merge": "3.7.3",
+    "zod": "4.6.7",
+    "zustand": "5.1.0"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.4",
     "@vitejs/plugin-react": "6.1.0",
+    "tailwindcss": "4.3.5",
     "vite": "8.2.2"
   }
 }
