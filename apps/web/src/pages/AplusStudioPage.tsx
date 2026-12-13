@@ -173,6 +173,7 @@ function AplusWorkspace({
     if (!binding && current.config.productCard?.cardId !== cardId) return;
     const missing = card.error instanceof ApiHttpError && card.error.status === 404;
     if (card.error && !missing) {
+      if (binding) setBinding(undefined);
       setNotice(message(card.error));
       return;
     }

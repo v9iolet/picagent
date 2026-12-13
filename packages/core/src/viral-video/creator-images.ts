@@ -16,10 +16,7 @@ const builtinCreatorPortraitUrls = new Set(creatorSeeds
 
 export async function readBuiltinPortrait(path: string | null) {
   if (!path || !builtinCreatorPortraitUrls.has(path)) return null;
-  return readFile(workspacePath("apps/web/dist" + path)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-    return readFile(workspacePath("apps/web/public" + path));
-  });
+  return readFile(workspacePath("apps/web/public" + path));
 }
 
 export function creatorView(record: CreatorRecord): CreatorView {

@@ -158,7 +158,18 @@ test("访客仅读系统达人和平台，工作区并发隔离，拒绝访问�
   assert.equal(consumed, false);
 });
 
-test("编码的 API 路径在静态回退和未匹配路径上同样检查身份与资源权限", async t => {
+test("API 不托管前端入口、深链接和静态资源", async t => {
+  const { service } = await createRoleSessions();
+  const app = host(t, { authService: service });
+  for (const url of ["/", "/create/suite", "/assets/index.js", "/index.html", "/logo.svg"]) {
+    const result = await app.inject({ url, headers: { accept: "text/html" } });
+    error(result, 404, "NOT_FOUND");
+    assert.match(String(result.headers["content-type"]), /^application\/json/);
+  }
+  error(await app.inject({ method: "POST", url: "/create/suite", payload: "unexpected" }), 404, "NOT_FOUND");
+});
+
+test("未匹配的编码 API 路径同样检查身份与资源权限", async t => {
   const { service, reader, admin } = await createRoleSessions();
   const app = host(t, { authService: service });
   error(await app.inject("/%61pi"), 401, "UNAUTHORIZED");
@@ -189,7 +200,7 @@ test("原生参数路由按实际资源 ID 鉴权，编码斜杠保留在同一�
   assert.equal(result.json().id, "a/b");
 });
 
-test("拒绝双斜杠、非法转义和控制字符，不进入静态回退", async t => {
+test("拒绝双斜杠、非法转义和控制字符", async t => {
   const app = host(t);
   for (const url of ["//[", "//api/health", "/api%2Fhealth", "/api/auth/%", "/%E0%A4", "/api/%00"]) {
     const response = await app.inject(url);
@@ -320,7 +331,7 @@ test("AUTH_TRUST_PROXY 控制限流 IP 和 Cookie Secure，HTTP 层单独限制�
   }
 });
 
-test("桥接保留 Range 206 流、416 空响应以及缓存头", async t => {
+test("视频预览保留 Range 206 流、416 空响应以及缓存头", async t => {
   const storage = new MemoryStorage();
   const viralVideoRepository = new MemoryViralVideoRepository();
   const id = randomUUID();

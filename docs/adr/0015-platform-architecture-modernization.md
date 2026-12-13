@@ -4,24 +4,22 @@ status: accepted
 
 # 基础设施现代化与前后端分离演进架构
 
-当前工作台已经形成完整的电商生图、画布、A+ 详情、爆品复刻、爆款视频、商品信息卡与多用户隔离业务闭环，但底层基础设施大量采用手写实现（前端手写 `pushState` 正则路由、原生 CSS、手写轮询与内存草稿容器；后端裸 `node:http`、自研路由、自写 multipart 解析、手写字段校验及进程内内存异步任务）。为降低后续维护成本并支撑多用户并发与外部集成，决定保留既有业务领域与数据库资产，在现仓内渐进替换为标准前后端分离架构与持久化任务队列。
+工作台最初由同一个 Node 进程提供前端页面、业务接口和内存异步任务。长时间生图与视频轮询会争用 HTTP 服务资源，重启还可能中断任务。我们在现有仓库内分阶段替换技术基础，保留业务领域规则、PostgreSQL 数据与 MinIO 对象。
 
 ## 决策
 
-- **在现有仓库渐进演进为 pnpm Monorepo，不推倒重写。** 拆分为 `apps/web`（前端）、`apps/api`（Fastify HTTP API 宿主）、`apps/worker`（BullMQ 队列消费宿主）、`packages/core`（服务端共用的领域服务、仓储、Provider、存储、可观测性与队列抽象）和 `packages/shared`（前后端同构、纯浏览器安全的 Zod Schema、领域常量与错误码契约）。保留既有业务 Service、Repository、64 个 PostgreSQL 迁移文件、MinIO 存储逻辑及 133 个测试，按阶段替换基础设施层。
-- **前端统一采用 React 19 + Vite 8 + Tailwind CSS v4 + shadcn/ui + TanStack 生态。**
-  - 样式与组件：接入 `@tailwindcss/vite`（≥ 4.2.2）与 shadcn/ui，保留 `@xyflow/react` 和 `konva`。过渡期关闭 Tailwind Preflight（改为模块化导入 `theme.css` 与 `utilities.css`），并以 CSS `@layer` 隔离既有 31 份原生 CSS；旧页面替换完成后再开启 Preflight。
-  - 路由：采用 TanStack Router 替代 `src/app/App.tsx` 的手写正则路由，统一承接路径参数、强类型 URL Search Params 校验、角色访问控制及历史路由重定向。
-  - 状态与校验：服务端请求、缓存与轮询收口至 TanStack Query v5；客户端工作台草稿与跨组件 UI 状态使用 Zustand v5（含本地附件的访客草稿继续按 [ADR 0014](0014-multi-user-workspace-and-guest-preview.md) 保存在 IndexedDB 并按账号分区认领）；表单与数据校验统一使用 React Hook Form + Zod v4。
-- **后端采用 Node.js 22 + Fastify v5，并与前端静态资源部署解耦。**
-  - HTTP 层采用 Fastify v5 配合 `fastify-type-provider-zod`、`@fastify/multipart`、`@fastify/cookie`、`@fastify/rate-limit` 与 `@fastify/swagger`，替换裸 `node:http`、自研路由、自写 multipart 解析及散落的手写字段校验。迁移期通过兼容适配器挂载未迁移的老路由，保证既有契约测试持续通过。
-  - 数据访问层保留现有 `pg` 连接池与 SQL 迁移文件，新模块和新表按需引入 Drizzle ORM，不强行重写存量表结构与历史迁移。
-  - 生产部署采用同域反向代理路径分发（`/api/*` 转发至 `apps/api`，前端静态产物由网关/Nginx 直接托管），剥离 Node 进程的静态资源托管职责，同时保持 `HttpOnly` Cookie 会话的同源免跨域特性。
-- **异步长任务迁移至 BullMQ + Redis，由独立 `apps/worker` 进程消费。**
-  - 按耗时与资源特征拆分独立队列（至少区分 `llm-plan`、`image-gen`、`video-submit`、`video-poll`），按队列和模型渠道维度控制全局并发与限流，避免长耗时任务阻塞轻量任务或多用户并发打爆上游限流。
-  - 视频等超长外部轮询任务拆分为「短提交 + 延迟重入队单次查询」，禁止单个 Job 在 Worker 内长时间循环等待，确保不触发锁超时且支持发版重启无缝续跑。
-  - 所有任务载荷显式携带 `ownerUserId` 与 `idempotencyKey`，Worker 执行入口统一恢复工作区归属上下文（遵循 [ADR 0014](0014-multi-user-workspace-and-guest-preview.md)），确保多用户隔离与幂等语义不退化。
-  - 生产 Redis 实例必须开启 AOF 持久化并配置 `maxmemory-policy noeviction`，防止队列元数据被内存淘汰；后续可复用该 Redis 承接 Fastify 分布式限流及基于 SSE + Pub/Sub 的实时任务进度推送。
+- **按职责划分 pnpm Monorepo。** `@picagent/web`（`apps/web`）提供前端，`@picagent/api`（`apps/api`）提供 HTTP 接口，`@picagent/worker`（`apps/worker`）独立消费队列。两个 Node 应用共用 `@picagent/core`（`packages/core`）的领域服务、仓储、模型渠道、存储、队列与观测能力。浏览器与服务端通过 `@picagent/shared`（`packages/shared`）共享 Zod v4 校验、常量和错误码。
+- **前端使用 React 19 与 Vite 8。** Tailwind CSS v4 已通过 `@tailwindcss/vite` 接入，入口 `apps/web/src/styles/tailwind.css` 全量导入 Tailwind，启用 Preflight 基础样式。通用组件使用 shadcn/ui，保留 XYFlow 画布和 Konva 图片编辑器。
+  - TanStack Router 负责路径、查询参数校验、访问守卫和历史路由兼容。TanStack Query v5 管理请求、缓存与轮询，TanStack Table 支持表格，React Hook Form 与 Zod v4 处理表单。
+  - Zustand v5 管理工作台草稿。按 [ADR 0014](0014-multi-user-workspace-and-guest-preview.md) 在 localStorage 保存文字和参数，在 IndexedDB 保存附件，访客与各账号分区存储。
+- **服务端使用 Node.js 22 与 Fastify v5。** 路由使用原生 Fastify 插件，配合 `fastify-type-provider-zod`、`@fastify/multipart`、`@fastify/cookie`、`@fastify/rate-limit` 与 `@fastify/swagger`。生产环境的 `/api/openapi.json` 仅向管理员提供 OpenAPI 3.1 文档。
+  - 保留 `pg.Pool` 和 SQL 迁移器，新表可通过 Drizzle ORM 复用连接池。API 启动时读取 `db/migrations/` 下的 65 个 SQL 文件（编号 001–067，缺 062、064）。
+  - [多目标 Dockerfile](../../Dockerfile) 构建 `web`、`api`、`worker`。只有 Web 包含前端构建产物。API 保留迁移和内置出镜达人肖像，未匹配的普通页面请求返回 JSON 404。
+  - [Nginx](../../deploy/nginx/default.conf) 在 80 端口托管页面，同域转发 `/api/*` 至 `api:3001`，保留 HttpOnly Cookie 会话。入口和深链接使用 `no-cache`，带八位哈希的 JS/CSS 缓存一年，其他静态资产目录文件缓存一小时。允许 200 MiB 请求体，读取请求体和代理收发超时均为 600 秒，关闭响应缓冲以支持 Range 与 ZIP 下载。
+- **生产异步生成使用 BullMQ 与 Redis。** Worker 通过 `llm-plan` 消费套图、A+、复刻规划、反推、上架文案与视频编剧，通过 `image-gen` 消费生图和编辑。`video-submit` 提交视频，`video-poll` 每次只查一次进度，未完成时延迟入队。
+  - 四个队列分别配置单进程并发。图片生成与视频提交还按队列限制全局并发，图片队列可设置时间窗口限流。
+  - 任务携带 `ownerUserId`、`idempotencyKey`、请求 ID 和追踪上下文。Worker 恢复工作区归属并拒绝缺少归属的生产任务。Redis 不存图片或视频二进制内容。
+  - Redis 要求开启 AOF、每秒刷盘及 `maxmemory-policy noeviction`。API 重启时按队列状态和任务年龄核对异常记录，Worker 收到 SIGTERM 或 SIGINT 等待在途任务结束后关闭连接。离线开发和测试可使用内存队列。
 
 ## 备选方案
 
@@ -33,6 +31,6 @@ status: accepted
 
 ## 影响
 
-- 本地开发环境（`compose.yaml`）、CI/部署流水线（`.drone.yml`）与 `.env.example` 需补充 Redis 服务配置（开启 AOF 与 `noeviction`）及独立 Worker 进程运行配置。
-- 过渡期内新旧路由、新旧样式层与新旧异步执行路径将阶段性共存，需按规划分批迁移并清理旧基础设施，避免长期维持双轨。
-- 后续新增功能（含外部数据源接入）统一基于新基础设施层开发，不再向旧手写路由、旧校验函数或进程内异步模式追加新代码。
+- [本地编排](../../deploy/local/compose.yaml) 提供 PostgreSQL、MinIO 和 Redis。开发时 Vite 代理 API 请求。[生产编排](../../deploy/compose.prod.yaml) 连接外部依赖，API 迁移完成并通过探针后再启动 Worker 和 Web。
+- [Drone](../../.drone.yml) 按标签校验和构建，依次发布并检查 API、Worker 与 Web。生产反代启用 `AUTH_TRUST_PROXY=true`，仅允许可信代理访问 API，最外层网关须覆盖客户端传入的转发地址和协议头。
+- 后续功能在现有包边界内扩展。业务路由使用 Fastify 插件，长任务使用持久化队列。

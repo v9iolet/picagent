@@ -37,9 +37,9 @@ steps:
       - name: docker-sock
         path: /var/run/docker.sock
     commands:
-      - echo "Building pic-agent:${DRONE_TAG}"
-      - docker build -t "pic-agent:${DRONE_TAG}" .
-      - docker tag "pic-agent:${DRONE_TAG}" pic-agent:latest
+      - docker build --target web -t "pic-agent-web:${DRONE_TAG}" -t pic-agent-web:latest .
+      - docker build --target api -t "pic-agent-api:${DRONE_TAG}" -t pic-agent-api:latest .
+      - docker build --target worker -t "pic-agent-worker:${DRONE_TAG}" -t pic-agent-worker:latest .
 
   - name: deploy
     image: docker:24-cli
@@ -54,21 +54,50 @@ steps:
       - test -f /deploy/pic-agent/.env
       - test -x /deploy/control/deploy/configure-app-gateway.sh
       - docker network inspect control-network >/dev/null 2>&1 || docker network create control-network
-      - docker rm -f pic-agent >/dev/null 2>&1 || true
-      - docker run -d --name pic-agent --restart unless-stopped --network control-network --env-file /deploy/pic-agent/.env -e HOST=0.0.0.0 -e PORT=3001 -p 127.0.0.1:3001:3001 -p 127.0.0.1:9464:9464 "pic-agent:${DRONE_TAG}"
+      - docker network inspect pic-agent-backend >/dev/null 2>&1 || docker network create pic-agent-backend
       - |
         set -eu
-        for attempt in $(seq 1 30); do
-          if docker exec pic-agent node -e "fetch('http://127.0.0.1:3001/api/auth/session').then(response => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"; then
-            break
+        wait_ready() {
+          container=$1
+          shift
+          for attempt in $(seq 1 30); do
+            if "$@"; then return 0; fi
+            sleep 2
+          done
+          docker inspect --format='{{.State.Status}} {{.State.ExitCode}}' "$container" || true
+          docker logs --tail=100 "$container" || true
+          return 1
+        }
+        worker_ready() {
+          started=$(docker inspect -f '{{.State.StartedAt}}' pic-agent-worker)
+          docker logs --since "$started" pic-agent-worker 2>&1 | grep -q 'PicAgent worker ready: llm-plan, image-gen, video-submit, video-poll' &&
+            test "$(docker inspect -f '{{.State.Running}}' pic-agent-worker)" = true
+        }
+        # Drain in-flight work before replacing the worker or applying migrations.
+        if docker container inspect pic-agent-worker >/dev/null 2>&1; then
+          docker stop -t 720 pic-agent-worker
+          docker rm pic-agent-worker
+        fi
+        for name in pic-agent pic-agent-api; do
+          if docker container inspect "$name" >/dev/null 2>&1; then
+            docker stop "$name"
+            docker rm "$name"
           fi
-          if [ "$attempt" = 30 ]; then
-            docker inspect --format='{{.State.Status}} {{.State.ExitCode}}' pic-agent || true
-            docker logs --tail=300 pic-agent || true
-            echo "pic-agent health check failed"
-            exit 1
-          fi
-          sleep 2
         done
-      - docker run --rm --privileged --pid=host --network=host -v /:/host alpine:3.21 chroot /host /opt/control/deploy/configure-app-gateway.sh upsert pic-agent 3002 3001 "${CONTROL_PUBLIC_URL:-http://185.61.210.32/}"
+        docker create --name pic-agent-api --restart unless-stopped --network pic-agent-backend --network-alias api \
+          --env-file /deploy/pic-agent/.env -e NODE_ENV=production -e QUEUE_MODE=bullmq \
+          -e HOST=0.0.0.0 -e PORT=3001 -e AUTH_TRUST_PROXY=true -p 127.0.0.1:9464:9464 "pic-agent-api:${DRONE_TAG}"
+        docker network connect control-network pic-agent-api
+        docker start pic-agent-api
+        wait_ready pic-agent-api docker exec pic-agent-api node -e "fetch('http://127.0.0.1:3001/api/auth/session', { signal: AbortSignal.timeout(3000) }).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+
+        docker run -d --name pic-agent-worker --restart unless-stopped --stop-timeout 720 --network control-network \
+          --env-file /deploy/pic-agent/.env -e NODE_ENV=production -e QUEUE_MODE=bullmq "pic-agent-worker:${DRONE_TAG}"
+        wait_ready pic-agent-worker worker_ready
+
+        docker create --name pic-agent --restart unless-stopped --network control-network -p 127.0.0.1:3001:80 "pic-agent-web:${DRONE_TAG}"
+        docker network connect pic-agent-backend pic-agent
+        docker start pic-agent
+        wait_ready pic-agent docker exec pic-agent sh -ec 'wget -T 4 -qO- http://127.0.0.1/api/auth/session | grep -q authenticated && wget -T 4 -qO- http://127.0.0.1/create/suite | grep -q "id=\"root\""'
+      - docker run --rm --privileged --pid=host --network=host -v /:/host alpine:3.21 chroot /host /opt/control/deploy/configure-app-gateway.sh upsert pic-agent 3002 80 "${CONTROL_PUBLIC_URL:-http://185.61.210.32/}"
       - docker port pic-agent
