@@ -1,824 +1,200 @@
+import { useState } from "react";
+import { usePageTitle } from "../hooks/usePageTitle";
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useGuestPreview, GuestPreviewEmptyState } from "../components/GuestPreviewEmptyState";
-import { ConfirmDialog } from "../components/ui/ConfirmDialog";
-import { Modal } from "../components/ui/Modal";
-import { useToast } from "../components/ui/ToastProvider";
-import { useEffect, useRef, useState } from "react";
-import {
-  emptyProductCardFields,
-  type ProductCardFields,
-  type ProductCardStatus,
-} from "@picagent/shared/product-card";
-import {
-  productCardsApi,
-  type ApiProductCard,
-  type ApiProductCardSummary,
-} from "../api/client";
+import { Plus, Trash2, X } from "lucide-react";
+import { emptyProductCardFields, type ProductCardFields } from "@picagent/shared/product-card";
+import { productCardsApi, type ApiProductCard } from "../api/client";
 import { AppShell } from "../components/AppShell";
+import { ConfirmAction } from "../components/ConfirmAction";
+import { GuestPreviewEmptyState, useGuestPreview } from "../components/GuestPreviewEmptyState";
+import { ProductCardThumb } from "../components/product-card-picker/ProductCardFactsView";
+import { Badge } from "../components/shadcn/badge";
+import { Button } from "../components/shadcn/button";
+import { Card } from "../components/shadcn/card";
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "../components/shadcn/dialog";
+import { Tabs, TabsList, TabsTrigger } from "../components/shadcn/tabs";
 import { InfoTip } from "../components/ui/InfoTip";
+import { useToast } from "../components/ui/ToastProvider";
+import { useDraftScope } from "../context/DraftBoundary";
 import { formatShortDateTime } from "../features/home/onboarding-attachments";
+import { ProductCardEditorForm } from "../features/products/ProductCardEditorForm";
+import { ProductLinks } from "../features/products/ProductLinks";
+import { useProductSearch } from "../features/products/ProductSearch";
+import { refreshProducts, useProduct, useProductList } from "../features/products/product-queries";
 import {
-  ProductCardEditorForm,
-  productCardFieldsFromCard,
-  supplierImagesFromCard,
-  toCreateSupplierImagePayloads,
-  toUpdateSupplierImagePayloads,
-  type ProductCardSupplierImageDraft,
-} from "../features/products/ProductCardEditorForm";
-import { Icon } from "./shared";
-import "./ProductLibraryPage.css";
+  productCardFieldsFromCard, supplierImagesFromCard, toCreateSupplierImagePayloads, toUpdateSupplierImagePayloads,
+} from "../features/products/supplier-images";
+import { queryKeys } from "../lib/query";
+import { cn } from "../lib/utils";
 
-type ProductStatusFilter = ProductCardStatus | "all";
+function Editor({ card, close, created, disabled }: {
+  card?: ApiProductCard; close?(): void; created?(id: string): void; disabled?: boolean;
+}) {
+  const [images, setImages] = useState(() => card ? supplierImagesFromCard(card) : []);
+  const scope = useDraftScope();
+  const client = useQueryClient();
+  const { showToast } = useToast();
+  const save = useMutation({
+    mutationKey: queryKeys.product(scope, card?.id),
+    gcTime: 0,
+    mutationFn: (fields: ProductCardFields) => card
+      ? productCardsApi.update(card.id, { ...fields, supplierImages: toUpdateSupplierImagePayloads(images) })
+      : productCardsApi.create({ ...fields, supplierImages: toCreateSupplierImagePayloads(images) }),
+    onSuccess: result => refreshProducts(client, scope, result),
+  });
 
-const PAGE_SIZE = 24;
+  const form = <ProductCardEditorForm fields={card ? productCardFieldsFromCard(card) : emptyProductCardFields()}
+    supplierImages={images} onSupplierImagesChange={setImages} disabled={disabled} submitting={save.isPending}
+    idPrefix={card ? "edit-" + card.id : "create-product-card"} error={save.error}
+    onSubmit={fields => save.mutate(fields, { onSuccess: result => {
+      showToast(card ? `商品信息卡已保存（v${result.revision}）` : `商品信息卡「${result.name}」已创建`);
+      created?.(result.id);
+    } })}
+    submitLabel={card ? "保存修改" : "保存到商品库"}
+    topSlot={card && <div className="grid justify-items-start gap-2">
+      {card.status === "published" ? <ProductLinks productCardId={card.id} /> : <Badge variant="secondary">已归档</Badge>}
+      <span className="text-xs text-muted-foreground">更新于 {formatShortDateTime(card.updatedAt)}</span>
+    </div>}
+    footerExtra={close && <Button type="button" variant="outline" disabled={save.isPending} onClick={close}>取消</Button>} />;
 
-function statusLabel(status: ProductCardStatus): string {
-  return status === "published" ? "在用" : "已归档";
+  return card ? form : <Dialog open onOpenChange={open => { if (!open && !save.isPending) close?.(); }}>
+    <DialogContent aria-describedby={undefined} className="h-[min(820px,90dvh)] w-[min(680px,94vw)] grid-cols-1 grid-rows-[auto_1fr] overflow-hidden">
+      <header className="flex items-center justify-between">
+        <DialogTitle className="text-lg">新建商品信息卡</DialogTitle>
+        <DialogClose asChild><Button type="button" variant="ghost" size="icon" disabled={save.isPending} aria-label="关闭新建弹窗"><X /></Button></DialogClose>
+      </header>
+      {form}
+    </DialogContent>
+  </Dialog>;
 }
 
-export function ProductLibraryPage({
-  initialSelectedId,
-}: {
-  initialSelectedId?: string;
-}) {
+function Catalog({ selected }: { selected?: string }) {
+  const scope = useDraftScope();
+  const client = useQueryClient();
   const navigate = useNavigate();
-  const { guest, allowAction } = useGuestPreview();
-  const [statusFilter, setStatusFilter] = useState<ProductStatusFilter>("published");
-  const [keywordInput, setKeywordInput] = useState("");
-  const [submittedKeyword, setSubmittedKeyword] = useState("");
-  const [page, setPage] = useState(1);
-  const [total, setTotal] = useState(0);
-  const [statusCounts, setStatusCounts] = useState({ published: 0, archived: 0, all: 0 });
-  const [items, setItems] = useState<ApiProductCardSummary[]>([]);
-  const [loading, setLoading] = useState(!guest);
-  const [reloadTick, setReloadTick] = useState(0);
-
-  const [selectedId, setSelectedId] = useState<string | null>(initialSelectedId ?? null);
-  const [selectedDetail, setSelectedDetail] = useState<ApiProductCard | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [editFields, setEditFields] = useState<ProductCardFields>(() => emptyProductCardFields());
-  const [editImages, setEditImages] = useState<ProductCardSupplierImageDraft[]>([]);
-  const [savingEdit, setSavingEdit] = useState(false);
-  const [mutatingStatus, setMutatingStatus] = useState(false);
-
-  const [createOpen, setCreateOpen] = useState(false);
-  const [createFields, setCreateFields] = useState<ProductCardFields>(() => emptyProductCardFields());
-  const [createImages, setCreateImages] = useState<ProductCardSupplierImageDraft[]>([]);
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState("");
-
-  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
-  const [deleting, setDeleting] = useState(false);
-
-  const [error, setError] = useState("");
   const { showToast } = useToast();
-
-  const listSequence = useRef(0);
-  const detailSequence = useRef(0);
-  const countsSequence = useRef(0);
-  const selectedIdRef = useRef<string | null>(selectedId);
-  selectedIdRef.current = selectedId;
-  const pinnedSelectionRef = useRef<string | null>(initialSelectedId ?? null);
-
-  useEffect(() => {
-    const previous = document.title;
-    document.title = "商品库 · PicAgent";
-    return () => {
-      document.title = previous;
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!initialSelectedId) return;
-    pinnedSelectionRef.current = initialSelectedId;
-    setSelectedId(initialSelectedId);
-  }, [initialSelectedId]);
-
-  // Debounced live search when typing
-  useEffect(() => {
-    const trimmed = keywordInput.trim();
-    if (trimmed === submittedKeyword) return;
-    const timer = window.setTimeout(() => {
-      setSubmittedKeyword(trimmed);
-      setPage(1);
-    }, trimmed === "" ? 0 : 220);
-    return () => window.clearTimeout(timer);
-  }, [keywordInput, submittedKeyword]);
-
-  const notify = (message: string) => showToast(message, { durationMs: 2600 });
-
-  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-
-  // Fetch counts for left status rail
-  useEffect(() => {
-    if (guest) return;
-    let active = true;
-    const seq = ++countsSequence.current;
-    void Promise.all([
-      productCardsApi.list({ status: "published", limit: 1 }),
-      productCardsApi.list({ status: "archived", limit: 1 }),
-    ])
-      .then(([pubRes, archRes]) => {
-        if (!active || seq !== countsSequence.current) return;
-        setStatusCounts({
-          published: pubRes.total,
-          archived: archRes.total,
-          all: pubRes.total + archRes.total,
-        });
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [reloadTick]);
-
-  // Fetch product cards list
-  useEffect(() => {
-    if (guest) return;
-    let active = true;
-    const sequence = ++listSequence.current;
-    setLoading(true);
-    setError("");
-    void productCardsApi
-      .list({
-        status: statusFilter,
-        keyword: submittedKeyword || undefined,
-        limit: PAGE_SIZE,
-        offset: (page - 1) * PAGE_SIZE,
-      })
-      .then((result) => {
-        if (!active || sequence !== listSequence.current) return;
-        if (result.items.length === 0 && result.total > 0 && page > 1) {
-          const lastPage = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
-          setTotal(result.total);
-          setPage(lastPage);
-          return;
+  const [deleting, setDeleting] = useState<ApiProductCard | null>(null);
+  const [creating, setCreating] = useState(false);
+  function select(id?: string) {
+    if (selected !== id) void navigate({ to: "/products", search: { selected: id }, replace: !id });
+  }
+  const search = useProductSearch(24, () => select());
+  const { list, status } = search;
+  const published = useProductList({ status: "published", limit: 1 });
+  const archived = useProductList({ status: "archived", limit: 1 });
+  const counts = { published: published.data?.total ?? 0, archived: archived.data?.total ?? 0 };
+  const filters = [["published", "在用", counts.published], ["archived", "已归档", counts.archived],
+    ["all", "全部", counts.published + counts.archived]] as const;
+  const id = selected || list.data?.items[0]?.id;
+  // Keep the selected detail paused while its cache entry and URL are removed.
+  const detail = useProduct(id, !deleting);
+  const card = detail.data;
+  const saving = useIsMutating({ mutationKey: queryKeys.product(scope, id) }) > 0;
+  const action = useMutation({
+    mutationFn: ({ id, op }: { id: string; op: "archive" | "restore" | "delete" }) => productCardsApi[op](id),
+    onSuccess: result => refreshProducts(client, scope, result),
+  });
+  function change(target: ApiProductCard, op: "archive" | "restore" | "delete") {
+    action.mutate({ id: target.id, op }, {
+      async onSuccess() {
+        if (target.id === selected && (status !== "all" || op === "delete")) {
+          await navigate({ to: "/products", search: {}, replace: true });
         }
-        setItems(result.items);
-        setTotal(result.total);
-        const pinned = pinnedSelectionRef.current;
-        if (pinned) {
-          pinnedSelectionRef.current = null;
-          setSelectedId(pinned);
-          return;
-        }
-        setSelectedId((current) => {
-          if (current && result.items.some((item) => item.id === current)) return current;
-          return result.items[0]?.id ?? null;
-        });
-      })
-      .catch((cause) => {
-        if (!active || sequence !== listSequence.current) return;
-        setError(cause instanceof Error ? cause.message : "商品信息卡加载失败，请重试");
-      })
-      .finally(() => {
-        if (active && sequence === listSequence.current) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [statusFilter, submittedKeyword, page, reloadTick]);
-
-  // Fetch full detail when selectedId changes
-  useEffect(() => {
-    if (!selectedId) {
-      setSelectedDetail(null);
-      setLoadingDetail(false);
-      return;
-    }
-    let active = true;
-    const sequence = ++detailSequence.current;
-    setLoadingDetail(true);
-    void productCardsApi
-      .get(selectedId)
-      .then((card) => {
-        if (!active || sequence !== detailSequence.current) return;
-        setSelectedDetail(card);
-        setEditFields(productCardFieldsFromCard(card));
-        setEditImages(supplierImagesFromCard(card));
-      })
-      .catch((cause) => {
-        if (!active || sequence !== detailSequence.current) return;
-        setSelectedDetail(null);
-        setError(cause instanceof Error ? cause.message : "商品卡详情加载失败");
-      })
-      .finally(() => {
-        if (active && sequence === detailSequence.current) setLoadingDetail(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [selectedId]);
-
-  const handleStatusFilterChange = (next: ProductStatusFilter) => {
-    setStatusFilter(next);
-    setPage(1);
-  };
-
-  const handleSearch = () => {
-    const trimmed = keywordInput.trim();
-    if (trimmed !== submittedKeyword) {
-      setSubmittedKeyword(trimmed);
-      setPage(1);
-    } else if (page !== 1) {
-      setPage(1);
-    } else {
-      setReloadTick((n) => n + 1);
-    }
-  };
-
-  const handleClearSearch = () => {
-    setKeywordInput("");
-    setSubmittedKeyword("");
-    setPage(1);
-  };
-
-  const handlePageChange = (nextPage: number) => {
-    const clamped = Math.min(totalPages, Math.max(1, nextPage));
-    if (clamped === page) return;
-    setPage(clamped);
-  };
-
-  const openCreateModal = () => {
-    setCreateFields(emptyProductCardFields());
-    setCreateImages([]);
-    setCreateError("");
-    if (allowAction()) setCreateOpen(true);
-  };
-
-  const handleCreateSubmit = async () => {
-    if (creating) return;
-    setCreating(true);
-    setCreateError("");
-    setError("");
-    try {
-      const created = await productCardsApi.create({
-        ...createFields,
-        supplierImages: toCreateSupplierImagePayloads(createImages),
-      });
-      setCreateOpen(false);
-      setSelectedDetail(created);
-      setEditFields(productCardFieldsFromCard(created));
-      setEditImages(supplierImagesFromCard(created));
-      pinnedSelectionRef.current = created.id;
-      setSelectedId(created.id);
-      if (statusFilter === "archived") {
-        setStatusFilter("published");
-      }
-      setPage(1);
-      setReloadTick((n) => n + 1);
-      notify(`商品信息卡「${created.name}」已创建`);
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "新建商品信息卡失败，请重试";
-      setCreateError(message);
-    } finally {
-      setCreating(false);
-    }
-  };
-
-  const handleEditSubmit = async () => {
-    if (!selectedDetail || savingEdit) return;
-    const targetId = selectedDetail.id;
-    setSavingEdit(true);
-    setError("");
-    try {
-      const updated = await productCardsApi.update(targetId, {
-        ...editFields,
-        supplierImages: toUpdateSupplierImagePayloads(editImages),
-      });
-      if (selectedIdRef.current === targetId) {
-        setSelectedDetail(updated);
-        setEditFields(productCardFieldsFromCard(updated));
-        setEditImages(supplierImagesFromCard(updated));
-        pinnedSelectionRef.current = updated.id;
-      }
-      setReloadTick((n) => n + 1);
-      notify(`商品信息卡已保存（v${updated.revision}）`);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "保存修改失败，请重试");
-    } finally {
-      setSavingEdit(false);
-    }
-  };
-
-  const handleToggleArchive = async (card: ApiProductCard) => {
-    if (mutatingStatus) return;
-    const targetId = card.id;
-    setMutatingStatus(true);
-    setError("");
-    try {
-      const updated =
-        card.status === "published"
-          ? await productCardsApi.archive(targetId)
-          : await productCardsApi.restore(targetId);
-      if (selectedIdRef.current === targetId) {
-        setSelectedDetail(updated);
-        setEditFields(productCardFieldsFromCard(updated));
-        setEditImages(supplierImagesFromCard(updated));
-      }
-      notify(updated.status === "archived" ? "商品信息卡已归档" : "商品信息卡已恢复在用");
-      setReloadTick((n) => n + 1);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "更新商品卡状态失败，请重试");
-    } finally {
-      setMutatingStatus(false);
-    }
-  };
-
-  const handleConfirmDelete = async () => {
-    if (!deleteTarget || deleting) return;
-    setDeleting(true);
-    setError("");
-    try {
-      await productCardsApi.delete(deleteTarget.id);
-      if (selectedId === deleteTarget.id) {
-        setSelectedId(null);
-        setSelectedDetail(null);
-      }
-      setDeleteTarget(null);
-      notify("商品信息卡已删除");
-      setReloadTick((n) => n + 1);
-    } catch (cause) {
-      setDeleteTarget(null);
-      setError(cause instanceof Error ? cause.message : "删除商品信息卡失败，请重试");
-    } finally {
-      setDeleting(false);
-    }
-  };
-
-  const filterItems: Array<{ value: ProductStatusFilter; label: string; count: number }> = [
-    { value: "published", label: "在用", count: statusCounts.published },
-    { value: "archived", label: "已归档", count: statusCounts.archived },
-    { value: "all", label: "全部", count: statusCounts.all },
-  ];
-
-  return (
-    <AppShell
-      activeNav="products"
-      fullHeight
-      crumbs={[{ label: "商品库" }]}
-      statusText={loading ? "正在同步商品库…" : `共 ${statusCounts.all} 款`}
-      statusTone={loading ? "running" : error ? "error" : "pass"}
-    >
-      <main className="workarea styles-layout style-library-workarea product-library-workarea">
-        {/* Left Status Filter Rail */}
-        <section className="panel style-filter-panel product-filter-panel">
-          <header className="panel-header">
-            <div className="product-col-title-group">
-              <strong className="panel-title">状态</strong>
-              <InfoTip
-                title="状态与历史快照"
-                label="状态与快照说明"
-                align="start"
-                content="已归档的商品卡不再出现在创作页选择器中；修改、归档或删除商品卡均不影响历史套图与复刻批次已冻结的商品快照。"
-              />
-            </div>
-            <span className="product-col-count">{statusCounts.all}</span>
-          </header>
-          <div className="panel-scroll">
-            <div className="product-filter-list" role="radiogroup" aria-label="商品卡状态筛选">
-              {filterItems.map((item) => {
-                const active = statusFilter === item.value;
-                return (
-                  <button
-                    key={item.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    className={`product-filter-item ${active ? "is-active" : ""}`}
-                    data-status-filter={item.value}
-                    onClick={() => handleStatusFilterChange(item.value)}
-                  >
-                    <span>{item.label}</span>
-                    <span className="product-filter-cnt">{item.count}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </section>
-
-        {/* Center Catalog Column */}
-        <section className="styles-center style-library-center product-library-center">
-          <header className="panel-header style-catalog-toolbar">
-            <div className="product-col-title-group">
-              <strong className="panel-title">商品信息卡</strong>
-              <span className="product-col-count">{total} 款</span>
-            </div>
-            <div className="product-library-header-actions">
-              <button className="btn" type="button" onClick={() => void navigate({ to: "/" })}>
-                AI 建档
-              </button>
-              <button className="btn btn-primary" type="button" onClick={openCreateModal}>
-                <Icon name="plus" />
-                <span>新建商品卡</span>
-              </button>
-            </div>
-          </header>
-
-          <div className="product-search-bar">
-            <div className="product-search-wrap">
-              <Icon name="search" />
-              <input
-                className="product-search-input"
-                type="search"
-                aria-label="搜索商品信息卡"
-                value={keywordInput}
-                onChange={(event) => setKeywordInput(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") handleSearch();
-                }}
-                placeholder="搜索商品名称或核心卖点"
-              />
-              {(keywordInput || submittedKeyword) && (
-                <button
-                  type="button"
-                  className="product-search-clear"
-                  aria-label="清除搜索"
-                  title="清除搜索"
-                  onClick={handleClearSearch}
-                >
-                  <Icon name="x" />
-                </button>
-              )}
-            </div>
-            <button className="btn" type="button" onClick={handleSearch}>
-              搜索
-            </button>
-          </div>
-
-          <div className="product-library-results">
-            <div className="product-card-grid">
-              {guest ? <GuestPreviewEmptyState variant="page" name="商品库" description="管理商品信息卡，或选择在用商品开始创作。" /> : loading ? (
-                <div className="style-library-loading">正在加载商品信息卡…</div>
-              ) : items.length > 0 ? (
-                items.map((item) => {
-                  const isActive = selectedId === item.id;
-                  return (
-                    <article
-                      key={item.id}
-                      className={`product-card-item ${isActive ? "is-active" : ""}`}
-                      data-product-card-id={item.id}
-                      onClick={() => setSelectedId(item.id)}
-                    >
-                      <div className="product-card-top">
-                        <div className="product-card-thumb">
-                          {item.coverThumbnailUrl ? (
-                            <img src={item.coverThumbnailUrl} alt={item.name} loading="lazy" />
-                          ) : (
-                            <div className="product-card-thumb-empty">
-                              <Icon name="box" />
-                            </div>
-                          )}
-                        </div>
-                        <div className="product-card-head-info">
-                          <div className="product-card-status-row">
-                            <span className={`product-status-dot is-${item.status}`}>
-                              <i aria-hidden="true" />
-                              <span>{statusLabel(item.status)}</span>
-                            </span>
-                            <span className="product-card-rev">v{item.revision}</span>
-                          </div>
-                          <h3 className="product-card-name" title={item.name}>
-                            {item.name}
-                          </h3>
-                        </div>
-                      </div>
-
-                      {item.sellingPoints.length > 0 && (
-                        <ul className="product-card-points" aria-label="核心卖点摘要">
-                          {item.sellingPoints.slice(0, 2).map((point, index) => (
-                            <li key={`${index}-${point}`} title={point}>
-                              {point}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-
-                      <div className="product-card-foot">
-                        <span className="product-card-time">
-                          {formatShortDateTime(item.updatedAt)}
-                        </span>
-                        {item.status === "published" && (
-                          <div className="product-card-quick-actions">
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                void navigate({ to: "/create/suite", search: { productCardId: item.id } });
-                              }}
-                            >
-                              去套图
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                void navigate({ to: "/create/replica", search: { productCardId: item.id } });
-                              }}
-                            >
-                              去复刻
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                void navigate({ to: "/create/aplus", search: { productCardId: item.id } });
-                              }}
-                            >
-                              生成 A+
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                void navigate({ to: "/create/viral-video", search: { productCardId: item.id } });
-                              }}
-                            >
-                              生成爆款视频
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </article>
-                  );
-                })
-              ) : (
-                <div className="style-library-empty">
-                  <strong>
-                    {submittedKeyword
-                      ? "没有匹配的商品信息卡"
-                      : statusFilter === "archived"
-                        ? "暂无已归档的商品信息卡"
-                        : "暂无商品信息卡"}
-                  </strong>
-                  <p>
-                    {submittedKeyword
-                      ? "可尝试更换商品名称或核心卖点关键词，或清除搜索条件。"
-                      : "点击右上角「新建商品卡」录入新品，或前往首页通过 AI 建档。"}
-                  </p>
-                  {submittedKeyword ? (
-                    <button
-                      className="btn"
-                      type="button"
-                      style={{ marginTop: 8 }}
-                      onClick={handleClearSearch}
-                    >
-                      清除搜索
-                    </button>
-                  ) : (
-                    statusFilter !== "archived" && (
-                      <button
-                        className="btn btn-primary"
-                        type="button"
-                        style={{ marginTop: 8 }}
-                        onClick={openCreateModal}
-                      >
-                        <Icon name="plus" />
-                        <span>新建商品卡</span>
-                      </button>
-                    )
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <footer className="product-library-pagination" aria-label="商品库分页">
-            <span className="style-pagination-info">
-              第 {page} / {totalPages} 页 · 共 {total} 款
-            </span>
-            <div className="style-pagination-actions">
-              <button
-                className="btn btn-sm"
-                type="button"
-                disabled={loading || page <= 1}
-                onClick={() => handlePageChange(page - 1)}
-              >
-                上一页
-              </button>
-              <button
-                className="btn btn-sm"
-                type="button"
-                disabled={loading || page >= totalPages}
-                onClick={() => handlePageChange(page + 1)}
-              >
-                下一页
-              </button>
-            </div>
-          </footer>
-        </section>
-
-        {/* Right Flat Inspector */}
-        <aside className="panel right style-inspector product-library-inspector">
-          <header className="panel-header">
-            <div className="product-col-title-group">
-              <strong className="panel-title" title={selectedDetail?.name}>
-                {selectedDetail ? selectedDetail.name : "商品卡详情"}
-              </strong>
-              {selectedDetail && (
-                <span className="product-version-chip" data-testid="product-revision-badge">
-                  v{selectedDetail.revision}
-                </span>
-              )}
-            </div>
-            {selectedDetail && (
-              <div className="product-inspector-header-ops">
-                <button
-                  className="icon-btn"
-                  type="button"
-                  aria-label={selectedDetail.status === "published" ? "归档" : "恢复在用"}
-                  title={selectedDetail.status === "published" ? "归档" : "恢复在用"}
-                  disabled={mutatingStatus || savingEdit || deleting}
-                  onClick={() => void handleToggleArchive(selectedDetail)}
-                >
-                  <Icon name="archive" />
-                </button>
-                <button
-                  className="icon-btn product-icon-danger"
-                  type="button"
-                  aria-label="删除"
-                  title="删除"
-                  disabled={mutatingStatus || savingEdit || deleting}
-                  onClick={() =>
-                    setDeleteTarget({ id: selectedDetail.id, name: selectedDetail.name })
-                  }
-                >
-                  <Icon name="trash" />
-                </button>
-              </div>
-            )}
-          </header>
-
-          {selectedId ? (
-            loadingDetail && !selectedDetail ? (
-              <div className="style-library-inspector-empty">
-                <Icon name="box" />
-                <strong>正在加载商品卡详情…</strong>
-              </div>
-            ) : selectedDetail ? (
-              <div className="product-inspector-body">
-                <ProductCardEditorForm
-                  key={selectedDetail.id}
-                  idPrefix={`edit-${selectedDetail.id}`}
-                  fields={editFields}
-                  supplierImages={editImages}
-                  onFieldsChange={setEditFields}
-                  onSupplierImagesChange={setEditImages}
-                  onSubmit={handleEditSubmit}
-                  submitLabel="保存修改"
-                  submitting={savingEdit}
-                  layout="panel"
-                  topSlot={
-                    <div className="product-inspector-action-bar">
-                      <div className="product-inspector-quick-btns">
-                        {selectedDetail.status === "published" ? (
-                          <>
-                            <button
-                              className="btn btn-sm"
-                              type="button"
-                              onClick={() =>
-                                void navigate({ to: "/create/suite", search: { productCardId: selectedDetail.id } })
-                              }
-                            >
-                              去套图
-                            </button>
-                            <button
-                              className="btn btn-sm"
-                              type="button"
-                              onClick={() =>
-                                void navigate({ to: "/create/replica", search: { productCardId: selectedDetail.id } })
-                              }
-                            >
-                              去复刻
-                            </button>
-                            <button
-                              className="btn btn-sm"
-                              type="button"
-                              onClick={() =>
-                                void navigate({ to: "/create/aplus", search: { productCardId: selectedDetail.id } })
-                              }
-                            >
-                              生成 A+
-                            </button>
-                            <button
-                              className="btn btn-sm"
-                              type="button"
-                              onClick={() =>
-                                void navigate({ to: "/create/viral-video", search: { productCardId: selectedDetail.id } })
-                              }
-                            >
-                              生成爆款视频
-                            </button>
-                          </>
-                        ) : (
-                          <span className="product-status-dot is-archived">
-                            <i aria-hidden="true" />
-                            <span>已归档</span>
-                          </span>
-                        )}
-                      </div>
-                      <span className="product-card-time">
-                        更新于 {formatShortDateTime(selectedDetail.updatedAt)}
-                      </span>
-                    </div>
-                  }
-                />
-              </div>
-            ) : (
-              <div className="style-library-inspector-empty">
-                <Icon name="alert" />
-                <strong>未找到该商品信息卡</strong>
-                <span>卡片可能已被删除，请从中间列表重新选择。</span>
-              </div>
-            )
-          ) : (
-            <div className="style-library-inspector-empty">
-              <Icon name="box" />
-              <strong>选择一张商品信息卡</strong>
-              <span>点击左侧列表查看与编辑，或点击上方「新建商品卡」录入新品。</span>
-            </div>
-          )}
-        </aside>
-      </main>
-
-      {/* Manual Create Modal */}
-      {createOpen && (
-        <Modal
-          backdropClassName="style-library-modal-backdrop"
-          className="product-create-modal"
-          dismissDisabled={creating}
-          onClose={() => setCreateOpen(false)}
-          aria-labelledby="product-create-modal-title"
-        >
-          <header>
-            <h2 id="product-create-modal-title">新建商品信息卡</h2>
-            <button
-              className="icon-btn"
-              type="button"
-              aria-label="关闭新建弹窗"
-              disabled={creating}
-              onClick={() => setCreateOpen(false)}
-            >
-              <Icon name="x" />
-            </button>
-          </header>
-          <div className="product-create-modal-body">
-            {createError && (
-              <div className="product-inline-error" role="alert">
-                {createError}
-              </div>
-            )}
-            <ProductCardEditorForm
-              idPrefix="create-product-card"
-              fields={createFields}
-              supplierImages={createImages}
-              onFieldsChange={setCreateFields}
-              onSupplierImagesChange={setCreateImages}
-              onSubmit={handleCreateSubmit}
-              submitLabel="保存到商品库"
-              submitting={creating}
-              layout="panel"
-              footerExtra={
-                <button
-                  className="btn"
-                  type="button"
-                  disabled={creating}
-                  onClick={() => setCreateOpen(false)}
-                >
-                  取消
-                </button>
-              }
-            />
-          </div>
-        </Modal>
-      )}
-
-      {/* Delete Confirmation Modal */}
-      {deleteTarget && (
-        <ConfirmDialog
-          titleId="product-delete-confirm-title"
-          title={`确认删除「${deleteTarget.name}」？`}
-          danger
-          loading={deleting}
-          closeLabel="关闭删除确认"
-          confirmLabel={deleting ? "删除中…" : "确认删除"}
-          onClose={() => setDeleteTarget(null)}
-          onConfirm={handleConfirmDelete}
-        >
-          删除后将永久移除该商品信息卡及其供应商参考图，且不可恢复；已生成的商品套图与爆品图复刻批次所冻结的历史商品卡快照不受影响。
-        </ConfirmDialog>
-      )}
-
-      {error && (
-        <div className="suite-toast show" role="alert">
-          {error}
+        setDeleting(null);
+        showToast({ archive: "商品信息卡已归档", restore: "商品信息卡已恢复在用", delete: "商品信息卡已删除" }[op]);
+      },
+    });
+  }
+  return <AppShell activeNav="products" fullHeight crumbs={[{ label: "商品库" }]}
+    statusText={list.isFetching ? "正在同步商品库…" : `共 ${counts.published + counts.archived} 款`}
+    statusTone={list.isFetching ? "running" : list.error || detail.error ? "error" : "pass"}>
+    <main className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_minmax(420px,34%)] gap-4 p-5">
+      <section className="flex min-h-0 min-w-0 flex-col gap-4" aria-label="商品信息卡列表">
+        <header className="flex items-center gap-2">
+          <h1 className="mr-auto! text-xl">商品信息卡</h1>
+          <Button variant="outline" onClick={() => void navigate({ to: "/" })}>AI 建档</Button>
+          <Button onClick={() => setCreating(true)}><Plus />新建商品卡</Button>
+        </header>
+        <div className="flex flex-wrap items-center gap-2">
+          <Tabs value={status} onValueChange={value => {
+            const filter = filters.find(([key]) => key === value);
+            if (filter) search.filter(filter[0]);
+          }}>
+            <TabsList aria-label="商品卡状态筛选">
+              {filters.map(([key, label, count]) => <TabsTrigger key={key} value={key} data-status-filter={key}>
+                {label} {count}
+              </TabsTrigger>)}
+            </TabsList>
+          </Tabs>
+          <InfoTip label="状态与快照说明" title="状态与历史快照" align="start"
+            content="已归档的商品卡不再出现在创作页选择器中。修改、归档或删除商品卡均不影响历史套图与复刻批次已冻结的商品快照。" />
+          <div className="ml-auto w-80">{search.searchBar}</div>
         </div>
-      )}
-    </AppShell>
-  );
+        <div className="grid min-h-0 flex-1 auto-rows-max grid-cols-[repeat(auto-fill,minmax(min(100%,330px),1fr))] gap-3 overflow-auto p-1">
+          {list.error ? <p role="alert">{list.error.message}</p> : list.isPending ? <p role="status">正在加载商品信息卡…</p> :
+            !list.data.items.length ? <p className="col-span-full py-20 text-center text-muted-foreground">
+              {search.keyword ? "未找到匹配的商品卡，请尝试其他关键词。" : status === "archived" ? "暂无已归档商品卡" : "暂无商品信息卡，可通过 AI 建档或手动新建。"}
+            </p> : list.data.items.map(item =>
+              <Card role="article" key={item.id} data-product-card-id={item.id}
+                className={cn("min-w-0 grid-cols-1 gap-3 p-4", item.id === id && "border-primary ring-1 ring-primary")}>
+                <Button type="button" variant="ghost" aria-pressed={item.id === id} className="h-auto min-w-0 justify-start gap-3 p-0 text-left"
+                  onClick={() => select(item.id)}>
+                  <ProductCardThumb src={item.coverThumbnailUrl} alt={item.name} className="size-20" />
+                  <span className="grid min-w-0 gap-1">
+                    <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <Badge variant={item.status === "published" ? "success" : "secondary"}>{item.status === "published" ? "在用" : "已归档"}</Badge>
+                      v{item.revision} · {formatShortDateTime(item.updatedAt)}
+                    </span>
+                    <strong className="truncate text-base" title={item.name}>{item.name}</strong>
+                    {item.sellingPoints.slice(0, 2).map((point, index) => <span key={index} className="truncate text-xs text-muted-foreground" title={point}>{point}</span>)}
+                  </span>
+                </Button>
+                {item.status === "published" && <ProductLinks productCardId={item.id} />}
+              </Card>)}
+        </div>
+        {search.pagination}
+      </section>
+      <aside aria-label="商品卡详情" className="flex min-h-0 min-w-0 flex-col gap-3 rounded-xl border border-solid border-border bg-card p-4">
+        <header className="flex items-center gap-2">
+          <h2 className="mr-auto! truncate text-base" title={card?.name}>{card?.name ?? "商品卡详情"}</h2>
+          {card && <>
+            <Badge data-testid="product-revision-badge" variant="secondary">v{card.revision}</Badge>
+            <Button variant="outline" size="sm" className="shrink-0" disabled={saving || action.isPending}
+              onClick={() => change(card, card.status === "published" ? "archive" : "restore")}>
+              {card.status === "published" ? "归档" : "恢复在用"}
+            </Button>
+            <Button variant="ghost" size="icon" className="shrink-0" aria-label="删除" disabled={saving || action.isPending}
+              onClick={() => { action.reset(); setDeleting(card); }}><Trash2 className="text-destructive" /></Button>
+          </>}
+        </header>
+        {action.error && !deleting && <p role="alert">{action.error.message}</p>}
+        {!id ? <p className="text-muted-foreground">选择一张商品信息卡，查看或编辑商品事实。</p> :
+          detail.error ? <p role="alert">{detail.error.message}</p> :
+          card ? <Editor key={card.id + ":" + card.revision} card={card} disabled={action.isPending} /> : <p role="status">正在加载商品卡详情…</p>}
+      </aside>
+    </main>
+    {creating && <Editor close={() => setCreating(false)} created={id => { search.reset(); select(id); setCreating(false); }} />}
+    {deleting && <ConfirmAction title={`确认删除「${deleting.name}」？`} confirmLabel="确认删除" busy={action.isPending}
+      description="删除后将永久移除商品信息卡及其供应商参考图。已生成批次的历史快照不受影响。"
+      onConfirm={() => change(deleting, "delete")} onCancel={() => setDeleting(null)}>
+      {action.error && <p role="alert">{action.error.message}</p>}
+    </ConfirmAction>}
+  </AppShell>;
+}
+
+export function ProductLibraryPage({ initialSelectedId }: { initialSelectedId?: string }) {
+  const { guest, allowAction } = useGuestPreview();
+  const navigate = useNavigate();
+  usePageTitle("商品库");
+  return guest ? <AppShell activeNav="products" crumbs={[{ label: "商品库" }]}>
+      <main className="p-6">
+        <header className="flex items-center gap-2">
+          <h1 className="mr-auto! text-xl">商品信息卡</h1>
+          <Button variant="outline" onClick={() => void navigate({ to: "/" })}>AI 建档</Button>
+          <Button onClick={allowAction}><Plus />新建商品卡</Button>
+        </header>
+        <GuestPreviewEmptyState variant="page" name="商品库" description="管理商品信息卡，或选择在用商品开始创作。" />
+      </main>
+    </AppShell> : <Catalog selected={initialSelectedId} />;
 }

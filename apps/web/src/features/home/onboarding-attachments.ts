@@ -1,14 +1,12 @@
-import { productCardCharLength } from "@picagent/shared/product-card";
+import { onboardingTxtSchema } from "@picagent/shared/product-schemas";
+import { productCardErrorMessages } from "@picagent/shared/resource-errors";
 import {
   PRODUCT_ONBOARDING_MAX_SUPPLIER_IMAGES,
   PRODUCT_ONBOARDING_MAX_TXT_FILE_BYTES,
   PRODUCT_ONBOARDING_MAX_TXT_FILES_PER_MESSAGE,
   type ProductOnboardingSession,
 } from "@picagent/shared/product-onboarding";
-import type { ProductCardSupplierImageDraft } from "../products/ProductCardEditorForm";
-
-// Reject NUL, disallowed C0 control chars (keeping \t, \n, \r), DEL, and Unicode replacement char.
-const DISALLOWED_TEXT_CONTROL_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFD]/;
+import { readSupplierImageFiles, type ProductCardSupplierImageDraft } from "../products/supplier-images";
 
 export interface PendingTxtAttachment {
   localId: string;
@@ -38,7 +36,6 @@ export async function readTxtAttachmentFiles(
   const files = Array.from(fileList);
   const errors: string[] = [];
   const added: PendingTxtAttachment[] = [];
-  const decoder = new TextDecoder("utf-8", { fatal: true });
   let remaining = Math.max(0, PRODUCT_ONBOARDING_MAX_TXT_FILES_PER_MESSAGE - existing.length);
 
   for (const file of files) {
@@ -60,41 +57,15 @@ export async function readTxtAttachmentFiles(
       continue;
     }
     try {
-      const buffer = await file.arrayBuffer();
-      if (buffer.byteLength === 0) {
-        errors.push(`「${filename}」内容为空，请重新选择`);
+      const bytesBase64 = arrayBufferToBase64(await file.arrayBuffer());
+      const parsed = onboardingTxtSchema.safeParse([{ filename, bytesBase64 }]);
+      if (!parsed.success) {
+        const code = parsed.error.issues[0].message as keyof typeof productCardErrorMessages;
+        errors.push(`「${filename}」${productCardErrorMessages[code] ?? "文件内容无效"}`);
         continue;
       }
-      if (buffer.byteLength > PRODUCT_ONBOARDING_MAX_TXT_FILE_BYTES) {
-        errors.push(`「${filename}」超过 200 KB 限制`);
-        continue;
-      }
-      let decoded: string;
-      try {
-        decoded = decoder.decode(buffer);
-      } catch {
-        errors.push(`「${filename}」不是有效的 UTF-8 编码纯文本文件`);
-        continue;
-      }
-      if (decoded.startsWith("\uFEFF")) {
-        decoded = decoded.slice(1);
-      }
-      if (DISALLOWED_TEXT_CONTROL_RE.test(decoded)) {
-        errors.push(`「${filename}」包含非法二进制或控制字符，仅支持 UTF-8 纯文本`);
-        continue;
-      }
-      if (!decoded.trim()) {
-        errors.push(`「${filename}」内容为空，请重新选择`);
-        continue;
-      }
-      txtSeq += 1;
-      added.push({
-        localId: `txt:${Date.now()}-${txtSeq}`,
-        filename,
-        byteLength: buffer.byteLength,
-        charCount: productCardCharLength(decoded),
-        bytesBase64: arrayBufferToBase64(buffer),
-      });
+      const { byteLength, charCount } = parsed.data![0];
+      added.push({ localId: `txt:${Date.now()}-${++txtSeq}`, filename, byteLength, charCount, bytesBase64 });
       remaining -= 1;
     } catch {
       errors.push(`读取「${filename}」失败，请重试`);
@@ -111,7 +82,6 @@ export async function readComposerSupplierImages(
 ): Promise<{ added: ProductCardSupplierImageDraft[]; errors: string[] }> {
   const combinedExisting = [...existingSessionImages, ...pendingImages];
   const files = Array.from(fileList);
-  const { readSupplierImageFiles } = await import("../products/ProductCardEditorForm");
   const { added, errors } = await readSupplierImageFiles(files, combinedExisting);
   const remaining = Math.max(0, PRODUCT_ONBOARDING_MAX_SUPPLIER_IMAGES - combinedExisting.length);
   if (added.length <= remaining) {

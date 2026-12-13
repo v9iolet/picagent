@@ -1,17 +1,21 @@
+import { useState } from "react";
+import { ChevronRight, Package, X } from "lucide-react";
+import type { ApiProductCard } from "../../api/client";
+import { useProduct } from "../../features/products/product-queries";
+import { useProductSearch } from "../../features/products/ProductSearch";
 import { useGuestPreview, GuestPreviewEmptyState } from "../GuestPreviewEmptyState";
-import { Modal } from "../ui/Modal";
-import { useEffect, useRef, useState } from "react";
-import {
-  productCardsApi,
-  type ApiProductCard,
-  type ApiProductCardSummary,
-} from "../../api/client";
-import { Icon } from "../../pages/shared";
+import { Button } from "../shadcn/button";
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "../shadcn/dialog";
+import { ScrollArea } from "../shadcn/scroll-area";
 import { InfoTip } from "../ui/InfoTip";
 import { ProductCardFactsView, ProductCardThumb } from "./ProductCardFactsView";
-import "./product-card-picker.css";
 
-const PICKER_PAGE_SIZE = 10;
+export function ProductCardTrigger({ disabled, onClick }: { disabled?: boolean; onClick(): void }) {
+  return <Button type="button" variant="outline" aria-haspopup="dialog" disabled={disabled} onClick={onClick}
+    className="mb-2.5 h-10 w-full justify-start rounded-lg border-dashed border-input bg-background hover:border-primary">
+    <Package />选择商品信息卡（选填）<ChevronRight className="ml-auto" />
+  </Button>;
+}
 
 export interface ProductCardPickerModalProps {
   open: boolean;
@@ -21,344 +25,64 @@ export interface ProductCardPickerModalProps {
   title?: string;
 }
 
-export function ProductCardPickerModal({
-  open,
-  selectedCardId = null,
-  onClose,
-  onConfirm,
-  title = "选择商品信息卡",
-}: ProductCardPickerModalProps) {
+export function ProductCardPickerModal(props: ProductCardPickerModalProps) {
   const { guest } = useGuestPreview();
-  const [keywordInput, setKeywordInput] = useState("");
-  const [activeKeyword, setActiveKeyword] = useState("");
-  const [page, setPage] = useState(1);
-  const [items, setItems] = useState<ApiProductCardSummary[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loadingList, setLoadingList] = useState(false);
-  const [listError, setListError] = useState("");
-
-  const [highlightedId, setHighlightedId] = useState<string | null>(selectedCardId ?? null);
-  const [previewCard, setPreviewCard] = useState<ApiProductCard | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [detailError, setDetailError] = useState("");
-
-  const listSeqRef = useRef(0);
-  const detailSeqRef = useRef(0);
-  const detailCacheRef = useRef<Map<string, ApiProductCard>>(new Map());
-
-  // Reset state whenever modal opens
-  useEffect(() => {
-    if (!open || guest) return;
-    setKeywordInput("");
-    setActiveKeyword("");
-    setPage(1);
-    setListError("");
-    setDetailError("");
-    setHighlightedId(selectedCardId ?? null);
-    setPreviewCard(null);
-    detailCacheRef.current.clear();
-  }, [open, selectedCardId]);
-
-  // Debounce keyword input
-  useEffect(() => {
-    if (!open || guest) return;
-    const trimmed = keywordInput.trim();
-    if (trimmed === activeKeyword) return;
-    const timer = window.setTimeout(() => {
-      setActiveKeyword(trimmed);
-      setPage(1);
-    }, 180);
-    return () => window.clearTimeout(timer);
-  }, [open, keywordInput, activeKeyword]);
-
-  // Fetch published product cards
-  useEffect(() => {
-    if (!open || guest) return;
-    let active = true;
-    const seq = ++listSeqRef.current;
-    setLoadingList(true);
-    setListError("");
-    void productCardsApi
-      .list({
-        status: "published",
-        keyword: activeKeyword || undefined,
-        limit: PICKER_PAGE_SIZE,
-        offset: (page - 1) * PICKER_PAGE_SIZE,
-      })
-      .then((result) => {
-        if (!active || seq !== listSeqRef.current) return;
-        const publishedOnly = result.items.filter((item) => item.status === "published");
-        setItems(publishedOnly);
-        setTotal(result.total);
-        setHighlightedId((current) => {
-          if (current && publishedOnly.some((item) => item.id === current)) return current;
-          if (selectedCardId && publishedOnly.some((item) => item.id === selectedCardId)) {
-            return selectedCardId;
-          }
-          return publishedOnly[0]?.id ?? null;
-        });
-      })
-      .catch((error) => {
-        if (!active || seq !== listSeqRef.current) return;
-        setListError(error instanceof Error ? error.message : "商品信息卡加载失败，请重试");
-      })
-      .finally(() => {
-        if (active && seq === listSeqRef.current) setLoadingList(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [open, activeKeyword, page, selectedCardId]);
-
-  // Fetch full 6+3 facts for highlighted card
-  useEffect(() => {
-    if (!open || guest) return;
-    if (!highlightedId) {
-      setPreviewCard(null);
-      setLoadingDetail(false);
-      setDetailError("");
-      return;
-    }
-    const cached = detailCacheRef.current.get(highlightedId);
-    if (cached) {
-      setPreviewCard(cached);
-      setLoadingDetail(false);
-      setDetailError("");
-      return;
-    }
-    let active = true;
-    const seq = ++detailSeqRef.current;
-    setLoadingDetail(true);
-    setDetailError("");
-    void productCardsApi
-      .get(highlightedId)
-      .then((detail) => {
-        if (!active || seq !== detailSeqRef.current) return;
-        if (detail.status !== "published") {
-          setPreviewCard(null);
-          setDetailError("该商品信息卡已归档，无法绑定到新建批次。");
-          return;
-        }
-        detailCacheRef.current.set(detail.id, detail);
-        setPreviewCard(detail);
-      })
-      .catch((error) => {
-        if (!active || seq !== detailSeqRef.current) return;
-        setPreviewCard(null);
-        setDetailError(error instanceof Error ? error.message : "商品卡详情加载失败");
-      })
-      .finally(() => {
-        if (active && seq === detailSeqRef.current) setLoadingDetail(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [open, highlightedId]);
-
-  if (!open) return null;
-
-  if (guest) return <Modal size="lg" aria-label={title} onClose={onClose}><button onClick={onClose}>关闭</button><GuestPreviewEmptyState name="商品信息卡" description="选择已发布的商品信息卡以填入本次创作。" /></Modal>;
-  const totalPages = Math.max(1, Math.ceil(total / PICKER_PAGE_SIZE));
-  const canConfirm = Boolean(previewCard && previewCard.id === highlightedId && !loadingDetail);
-
-  const handleSearchSubmit = (event: React.FormEvent) => {
-    event.preventDefault();
-    const trimmed = keywordInput.trim();
-    setActiveKeyword(trimmed);
-    setPage(1);
-  };
-
-  return (
-    <Modal
-      size="lg"
-      aria-label={title}
-      onClose={onClose}
-      backdropClassName="pcp-backdrop"
-      className="pcp-picker-modal"
-      data-product-card-picker-modal
-    >
-      <header className="pcp-modal-head">
-        <div className="pcp-modal-title-row">
-          <h3>{title}</h3>
-          <InfoTip
-            label="商品信息卡选择说明"
-            title="绑定规则"
-            align="start"
-            content="仅展示在用商品信息卡，单批次最多绑定 1 张；供应商参考图仅用于认款展示，不流入生图原图区。"
-          />
-        </div>
-        <button
-          type="button"
-          className="pcp-close-btn"
-          aria-label="关闭商品信息卡选择器"
-          onClick={onClose}
-        >
-          <Icon name="x" />
-        </button>
+  if (!props.open) return null;
+  return <Dialog open onOpenChange={open => { if (!open) props.onClose(); }}>
+    <DialogContent data-product-card-picker-modal aria-describedby={undefined}
+      className={guest ? "grid-cols-1" : "h-[min(720px,90dvh)] w-[min(960px,95vw)] grid-cols-1 grid-rows-[auto_auto_1fr_auto] overflow-hidden"}>
+      <header className="flex items-center gap-2">
+        <DialogTitle className="text-lg">{props.title ?? "选择商品信息卡"}</DialogTitle>
+        <InfoTip label="商品信息卡选择说明" title="绑定规则" align="start"
+          content="仅展示在用商品信息卡，单批次最多绑定 1 张。供应商参考图仅用于认款展示，不流入生图原图区。" />
+        <DialogClose asChild><Button className="ml-auto" type="button" variant="ghost" size="icon"
+          aria-label="关闭商品信息卡选择器"><X /></Button></DialogClose>
       </header>
+      {guest ? <GuestPreviewEmptyState name="商品信息卡" description="选择已发布的商品信息卡以填入本次创作。" />
+        : <PickerBody {...props} />}
+    </DialogContent>
+  </Dialog>;
+}
 
-      <form className="pcp-search-bar" onSubmit={handleSearchSubmit}>
-        <div className="pcp-search-input-wrap">
-          <Icon name="search" />
-          <input
-            type="search"
-            aria-label="搜索商品信息卡"
-            placeholder="搜索商品名称或核心卖点"
-            value={keywordInput}
-            onChange={(event) => setKeywordInput(event.target.value)}
-            autoFocus
-          />
-          {keywordInput && (
-            <button
-              type="button"
-              className="pcp-search-clear"
-              aria-label="清空搜索"
-              onClick={() => {
-                setKeywordInput("");
-                setActiveKeyword("");
-                setPage(1);
-              }}
-            >
-              ×
-            </button>
-          )}
+function PickerBody({ selectedCardId, onClose, onConfirm }: ProductCardPickerModalProps) {
+  const [selection, select] = useState(selectedCardId);
+  const { list, searchBar, keyword, pagination } = useProductSearch(10);
+  const items = list.data?.items.filter(item => item.status === "published") ?? [];
+  const id = items.find(item => item.id === selection)?.id ?? items[0]?.id;
+  const detail = useProduct(id);
+  const card = detail.data?.status === "published" ? detail.data : null;
+  return <>
+    {searchBar}
+    <div className="grid min-h-0 grid-cols-[2fr_3fr] gap-4">
+      <section aria-label="在用商品信息卡列表" className="flex min-h-0 min-w-0 flex-col gap-3">
+        <div className="grid flex-1 auto-rows-max grid-cols-1 gap-2 overflow-auto p-1">
+          {list.error ? <p role="alert">{list.error.message}</p> : list.isPending ? <p role="status">正在加载商品信息卡…</p> :
+            !items.length ? <p>{keyword ? "未找到匹配的在用商品卡" : "暂无在用商品信息卡，可先在首页建档。"}</p> :
+              items.map(item => <Button type="button" variant="outline" key={item.id} data-picker-card-id={item.id}
+                className="h-auto min-w-0 justify-start gap-3 p-2 text-left aria-pressed:border-primary aria-pressed:bg-muted"
+                aria-pressed={item.id === id} onClick={() => select(item.id)}>
+                <ProductCardThumb className="size-12" src={item.coverThumbnailUrl} alt={item.name} />
+                <span className="grid min-w-0 gap-1">
+                  <strong className="truncate" title={item.name}>{item.name}</strong>
+                  <span className="truncate text-xs text-muted-foreground">{item.sellingPoints[0]}</span>
+                </span>
+              </Button>)}
         </div>
-        <button type="submit" className="pcp-btn">
-          搜索
-        </button>
-      </form>
-
-      <div className="pcp-picker-body">
-        <div className="pcp-list-col" aria-label="在用商品信息卡列表">
-          {listError ? (
-            <p className="pcp-state is-error" role="alert">
-              {listError}
-            </p>
-          ) : loadingList && items.length === 0 ? (
-            <p className="pcp-state" role="status">
-              正在加载商品信息卡…
-            </p>
-          ) : items.length === 0 ? (
-            <div className="pcp-empty">
-              <Icon name="box" />
-              <strong>{activeKeyword ? "未找到匹配的在用商品卡" : "暂无在用商品信息卡"}</strong>
-              <small>
-                {activeKeyword
-                  ? "请尝试更换商品名称或核心卖点关键词。"
-                  : "可先在「首页」建档或在「商品库」手动新建商品卡。"}
-              </small>
-            </div>
-          ) : (
-            <ul className="pcp-card-list">
-              {items.map((item) => {
-                const isActive = item.id === highlightedId;
-                return (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      className={`pcp-card-option${isActive ? " is-selected" : ""}`}
-                      aria-pressed={isActive}
-                      data-picker-card-id={item.id}
-                      onClick={() => setHighlightedId(item.id)}
-                    >
-                      <ProductCardThumb
-                        src={item.coverThumbnailUrl}
-                        alt={item.name}
-                        className="is-small"
-                      />
-                      <div className="pcp-card-option-info">
-                        <strong title={item.name}>{item.name}</strong>
-                        {item.sellingPoints[0] && (
-                          <span className="pcp-muted" title={item.sellingPoints[0]}>
-                            {item.sellingPoints[0]}
-                          </span>
-                        )}
-                      </div>
-                      <span className="pcp-check-mark" aria-hidden="true">
-                        {isActive ? "✓" : ""}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-
-          <div className="pcp-pagination">
-            <span className="pcp-pagination-info">
-              共 {total} 张{totalPages > 1 ? ` · 第 ${page}/${totalPages} 页` : ""}
-            </span>
-            {totalPages > 1 && (
-              <div className="pcp-pagination-btns">
-                <button
-                  type="button"
-                  className="pcp-btn"
-                  disabled={page <= 1 || loadingList}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  上一页
-                </button>
-                <button
-                  type="button"
-                  className="pcp-btn"
-                  disabled={page >= totalPages || loadingList}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                >
-                  下一页
-                </button>
-              </div>
-            )}
-          </div>
+        {pagination}
+      </section>
+      <ScrollArea role="region" aria-label="商品信息卡事实预览" className="min-h-0 min-w-0 rounded-lg bg-background">
+        <div className="p-4">
+          {!id ? "选择左侧商品卡预览详情" : detail.error ? <p role="alert">{detail.error.message}</p> :
+            detail.isPending ? "正在读取商品事实…" : card ? <ProductCardFactsView {...card} fields={card} /> :
+              <p role="alert">该商品信息卡已归档，无法绑定到新建批次。</p>}
         </div>
-
-        <div className="pcp-preview-col" aria-label="商品信息卡事实预览">
-          {loadingDetail ? (
-            <p className="pcp-state" role="status">
-              正在读取完整 6+3 项商品事实…
-            </p>
-          ) : detailError ? (
-            <p className="pcp-state is-error" role="alert">
-              {detailError}
-            </p>
-          ) : previewCard ? (
-            <ProductCardFactsView
-              name={previewCard.name}
-              revision={previewCard.revision}
-              coverThumbnailUrl={previewCard.coverThumbnailUrl}
-              fields={previewCard}
-            />
-          ) : (
-            <div className="pcp-empty">
-              <Icon name="box" />
-              <strong>选择左侧商品卡预览详情</strong>
-              <small>可在此核对 6 项必填事实与 3 项选填信息，确认后绑定到当前批次。</small>
-            </div>
-          )}
-        </div>
-      </div>
-
-      <footer className="pcp-modal-foot">
-        <span className="pcp-foot-summary">
-          {previewCard ? `已选：${previewCard.name}` : "请选择一张在用商品信息卡"}
-        </span>
-        <div className="pcp-foot-actions">
-          <button type="button" className="pcp-btn" onClick={onClose}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="pcp-btn is-primary"
-            disabled={!canConfirm}
-            onClick={() => {
-              if (!previewCard) return;
-              onConfirm(previewCard);
-              onClose();
-            }}
-          >
-            确认选择
-          </button>
-        </div>
-      </footer>
-    </Modal>
-  );
+      </ScrollArea>
+    </div>
+    <footer className="flex items-center gap-2">
+      <span className="mr-auto truncate">{card ? "已选：" + card.name : "请选择一张在用商品信息卡"}</span>
+      <Button type="button" variant="outline" className="shrink-0" onClick={onClose}>取消</Button>
+      <Button type="button" className="shrink-0" disabled={!card || detail.isFetching || !!detail.error}
+        onClick={() => { if (card) { onConfirm(card); onClose(); } }}>确认选择</Button>
+    </footer>
+  </>;
 }

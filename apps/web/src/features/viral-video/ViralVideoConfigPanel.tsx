@@ -13,7 +13,7 @@ import {
   VIRAL_PLATFORM_RATIOS,
 } from "@picagent/shared/viral-video";
 import type { CreatorMarket } from "@picagent/shared/viral-video-creators";
-import { ProductCardPickerModal } from "../../components/product-card-picker/ProductCardPickerModal";
+import { ProductCardPickerModal, ProductCardTrigger } from "../../components/product-card-picker/ProductCardPickerModal";
 import { SelectedProductCardBar } from "../../components/product-card-picker/SelectedProductCardBar";
 import { toSelectedProductCardSummary } from "../../components/product-card-picker/types";
 import { useModelSettings } from "../../context/AppConfigContext";
@@ -243,9 +243,7 @@ export function ViralVideoConfigPanel({
               onChangeCard={() => setPicker(true)}
             />
           ) : (
-            <button type="button" className="pcp-trigger-btn" onClick={() => setPicker(true)}>
-              选择商品信息卡（选填）
-            </button>
+            <ProductCardTrigger onClick={() => setPicker(true)} />
           )}
           <h2>
             <label htmlFor="vv-selling">{title}</label>

@@ -12,8 +12,7 @@ import {
 import { SUPPORTED_OUTPUT_LANGUAGES } from "@picagent/shared/workbench-delivery";
 import { requiresPureWhiteMainImage } from "@picagent/shared/platform-main-background";
 import { VISUAL_STYLES } from "@picagent/shared/selling-point-layouts";
-import { Icon } from "../../pages/shared";
-import { ProductCardPickerModal } from "../product-card-picker/ProductCardPickerModal";
+import { ProductCardPickerModal, ProductCardTrigger } from "../product-card-picker/ProductCardPickerModal";
 import { SelectedProductCardBar } from "../product-card-picker/SelectedProductCardBar";
 import { toSelectedProductCardSummary } from "../product-card-picker/types";
 import { StudioProductImageUpload } from "./StudioProductImageUpload";
@@ -153,21 +152,7 @@ export function ConfigPanel({
               }
             />
           ) : (
-            <div className="pcp-trigger-wrap">
-              <button
-                type="button"
-                className="pcp-trigger-btn"
-                aria-haspopup="dialog"
-                disabled={busy}
-                onClick={() => setShowProductCardPicker(true)}
-              >
-                <span className="pcp-trigger-left">
-                  <Icon name="box" />
-                  <span>选择商品信息卡（选填）</span>
-                </span>
-                <span className="pcp-trigger-arrow" aria-hidden="true">›</span>
-              </button>
-            </div>
+            <ProductCardTrigger disabled={busy} onClick={() => setShowProductCardPicker(true)} />
           )}
           <div className="ss-selling-points-heading">
             <h2>{hasProductCard ? "补充卖点 & 本次生成要求（选填）" : "商品卖点 & 生成要求"}</h2>
