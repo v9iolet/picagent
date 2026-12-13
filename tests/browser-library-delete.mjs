@@ -362,7 +362,7 @@ test("画布已绑资源软删除后：节点预览正常、选择器仅展示�
   // Select two base_image items, test explicit "移除" button on order list, then confirm rebind with 保留白底图 C
   await canvasPicker.getByRole("button", { name: /可删除白底图 B/ }).click();
   await canvasPicker.getByRole("button", { name: /保留白底图 C/ }).click();
-  const orderSection = canvasPicker.locator(".rp-picker-order");
+  const orderSection = canvasPicker.locator("[data-testid=material-order]");
   await orderSection.getByText("1. 可删除白底图 B").waitFor();
   await orderSection.getByRole("button", { name: "移除" }).first().click();
   assert.equal(await orderSection.getByText("可删除白底图 B").count(), 0);

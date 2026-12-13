@@ -1,8 +1,9 @@
 import { useStore } from "zustand";
-import { useDraftScope, useStudioStore } from "../../context/DraftBoundary";
+import { useDraftScope } from "../../context/DraftBoundary";
+import { useAppConfig } from "../../context/AppConfigContext";
 import { createTextStorageStore } from "../../lib/draft-storage";
 import { scopedStorage, type DraftScope } from "../../lib/draft-scope";
-import { createDraftPersistence, createWorkbenchStore } from "../../lib/workbench-store";
+import { createDraftPersistence, createDraftStores, createWorkbenchStore } from "../../lib/workbench-store";
 import { toCreateSupplierImagePayloads, type ProductCardSupplierImageDraft } from "../products/supplier-images";
 import type { PendingTxtAttachment } from "./onboarding-attachments";
 
@@ -117,10 +118,20 @@ export function createHomeDraft(scope: DraftScope, area: string) {
   };
 }
 
+// AppConfig is stable across routes and replaced on every identity change.
+// A weak key lets logout release previews while pending writes finish in their original scope.
+const homeSessions = new WeakMap<ReturnType<typeof useAppConfig>, ReturnType<typeof createDraftStores>>();
+
 export function useHomeDraft(sessionId?: string) {
   const scope = useDraftScope();
   const area = sessionId ? "home-reply-" + sessionId : "home";
-  const draft = useStudioStore(area, () => createHomeDraft(scope, area));
+  const session = useAppConfig();
+  let drafts = homeSessions.get(session);
+  if (!drafts || drafts.scope !== scope) {
+    drafts = createDraftStores(scope);
+    homeSessions.set(session, drafts);
+  }
+  const draft = drafts.getOrCreate(area, () => createHomeDraft(scope, area));
   const state = useStore(draft.store);
   return {
     ...draft, restoring: state.restoring, error: state.textError || state.fileError,

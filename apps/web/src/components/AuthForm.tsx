@@ -80,16 +80,17 @@ function Field({ name, label, children, ...props }: ComponentProps<"input"> & { 
 
 function Captcha({ autoFocus, refresh }: { autoFocus?: boolean; refresh(): void }) {
   const id = useId();
-  const { register, setValue, formState: { errors } } = useFormContext<Values>();
+  const { register, setValue, clearErrors, formState: { errors } } = useFormContext<Values>();
   const { data, isError } = useQuery({
     queryKey: queryKeys.captcha(id), queryFn: authApi.getCaptcha, gcTime: 0, staleTime: Infinity, retry: false,
   });
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     setValue("captchaId", data?.captchaId ?? "");
+    if (data?.captchaId) clearErrors("captchaId");
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [data, setValue]);
+  }, [data, setValue, clearErrors]);
   const remaining = data && Math.max(0, Math.ceil((Date.parse(data.expiresAt) - now) / 1000));
   return <div className="grid min-w-0 gap-1">
     <Field name="captchaCode" label="图形验证码" autoComplete="off" autoFocus={autoFocus} maxLength={4} placeholder="4 位验证码">

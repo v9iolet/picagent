@@ -94,7 +94,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
     await page.getByRole("option", { name, exact: true }).click();
   };
   const videoPath = "/create/viral-video";
-  const nav = href => page.locator('.pa-rail-item[href="' + href + '"]').click();
+  const nav = href => page.locator('[aria-label=主导航] a[href="' + href + '"]').click();
   const tool = () => page.getByRole("navigation", { name: "创作功能" }).getByRole("link", { name: "爆款视频" }).click();
   const settingsSelect = async model => {
     await page.getByLabel("默认视频模型", { exact: true }).click();

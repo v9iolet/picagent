@@ -63,7 +63,7 @@ export function ConfigPanel({
   remove,
   generate,
 }: Props) {
-  const form = useZodForm(suiteConfigSchema, { values: { ...c } });
+  const form = useZodForm(suiteConfigSchema, { values: c });
   const { guest } = useGuestPreview();
   const [showLayouts, setShowLayouts] = useState(false);
   const [showProductCardPicker, setShowProductCardPicker] = useState(false);
@@ -256,14 +256,14 @@ export function ConfigPanel({
                       disabled={value === 0}
                       onClick={() => setShowLayouts(true)}
                     >
-                      <span>
+                      <span className="mr-auto">
                         <strong>选择卖点图版式参考</strong>
                         <small id={layoutsHelpId}>每种版式用于一张卖点图</small>
                       </span>
                       {c.sellingPointLayouts.length > 0 && (
-                        <span id={layoutCountId} className="ml-auto rounded bg-muted px-1 text-xs">已选 {c.sellingPointLayouts.length} 个版式</span>
+                        <span id={layoutCountId} className="rounded bg-muted px-1 text-xs">已选 {c.sellingPointLayouts.length} 个版式</span>
                       )}
-                      <span className="ml-auto text-lg" aria-hidden="true">›</span>
+                      <span className="text-lg" aria-hidden="true">›</span>
                     </Button>
                   )}
                 </Fragment>

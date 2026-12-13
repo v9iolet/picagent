@@ -1,3 +1,5 @@
+import { RouteState } from "./RouteState";
+import { Button } from "../components/shadcn/button";
 import { useLayoutEffect, useRef } from "react";
 import { RouterProvider } from "@tanstack/react-router";
 import { useAuth } from "../context/AuthContext";
@@ -30,12 +32,12 @@ export default function SessionRouter() {
     }
   }, [auth]);
 
-  if (auth.status === "loading") return <main className="pa-route-state" role="status">正在验证登录状态…</main>;
+  if (auth.status === "loading") return <RouteState loading>正在验证登录状态…</RouteState>;
   if (auth.status === "error") return (
-    <main className="pa-route-state">
+    <RouteState>
       <span role="alert">无法验证登录状态，请检查网络连接后重试。</span>
-      <button type="button" onClick={auth.retry}>重新验证</button>
-    </main>
+      <Button variant="outline" type="button" onClick={auth.retry}>重新验证</Button>
+    </RouteState>
   );
   return <RouterProvider router={router} context={{ auth }} />;
 }

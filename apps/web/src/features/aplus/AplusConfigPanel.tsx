@@ -91,14 +91,14 @@ export function AplusConfigPanel({
                 {Array.from(new Set([...markets, config.targetMarket])).map((market) => <option key={market}>{market}</option>)}
               </select>
             </label>
-            <label className="max-lg:col-span-2">
+            <label className="col-span-2">
               输出语言
               <select aria-label="输出语言" value={config.language} onChange={(event) => onChange({ ...config, language: event.target.value })}>
                 {SUPPORTED_OUTPUT_LANGUAGES.map(({ code, label }) => <option key={code} value={code}>{label}</option>)}
                 <option value="none">不加文字</option>
               </select>
             </label>
-            <label className="max-lg:col-span-2">
+            <label className="col-span-2">
               视觉风格
               <select aria-label="视觉风格" value={config.visualStyle ?? "auto"}
                 onChange={(event) => onChange({ ...config, visualStyle: resolveVisualStyle(event.target.value).id })}>

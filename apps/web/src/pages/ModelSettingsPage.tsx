@@ -31,8 +31,12 @@ const descriptions = {
 
 function ChannelDialog({ channel, close, saved }: { channel: ModelChannel | null; close(): void; saved(settings: ModelSettingsView): void }) {
   const [picker, setPicker] = useState(false);
-  const schema = modelChannelSchema.refine(data => data.apiKey || (channel?.hasApiKey && data.baseUrl === channel.baseUrl),
-    { path: ["apiKey"], error: "INVALID_MODEL_CHANNEL_KEY" });
+  const schema = channel?.hasApiKey
+    ? modelChannelSchema.refine(data => data.apiKey || data.baseUrl === channel.baseUrl,
+      { path: ["apiKey"], error: "INVALID_MODEL_CHANNEL_KEY" })
+    : modelChannelSchema.extend({
+      apiKey: modelChannelSchema.shape.apiKey.refine(Boolean, "INVALID_MODEL_CHANNEL_KEY"),
+    });
   const form = useZodForm(z.preprocess((input: ModelChannelInput) => input, schema), {
     mode: "onTouched",
     defaultValues: { name: channel?.name ?? "", baseUrl: channel?.baseUrl ?? "", protocol: "openai-compatible", apiKey: "", models: channel?.models ?? [] },

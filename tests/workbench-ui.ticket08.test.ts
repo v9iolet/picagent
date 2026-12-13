@@ -36,44 +36,46 @@ test("canvas labels use card metadata instead of main/detail group nodes", async
   const source = await readFile("apps/web/src/pages/WorkbenchBoardPage.tsx", "utf8");
   assert.match(source, /MAIN IMAGE/);
   assert.match(source, /DETAIL IMAGE/);
-  assert.match(source, /wb-task-stats/);
-  assert.match(source, /wb-card-footer/);
+  assert.match(source, /data-testid="task-stats"/);
+  assert.match(source, /data-testid="task-params"/);
 });
 
 test("task selection prioritizes prompt details and the template library opens as a modal", async () => {
   const source = await readFile("apps/web/src/pages/WorkbenchBoardPage.tsx", "utf8");
-  const css = await readFile("apps/web/public/assets/suite-workbench.css", "utf8");
-  assert.match(source, /wb-inspector-prompt/);
-  assert.match(source, /wb-prompt-modal-backdrop/);
-  assert.match(css, /\.wb-prompt-modal-backdrop \{ position: fixed;/);
-  assert.match(css, /\.wb-canvas \{[^}]*border: 1px solid/);
+  const modal = await readFile("apps/web/src/components/ui/Modal.tsx", "utf8");
+  assert.match(source, /data-testid="effective-prompt"/);
+  assert.match(source, /<Modal aria-label="提示词库"/);
+  assert.match(modal, /<dialog[\s\S]*?className=\{cn\("fixed inset-0/);
+  assert.match(source, /data-testid="canvas" className="[^"]*\bborder\b/);
 });
 
 test("image loading wrappers preserve the fixed preview proportions", async () => {
-  const css = await readFile("apps/web/public/assets/suite-start.css", "utf8");
-  assert.match(css, /\.start-image-card \.image-state \{ height: 220px; min-height: 220px; \}/);
-  assert.match(css, /\.start-image-card \.image-state > img \{ height: 100%; min-height: 0; \}/);
-  assert.match(css, /\.start-version-strip \.image-state \{ height: 58px; min-height: 58px; \}/);
+  const board = await readFile("apps/web/src/pages/WorkbenchBoardPage.tsx", "utf8");
+  const shared = await readFile("apps/web/src/pages/shared.tsx", "utf8");
+  const gallery = await readFile("apps/web/src/components/DeliveryGalleryView.tsx", "utf8");
+  assert.match(board, /h-\[220px\] min-h-\[220px\][^\n]+>\s*<ImageWithState/);
+  assert.match(shared, /<img className="size-full min-h-0 object-contain"/);
+  assert.match(gallery, /size-\[58px\] min-h-\[58px\][\s\S]*?<ImageWithState/);
 });
 
 test("thumbnail label styles do not capture ImageWithState wrappers", async () => {
-  const css = await readFile("apps/web/public/assets/suite-start.css", "utf8");
-  assert.match(css, /\.start-thumbnail-select > span:last-child \{/);
-  assert.doesNotMatch(css, /\.start-thumbnail-select span \{/);
-  assert.match(css, /\.start-version-strip > button > span:last-child \{/);
-  assert.doesNotMatch(css, /\.start-version-strip span \{/);
+  const gallery = await readFile("apps/web/src/components/DeliveryGalleryView.tsx", "utf8");
+  assert.match(gallery, /\[&>em\]:absolute/);
+  assert.doesNotMatch(gallery, /\[&_em\]:absolute/);
+  assert.match(gallery, /\[&>span:last-child\]:absolute/);
+  assert.doesNotMatch(gallery, /\[&_span\]:absolute[^"]*"[^>]*>\s*<ImageWithState/);
 });
 
 test("thumbnail strip reserves its row and never exposes a vertical scrollbar", async () => {
-  const css = await readFile("apps/web/public/assets/suite-start.css", "utf8");
-  assert.match(css, /\.start-thumbnail-strip \{[^}]*min-height: 58px;[^}]*overflow-x: auto;[^}]*overflow-y: hidden;/);
+  const gallery = await readFile("apps/web/src/components/DeliveryGalleryView.tsx", "utf8");
+  assert.match(gallery, /min-h-\[66px\][^"]*group-data-\[device=mobile\]:overflow-x-auto group-data-\[device=mobile\]:overflow-y-hidden/);
 });
 
 test("workbench canvas is constrained to the visible workspace", async () => {
-  const css = await readFile("apps/web/public/assets/suite-workbench.css", "utf8");
-  assert.match(css, /\.wb-main \{[^}]*height: auto;[^}]*overflow: hidden;/);
-  assert.match(css, /\.wb-canvas-panel \{[^}]*min-height: 0;[^}]*overflow: hidden;/);
-  assert.match(css, /\.wb-canvas \{[^}]*overflow: hidden;/);
+  const source = await readFile("apps/web/src/pages/WorkbenchBoardPage.tsx", "utf8");
+  assert.match(source, /<main className="h-auto min-h-0 flex-1 overflow-hidden"/);
+  assert.match(source, /<div className="flex min-h-0 min-w-0 flex-col [^"]*overflow-hidden [^"]*">/);
+  assert.match(source, /data-testid="canvas" className="[^"]*overflow-hidden/);
 });
 
 test("layout saves are serialized and advance the server version between requests", async () => {
@@ -87,7 +89,6 @@ test("layout saves are serialized and advance the server version between request
 
 test("generated images open an editor with the image-edit tools", async () => {
   const source = await readFile("apps/web/src/features/image-editor/ImageEditorModal.tsx", "utf8");
-  const css = await readFile("apps/web/public/assets/suite-workbench.css", "utf8");
   for (const label of ["添加文本", "编辑文字", "局部重绘", "消除笔", "扩图", "AI 改图", "再次生成", "商品还原"]) assert.match(source, new RegExp(label));
   assert.doesNotMatch(source, /画面微调/);
   assert.doesNotMatch(source, /超清/);
@@ -96,23 +97,25 @@ test("generated images open an editor with the image-edit tools", async () => {
   assert.match(source, /onMouseDown={startStroke}/);
   assert.match(source, /<summary>原提示词<\/summary>/);
   assert.match(source, /\{\s*tool: activeOperationType,\s*sourceVersionId: version\.id,\s*operationIds:/);
-  assert.match(css, /\.wb-editor-backdrop \{ position: fixed;/);
-  assert.match(css, /\.wb-editor-canvas svg \{ position:absolute;/);
+  const modal = await readFile("apps/web/src/components/ui/Modal.tsx", "utf8");
+  assert.match(source, /<Modal aria-label="图片编辑器"/);
+  assert.match(modal, /fixed inset-0/);
+  assert.match(source, /<Stage\s+width=\{frame.width\} height=\{frame.height\}\s+style=\{\{ position: "absolute", left: frame.left, top: frame.top/);
 });
 
 test("compose cards expose image editing and use one coherent version selector", async () => {
   const source = await readFile("apps/web/src/pages/WorkbenchBoardPage.tsx", "utf8");
-  const css = await readFile("apps/web/public/assets/suite-workbench.css", "utf8");
-  assert.match(source, /wb-card-edit/);
+  assert.match(source, /data-testid="edit-image"/);
   assert.match(source, /编辑图片/);
-  assert.match(source, /wb-version-status/);
+  assert.match(source, /data-testid="current-version"/);
   assert.match(source, /设为当前/);
   assert.match(source, /已是终版/);
   assert.match(source, /选择\$\{task\.title\}版本/);
-  assert.match(source, /editChildRunning/);
-  assert.match(source, /wb-simulated-progress[\s\S]*scaleX/);
-  assert.match(css, /\.wb-card-version-actions/);
-  assert.match(css, /\.wb-version-status/);
+  const query = await readFile("apps/web/src/features/canvas/canvas-query.ts", "utf8");
+  assert.match(query, /editChildRunning/);
+  assert.match(source, /模型生成进度[\s\S]*scaleX/);
+  assert.match(source, /data-testid="version-actions" className="[^"]*flex flex-wrap/);
+  assert.match(source, /data-testid="current-version" className="flex items-center/);
 });
 
 test("image editor uses the selected version prompt and operation-specific prompt fields", async () => {
@@ -148,9 +151,11 @@ test("text regions use a dashed Konva transformer and the overlay follows the re
 });
 
 test("image editor fills the viewport without clipping its fixed action footer", async () => {
-  const css = await readFile("apps/web/public/assets/suite-workbench.css", "utf8");
-  assert.match(css, /\.wb-editor-modal \{[^}]*height: calc\(100dvh - 24px\);[^}]*grid-template-rows: auto minmax\(0,1fr\);/);
-  assert.match(css, /\.wb-editor-body \{[^}]*min-height:0;[^}]*overflow:hidden;/);
-  assert.match(css, /\.wb-editor-tools, \.wb-editor-options \{[^}]*overflow-y:auto;/);
-  assert.match(css, /\.wb-editor-footer \{[^}]*position:sticky;/);
+  const editor = await readFile("apps/web/src/features/image-editor/ImageEditorModal.tsx", "utf8");
+  assert.match(editor, /h-\[calc\(100dvh-24px\)\][^"]*grid-rows-\[auto_minmax\(0,1fr\)\]/);
+  assert.match(editor, /grid min-h-0 grid-cols-\[[^"]*overflow-hidden/);
+  for (const panel of ["editor-tools", "editor-options"]) {
+    assert.match(editor, new RegExp('data-testid="' + panel + '" className="[^"]*overflow-y-auto'));
+  }
+  assert.match(editor, /<footer className="sticky bottom-0/);
 });

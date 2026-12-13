@@ -123,7 +123,7 @@ test("管理员登录、一次性验证码、刷新保持会话、撤销和退�
   await page.route("**/api/auth/session", route => route.abort());
   await page.goto(loginUrl);
   await page.getByRole("alert").filter({ hasText: "无法验证登录状态" }).waitFor();
-  assert.equal(await page.locator(".pa-shell").count(), 0);
+  assert.equal(await page.locator("[aria-label=主导航]").count(), 0);
   assert.equal(calls.length, 0);
   await page.unroute("**/api/auth/session");
   await page.getByRole("button", { name: "重新验证" }).click();
@@ -161,8 +161,8 @@ test("管理员登录、一次性验证码、刷新保持会话、撤销和退�
   await captcha.fill(captchaCode);
   await captcha.press("Enter");
   await page.waitForURL(suiteUrl);
-  await page.locator(".pa-topbar-right").getByText("admin", { exact: true }).waitFor();
-  assert.deepEqual(await page.locator(".pa-rail-item").allInnerTexts(), ["首页", "创建", "商品库", "图片库", "模板库", "配置", "用户"]);
+  await page.locator("header:has([aria-label=面包屑])").getByText("admin", { exact: true }).waitFor();
+  assert.deepEqual(await page.locator("[aria-label=主导航] a").allInnerTexts(), ["首页", "创建", "商品库", "图片库", "模板库", "配置", "用户"]);
   await page.reload();
   await page.getByRole("button", { name: "admin", exact: true }).waitFor();
   assert.equal(page.url(), suiteUrl);
@@ -325,7 +325,7 @@ test("访客预览、注册回跳、普通用户导航与管理员路由守卫",
   await page.getByText(/当前已填写的配置与所选图片已保留/).waitFor();
   await page.getByRole("link", { name: /返回预览/ }).click();
   await page.getByText("预览模式", { exact: true }).waitFor();
-  assert.deepEqual(await page.locator(".pa-rail-item").allInnerTexts(), ["首页", "创建", "商品库", "图片库", "配置"]);
+  assert.deepEqual(await page.locator("[aria-label=主导航] a").allInnerTexts(), ["首页", "创建", "商品库", "图片库", "配置"]);
   for (const [label, path] of [["登录", "/login"], ["注册", "/register"]]) {
     assert.equal(await page.getByRole("link", { name: label, exact: true }).getAttribute("href"), path + "?next=%2Fcreate%2Fsuite");
   }
@@ -404,7 +404,7 @@ test("访客预览、注册回跳、普通用户导航与管理员路由守卫",
   await page.waitForURL(new URL("/create/suite", url).href);
   await page.getByRole("button", { name: "设计师" }).click();
   await page.getByText("designer · 普通用户").waitFor();
-  assert.equal(await page.locator(".pa-rail-item").count(), 5);
+  assert.equal(await page.locator("[aria-label=主导航] a").count(), 5);
   for (const path of ["/templates", "/admin/users", "/admin/users/", "/style-library?tab=templates"]) {
     const start = calls.length;
     await page.goto(new URL(path, url).href);
@@ -526,7 +526,7 @@ test("管理员从左侧用户管理完成开户、筛选、改密、禁用启�
   await page.locator('[name="password"]').fill("woshisheng_666");
   await page.locator('[name="captchaCode"]').fill(captchaCode);
   await page.getByRole("button", { name: "登录工作台" }).click();
-  await page.locator(".pa-rail-item").filter({ hasText: "用户" }).click();
+  await page.locator("[aria-label=主导航] a").filter({ hasText: "用户" }).click();
   await page.waitForURL("**/admin/users");
   await page.goto(new URL("/admin/users/", url).href);
   const self = page.getByRole("row").filter({ hasText: "当前账号" });

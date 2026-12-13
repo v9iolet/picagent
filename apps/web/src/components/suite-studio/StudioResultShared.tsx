@@ -33,6 +33,7 @@ export function useResultJob(
     queryKey: queryKeys.resultJob(scope, suiteId, kind, job),
     enabled: !!job && scope !== "guest",
     queryFn: ({ signal }) => readStatus(job, signal),
+    staleTime: 0,
     refetchInterval: query => inProgress(query.state.data) ? 3000 : false,
     refetchIntervalInBackground: false,
     retry: false,

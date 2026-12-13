@@ -222,7 +222,9 @@ export function ReplicaStudioPage({
     return text ? <span>{text}</span> : null;
   }
 
-  const notice = pageNotice || (settingsError ? message(settingsError) : currentState && batchError);
+  const externalError = settingsError ?? (currentState ? batch.error : null);
+  const [dismissed, setDismissed] = useState<unknown>(null);
+  const notice = pageNotice || (externalError && externalError !== dismissed ? message(externalError) : "");
   const isRunning = submitting || currentState?.pipeline?.status === "running";
   const configDirty =
     references.length > 0 ||
@@ -284,7 +286,7 @@ export function ReplicaStudioPage({
           {notice && (
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3 rounded-lg bg-amber-50 p-3 text-amber-900" role="alert">
               <ModelSettingsMessage message={notice} />
-              <Button variant="outline" type="button" onClick={() => setPageNotice("")} aria-label="关闭提示">
+              <Button variant="outline" type="button" onClick={() => { setPageNotice(""); setDismissed(externalError); }} aria-label="关闭提示">
                 ×
               </Button>
             </div>

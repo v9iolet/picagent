@@ -105,6 +105,7 @@ function AplusWorkspace({
   const batch = useAplusState(scope, suiteId);
   const state = batch.data;
   const loading = !!suiteId && batch.isPending;
+  const loadFailed = Boolean(suiteId && batch.error && !state);
   const saved = useStore(workspace.store);
   const draft = saved.routeKey === routeKey ? saved.draft : state ? draftFromBatch(state) : newAplusDraft();
   const currentDraft = () => workspace.store.getState().draft;
@@ -169,11 +170,17 @@ function AplusWorkspace({
   useEffect(() => {
     if (!cardId || card.isFetching || (!card.data && !card.error)) return;
     const current = workspace.store.getState().draft;
-    if (!binding && (card.error || current.config.productCard?.cardId !== cardId)) return;
+    if (!binding && current.config.productCard?.cardId !== cardId) return;
+    const missing = card.error instanceof ApiHttpError && card.error.status === 404;
+    if (card.error && !missing) {
+      setNotice(message(card.error));
+      return;
+    }
+    if (missing) setNotice("商品信息卡已不存在，请重新选择。");
     const productCard = !card.error && card.data?.status === "published" ? toSelectedProductCardSummary(card.data) : null;
     if (binding) {
       setBinding(undefined);
-      if (!productCard) setNotice(card.error ? message(card.error) : "指定商品信息卡已归档，请重新选择。");
+      if (!productCard && !missing) setNotice("指定商品信息卡已归档，请重新选择。");
     }
     if (productCard?.cardId !== current.config.productCard?.cardId ||
         productCard?.revision !== current.config.productCard?.revision) {
@@ -274,12 +281,13 @@ function AplusWorkspace({
   });
   const action = [plan, write, save, confirmation, resume, upload, remove, rename, deletion].some(item => item.isPending);
   const confirmBlocked = loading || loadingCard || !validSize;
-  const configBlocked = loading ? "正在读取批次…" : loadingCard ? "正在读取商品信息卡…"
+  const configBlocked = loadFailed ? "批次读取失败，请点击「重新读取」或「＋ 新建」。"
+    : loading ? "正在读取批次…" : loadingCard ? "正在读取商品信息卡…"
     : upload.isPending ? "正在上传商品原图…" : running ? "当前批次正在处理。"
     : !profile ? "请选择可用的平台。" : !validSize ? "请选择可用的详情尺寸。" : "";
   const canPlan = !configBlocked && images.length + pending.entries.length > 0 && config.modules.length > 0
     && Boolean(config.productCard || config.productInfo.trim());
-  const busy = Boolean(action || running || loading || loadingCard);
+  const busy = Boolean(action || running || loading || loadFailed || loadingCard);
   const planModules = draft.planEdits ?? state?.modules ?? [];
 
   async function preparedImages() {
@@ -461,7 +469,7 @@ function AplusWorkspace({
           )}
           {batch.error && (
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3 rounded-lg bg-amber-50 p-3 text-amber-900" role="alert">
-              <p>{message(batch.error)}</p>
+              <p>{message(batch.error)} {loadFailed && configBlocked}</p>
               <Button variant="outline" type="button" onClick={() => void batch.refetch()}>重新读取</Button>
             </div>
           )}

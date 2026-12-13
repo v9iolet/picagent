@@ -1,12 +1,17 @@
+import { useLocalStore } from "../../lib/local-store";
+import { Modal } from "../../components/ui/Modal";
+import { buttonVariants } from "../../components/shadcn/button";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { useDraftScope } from "../../context/DraftBoundary";
+import { queryKeys } from "../../lib/query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Circle as KonvaCircle, Layer, Line, Rect as KonvaRect, Stage, Text as KonvaText, Transformer } from "react-konva";
 import type Konva from "konva";
 import { CHANGE_TEXT_MAX_LENGTH, CHANGE_TEXT_MAX_OPERATIONS, computeOutpaintCanvas, isOutpaintRatio, normalizeChangeTextReplacement, OUTPAINT_RATIOS, type OutpaintRatio } from "@picagent/shared/image-editor";
 import { SUPPORTED_OUTPUT_LANGUAGES } from "@picagent/shared/workbench-delivery";
-import { ApiHttpError, createIdempotencyKey, suiteApi, type ApiImageEditProductInput, type ApiImageEditSelection, type ApiImageEditTool, type ApiSuiteTask, type ApiTaskVersion } from "../../api/client";
+import { ApiHttpError, createIdempotencyKey, suiteApi, type ApiImageEditSelection, type ApiImageEditTool, type ApiSuiteTask, type ApiTaskVersion } from "../../api/client";
 import { Icon, ModelSettingsMessage } from "../../pages/shared";
 import { versionGenerationPrompt } from "./versionGenerationPrompt";
-import "./ImageEditorModal.css";
 
 type EditTool = "re_edit" | "regenerate" | "add_text" | "change_text" | "inpaint" | "erase" | "expand" | "restore_product";
 type MaskStroke = { mode: "draw" | "erase"; points: Array<{ x: number; y: number }>; size: number };
@@ -23,7 +28,6 @@ type TextEditRow = {
   manual: boolean;
   prompt?: string;
 };
-type ImageEditCapabilities = Record<string, boolean>;
 type ImageFrame = { left: number; top: number; width: number; height: number };
 
 function formatClientOcrError(error: unknown): string {
@@ -66,52 +70,89 @@ export function ImageEditorModal({
   onOperationAdded?: (operation: DraftOperation, instruction: string) => Promise<void>;
   onRegenerate?: () => Promise<void>;
 }) {
-  const [tool, setTool] = useState<EditTool>(initialTool);
-  const [strokes, setStrokes] = useState<MaskStroke[]>([]);
+  const [{
+    tool, maskMode, text, previewTone, textOperationId, brush,
+    expand, selectedRatio, instruction, addTextPrompt, redrawPrompt, erasePrompt,
+    operations, restoreInput, textEdits, selectedTextId, selectingTextRegion, translateLang,
+    zoom, holdCompareOriginal, textRegion, feather, strokes, redoStrokes,
+  }, update] = useLocalStore(() => ({
+    tool: initialTool as EditTool,
+    maskMode: "draw" as "draw" | "erase",
+    text: "新品主视觉",
+    // Canvas contrast is local to the preview and never enters an EditSnapshot.
+    previewTone: "dark" as "dark" | "light",
+    textOperationId: freshOperationId("add_text"),
+    brush: 42,
+    expand: "all",
+    selectedRatio: null as OutpaintRatio | null,
+    instruction: "",
+    addTextPrompt: "",
+    redrawPrompt: "",
+    erasePrompt: "移除选区中的目标，并根据周围画面自然补全背景，保持原有光线、纹理和透视关系",
+    operations: [] as DraftOperation[],
+    restoreInput: null as string | null,
+    textEdits: [] as TextEditRow[],
+    selectedTextId: null as string | null,
+    selectingTextRegion: false,
+    translateLang: "英文",
+    zoom: 1,
+    holdCompareOriginal: false,
+    textRegion: DEFAULT_EDIT_TEXT_REGION,
+    feather: 0.08,
+    strokes: [] as MaskStroke[],
+    redoStrokes: [] as MaskStroke[],
+  }));
   const [activeStroke, setActiveStroke] = useState<MaskStroke | null>(null);
-  const [maskMode, setMaskMode] = useState<"draw" | "erase">("draw");
   const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null);
-  const [text, setText] = useState("新品主视觉");
-  // Local-only canvas contrast preview toggle (never persisted into EditSnapshot)
-  const [previewTone, setPreviewTone] = useState<"dark" | "light">("dark");
-  const [textOperationId, setTextOperationId] = useState(() => freshOperationId("add_text"));
-  const [brush, setBrush] = useState(42);
-  const [expand, setExpand] = useState("all");
-  const [selectedRatio, setRatio] = useState<OutpaintRatio | null>(null);
-  const [outpaintRatios, setOutpaintRatios] = useState<readonly OutpaintRatio[]>(OUTPAINT_RATIOS);
+  const scope = useDraftScope();
+  const provider = useQuery({
+    queryKey: [...queryKeys.modelSettings(scope), "editor-capabilities"],
+    queryFn: ({ signal }) => suiteApi.imageEditorCapabilities(signal),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+  const capabilities = provider.data?.capabilities;
+  const capabilityError = provider.error ? "能力状态暂时不可用" : "";
+  const outpaintRatios = provider.data?.outpaintRatios ?? OUTPAINT_RATIOS;
+  const { data: draft, isPending: loadingDraft, isError: productInputsError } = useQuery({
+    queryKey: queryKeys.editor(scope, task.id, version.id),
+    queryFn: ({ signal }) => suiteApi.getImageEditDraft(task.id, version.id, signal),
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+  });
+  const productInputs = draft?.productInputs ?? [];
+  const { mutateAsync: recognize } = useMutation({
+    mutationFn: () => suiteApi.recognizeImageEditText(task.id, version.id),
+  });
+  const { mutateAsync: translate } = useMutation({ mutationFn: suiteApi.translateImageTexts });
+  const { mutateAsync: upload } = useMutation({
+    mutationFn: (file: File) => suiteApi.uploadImageEditRestoreInput(task.id, version.id, file),
+    gcTime: 0,
+  });
+  const { mutateAsync: saveDraft } = useMutation({
+    mutationFn: async (write: () => Promise<unknown> | undefined) => { await write(); },
+    gcTime: 0,
+  });
+  const { mutateAsync: generate } = useMutation({
+    mutationFn: (args: Parameters<typeof onSubmit>) => onSubmit(...args),
+    gcTime: 0,
+  });
+  const { mutateAsync: regenerate } = useMutation({ mutationFn: onRegenerate });
   const ratio = selectedRatio ?? outpaintRatios[0] ?? "1:1";
-  const [instruction, setInstruction] = useState("");
-  const [addTextPrompt, setAddTextPrompt] = useState("");
-  const [redrawPrompt, setRedrawPrompt] = useState("");
-  const [erasePrompt, setErasePrompt] = useState("移除选区中的目标，并根据周围画面自然补全背景，保持原有光线、纹理和透视关系");
-  const [operations, setOperations] = useState<DraftOperation[]>([]);
-  const [productInputs, setProductInputs] = useState<ApiImageEditProductInput[]>([]);
-  const [restoreInput, setRestoreInput] = useState<string | null>(null);
   const [uploadingRestoreInput, setUploadingRestoreInput] = useState(false);
-  const [productInputsError, setProductInputsError] = useState(false);
   const workingDrafts = useRef<Partial<Record<ApiImageEditTool, DraftOperation>>>({});
   const submittedDraft = useRef<{ signature: string; key: string } | null>(null);
   const pendingDraftWrite = useRef(Promise.resolve());
-  const [loadingDraft, setLoadingDraft] = useState(true);
   const [toolNotice, setToolNotice] = useState("");
   const [saving, setSaving] = useState(false);
   const [editorError, setEditorError] = useState("");
-  const [textEdits, setTextEdits] = useState<TextEditRow[]>([]);
-  const [selectedTextId, setSelectedTextId] = useState<string | null>(null);
-  const [selectingTextRegion, setSelectingTextRegion] = useState(false);
   const [ocrLoading, setOcrLoading] = useState(false);
   const [ocrError, setOcrError] = useState("");
   const ocrAutoTriggeredRef = useRef(false);
-  const [translateLang, setTranslateLang] = useState("英文");
   const [translating, setTranslating] = useState(false);
   const editorMounted = useRef(false);
-  const [zoom, setZoom] = useState(1);
-  const [holdCompareOriginal, setHoldCompareOriginal] = useState(false);
-  const [textRegion, setTextRegion] = useState(DEFAULT_EDIT_TEXT_REGION);
-  const [capabilities, setCapabilities] = useState<ImageEditCapabilities | null>(null);
-  const [capabilityError, setCapabilityError] = useState("");
-  const [feather, setFeather] = useState(0.08);
-  const [redoStrokes, setRedoStrokes] = useState<MaskStroke[]>([]);
   const [regionStart, setRegionStart] = useState<{ x: number; y: number } | null>(null);
   const [activeRegion, setActiveRegion] = useState<typeof textRegion | null>(null);
   const [frame, setFrame] = useState<ImageFrame>({ left: 0, top: 0, width: 1, height: 1 });
@@ -135,7 +176,7 @@ export function ImageEditorModal({
   const outpaintSelectionReady = outpaintReady && outpaintRatios.includes(ratio);
 
   const writeDraft = (write: () => Promise<unknown> | undefined) => {
-    const pending = pendingDraftWrite.current.then(write).then(() => undefined);
+    const pending = pendingDraftWrite.current.then(() => saveDraft(write));
     pendingDraftWrite.current = pending.catch(() => undefined);
     return pending;
   };
@@ -144,7 +185,7 @@ export function ImageEditorModal({
     setOcrLoading(true);
     setOcrError("");
     try {
-      const result = await suiteApi.recognizeImageEditText(task.id, version.id);
+      const result = await recognize();
       if (result.status === "failed") {
         setOcrError(formatClientOcrError(result.error));
         return;
@@ -158,7 +199,7 @@ export function ImageEditorModal({
           region: { ...block.bounds, rotation: block.rotation },
           manual: false,
         }));
-      setTextEdits((current) => {
+      update("textEdits", (current) => {
         const unmatched = [...current];
         const merged = recognized.map((row) => {
           const { x, y, width, height, rotation } = row.region;
@@ -174,21 +215,21 @@ export function ImageEditorModal({
     } finally {
       setOcrLoading(false);
     }
-  }, [task.id, version.id]);
+  }, [recognize, update]);
 
   const runBatchTranslate = async () => {
     if (!translatableText.length || translating) return;
     setTranslating(true);
     setEditorError("");
     try {
-      const result = await suiteApi.translateImageTexts({
+      const result = await translate({
         targetLanguage: translateLang,
         items: translatableText.map((row) => ({ id: row.operationId, text: row.originalText })),
         preserveBrandTerms: true,
       });
       if (!editorMounted.current) return;
       const translations = new Map(result.translations.filter((row) => row.translatedText.trim()).map((row) => [row.id, row.translatedText]));
-      setTextEdits((current) => current.map((row) => ({
+      update("textEdits", (current) => current.map((row) => ({
         ...row, newText: translations.get(row.operationId) ?? row.newText,
       })));
       for (const { operationId, originalText } of translatableText) {
@@ -203,32 +244,22 @@ export function ImageEditorModal({
 
   useEffect(() => {
     editorMounted.current = true;
-    suiteApi.imageEditorCapabilities().then((result) => {
-      setOutpaintRatios(result.outpaintRatios ?? OUTPAINT_RATIOS);
-      setCapabilities(result.capabilities);
-    }).catch(() => setCapabilityError("能力状态暂时不可用"));
     return () => { editorMounted.current = false; };
   }, []);
   useEffect(() => {
-    let mounted = true;
-    suiteApi.getImageEditDraft(task.id, version.id).then((draft) => {
-      if (!mounted) return;
-      const restored = (draft.operations as unknown as DraftOperation[]).filter((item) => item.sourceVersionId === version.id);
-      setOperations(restored);
-      setTextEdits(restored.flatMap(({ type, operationId, payload }) => {
-        const { originalText, newText, region, prompt } = payload;
-        if (type !== "change_text" || typeof originalText !== "string" || typeof newText !== "string" || !region || typeof region !== "object") return [];
-        const bounds = region as TextEditRow["region"];
-        return [{ operationId, originalText, newText, region: { ...bounds, rotation: bounds.rotation ?? 0 }, manual: true,
-          prompt: typeof prompt === "string" ? prompt : undefined }];
-      }));
-      setProductInputs(draft.productInputs ?? []);
-      setProductInputsError(false);
-      const reEdit = restored.find((item) => item.type === "re_edit");
-      if (reEdit) setInstruction(String(reEdit.payload.prompt ?? ""));
-    }).catch(() => { if (mounted) setProductInputsError(true); }).finally(() => { if (mounted) setLoadingDraft(false); });
-    return () => { mounted = false; };
-  }, [task.id, version.id]);
+    if (!draft) return;
+    const restored = (draft.operations as unknown as DraftOperation[]).filter((item) => item.sourceVersionId === version.id);
+    update("operations", restored);
+    update("textEdits", restored.flatMap(({ type, operationId, payload }) => {
+      const { originalText, newText, region, prompt } = payload;
+      if (type !== "change_text" || typeof originalText !== "string" || typeof newText !== "string" || !region || typeof region !== "object") return [];
+      const bounds = region as TextEditRow["region"];
+      return [{ operationId, originalText, newText, region: { ...bounds, rotation: bounds.rotation ?? 0 }, manual: true,
+        prompt: typeof prompt === "string" ? prompt : undefined }];
+    }));
+    const reEdit = restored.find((item) => item.type === "re_edit");
+    if (reEdit) update("instruction", String(reEdit.payload.prompt ?? ""));
+  }, [draft, version.id, update]);
 
   const updateFrame = useCallback(() => {
     const image = imageRef.current;
@@ -254,10 +285,10 @@ export function ImageEditorModal({
 
   useEffect(() => {
     if (tool !== "change_text") return;
-    if (checkingCapabilities || capabilities?.ocr === false || ocrAutoTriggeredRef.current) return;
+    if (loadingDraft || checkingCapabilities || capabilities?.ocr === false || ocrAutoTriggeredRef.current) return;
     ocrAutoTriggeredRef.current = true;
     void runOcr();
-  }, [capabilities, checkingCapabilities, tool, runOcr]);
+  }, [capabilities, checkingCapabilities, loadingDraft, tool, runOcr]);
   useEffect(() => {
     const transformer = transformerRef.current;
     if (!transformer) return;
@@ -272,17 +303,17 @@ export function ImageEditorModal({
   }, [tool, textOperationId, text, textRegion]);
 
   const undo = useCallback(() => {
-    setStrokes((current) => {
-      if (current.length) setRedoStrokes((redo) => [...redo, current[current.length - 1]]);
+    update("strokes", (current) => {
+      if (current.length) update("redoStrokes", (redo) => [...redo, current[current.length - 1]]);
       return current.slice(0, -1);
     });
   }, []);
 
   const redo = useCallback(() => {
-    setRedoStrokes((current) => {
+    update("redoStrokes", (current) => {
       const item = current[current.length - 1];
       if (!item) return current;
-      setStrokes((value) => [...value, item]);
+      update("strokes", (value) => [...value, item]);
       return current.slice(0, -1);
     });
   }, []);
@@ -292,7 +323,6 @@ export function ImageEditorModal({
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
-      if (event.key === "Escape") { onClose(); return; }
       if (!["inpaint", "erase"].includes(tool)) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
         event.preventDefault();
@@ -303,17 +333,17 @@ export function ImageEditorModal({
         redo();
       } else if (event.key === "[") {
         event.preventDefault();
-        setBrush((value) => Math.max(12, value - 6));
+        update("brush", (value) => Math.max(12, value - 6));
       } else if (event.key === "]") {
         event.preventDefault();
-        setBrush((value) => Math.min(120, value + 6));
+        update("brush", (value) => Math.min(120, value + 6));
       } else if (event.code === "Space") {
         event.preventDefault();
-        setHoldCompareOriginal(true);
+        update("holdCompareOriginal", true);
       }
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.code === "Space") setHoldCompareOriginal(false);
+      if (event.code === "Space") update("holdCompareOriginal", false);
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
@@ -328,7 +358,7 @@ export function ImageEditorModal({
     return { x: Math.max(0, Math.min(1, point.x / Math.max(1, frame.width))), y: Math.max(0, Math.min(1, point.y / Math.max(1, frame.height))) };
   };
   const selectTextEdit = ({ operationId, region }: TextEditRow, center = false) => {
-    setSelectedTextId(operationId);
+    update("selectedTextId", operationId);
     const scroll = canvasScrollRef.current;
     const canvas = canvasRef.current;
     if (!center || !scroll || !canvas) return;
@@ -342,7 +372,7 @@ export function ImageEditorModal({
 
   useEffect(() => {
     if (selectedTextId && tool === "change_text") {
-      textEditsListRef.current?.querySelector(".wb-text-edit-row.is-active")?.scrollIntoView({ block: "nearest" });
+      textEditsListRef.current?.querySelector("[data-selected=true]")?.scrollIntoView({ block: "nearest" });
     }
   }, [selectedTextId, tool]);
 
@@ -351,7 +381,7 @@ export function ImageEditorModal({
     const point = pointFromEvent(event);
     if (["inpaint", "erase"].includes(tool)) {
       setActiveStroke({ mode: maskMode, points: [point], size: brush / Math.max(1, Math.min(frame.width, frame.height)) });
-      setRedoStrokes([]);
+      update("redoStrokes", []);
       return;
     }
     if (tool === "change_text" && selectingTextRegion && !translating) {
@@ -366,12 +396,12 @@ export function ImageEditorModal({
     if (regionStart) setActiveRegion({ x: Math.min(regionStart.x, point.x), y: Math.min(regionStart.y, point.y), width: Math.abs(point.x - regionStart.x), height: Math.abs(point.y - regionStart.y), rotation: 0 });
   };
   const finishStroke = () => {
-    if (activeStroke) { setStrokes((current) => [...current, activeStroke]); setActiveStroke(null); return; }
+    if (activeStroke) { update("strokes", (current) => [...current, activeStroke]); setActiveStroke(null); return; }
     if (activeRegion && activeRegion.width * frame.width >= 4 && activeRegion.height * frame.height >= 4) {
       const row = { operationId: freshOperationId("change_text"), originalText: "", newText: "", region: activeRegion, manual: true };
-      setTextEdits((current) => [...current, row]);
+      update("textEdits", (current) => [...current, row]);
       selectTextEdit(row);
-      setSelectingTextRegion(false);
+      update("selectingTextRegion", false);
     }
     setRegionStart(null);
     setActiveRegion(null);
@@ -413,8 +443,8 @@ export function ImageEditorModal({
     setUploadingRestoreInput(true);
     setEditorError("");
     try {
-      const uploaded = await suiteApi.uploadImageEditRestoreInput(task.id, version.id, file);
-      setRestoreInput(uploaded.objectKey);
+      const uploaded = await upload(file);
+      update("restoreInput", uploaded.objectKey);
     } catch (error) {
       setEditorError(error instanceof Error ? error.message : "依据图上传失败");
     } finally {
@@ -431,7 +461,7 @@ export function ImageEditorModal({
     setEditorError("");
     try {
       await writeDraft(() => onOperationAdded?.(next, next.summary));
-      setOperations((current) => [...current.filter((item) => item.operationId !== next.operationId), next]);
+      update("operations", (current) => [...current.filter((item) => item.operationId !== next.operationId), next]);
     } catch (errorValue) {
       setEditorError(errorValue instanceof Error ? errorValue.message : "操作保存失败");
     } finally {
@@ -446,7 +476,7 @@ export function ImageEditorModal({
     const current = operations.find((item) => item.operationId === next.operationId);
     if (!current || (current.summary === next.summary && JSON.stringify(current.payload) === JSON.stringify(next.payload))) return;
     const timer = window.setTimeout(() => {
-      setOperations((items) => items.map((item) => item.operationId === next.operationId ? next : item));
+      update("operations", (items) => items.map((item) => item.operationId === next.operationId ? next : item));
       void writeDraft(() => onOperationAdded?.(next, next.summary)).catch(() => setEditorError("对话操作同步失败，请重试"));
     }, 250);
     return () => window.clearTimeout(timer);
@@ -487,25 +517,25 @@ export function ImageEditorModal({
           for (const operation of finalOperations) {
             await onOperationAdded?.(operation, operation.summary);
             if (activeOperationType === "change_text") {
-              setOperations((current) => [...current.filter((item) => item.operationId !== operation.operationId), operation]);
+              update("operations", (current) => [...current.filter((item) => item.operationId !== operation.operationId), operation]);
             }
           }
         });
         submittedDraft.current = { signature, key: createIdempotencyKey() };
       }
-      setOperations((current) => [
+      update("operations", (current) => [
         ...current.filter((item) => !finalOperations.some((submitted) => submitted.operationId === item.operationId)),
         ...finalOperations,
       ]);
-      await onSubmit(
+      await generate([
         { tool: activeOperationType, sourceVersionId: version.id, operationIds: finalOperations.map((item) => item.operationId) },
         finalOperations.map((item) => item.summary).join("；"),
         submittedDraft.current.key,
-      );
+      ]);
       submittedDraft.current = null;
-      setOperations((current) => current.filter((item) => !finalOperations.some((submitted) => submitted.operationId === item.operationId)));
+      update("operations", (current) => current.filter((item) => !finalOperations.some((submitted) => submitted.operationId === item.operationId)));
       if (activeOperationType === "change_text") {
-        setTextEdits((current) => current.map((row) => ({ ...row, newText: row.originalText })));
+        update("textEdits", (current) => current.map((row) => ({ ...row, newText: row.originalText })));
       }
     } catch (errorValue) {
       if (errorValue instanceof ApiHttpError && (errorValue.code === "EDIT_DRAFT_CHANGED" || errorValue.code === "EDIT_OPERATIONS_REQUIRED")) {
@@ -521,33 +551,33 @@ export function ImageEditorModal({
     const { payload } = item;
     switch (item.type) {
       case "add_text":
-        setTextOperationId(item.operationId);
-        setText(String(payload.text ?? ""));
-        setAddTextPrompt(String(payload.prompt ?? ""));
+        update("textOperationId", item.operationId);
+        update("text", String(payload.text ?? ""));
+        update("addTextPrompt", String(payload.prompt ?? ""));
         break;
       case "redraw":
-        setRedrawPrompt(String(payload.prompt ?? ""));
+        update("redrawPrompt", String(payload.prompt ?? ""));
         break;
       case "erase":
-        setErasePrompt(String(payload.prompt ?? ""));
+        update("erasePrompt", String(payload.prompt ?? ""));
         break;
       case "outpaint":
-        setExpand(String(payload.direction ?? "all"));
-        setRatio(isOutpaintRatio(payload.targetRatio) ? payload.targetRatio : null);
+        update("expand", String(payload.direction ?? "all"));
+        update("selectedRatio", isOutpaintRatio(payload.targetRatio) ? payload.targetRatio : null);
         break;
       case "re_edit":
-        setInstruction(String(payload.prompt ?? ""));
+        update("instruction", String(payload.prompt ?? ""));
         break;
       case "restore_product":
-        setRestoreInput(Array.isArray(payload.referenceObjectKeys) ? String(payload.referenceObjectKeys[0] ?? "") || null : null);
+        update("restoreInput", Array.isArray(payload.referenceObjectKeys) ? String(payload.referenceObjectKeys[0] ?? "") || null : null);
         break;
     }
     if (item.type === "add_text" && payload.region && typeof payload.region === "object") {
-      setTextRegion(payload.region as typeof textRegion);
+      update("textRegion", payload.region as typeof textRegion);
     }
     if (item.type === "redraw" || item.type === "erase") {
-      if (Array.isArray(payload.strokes)) setStrokes((payload.strokes as Array<{ mode?: "draw" | "erase"; points: MaskStroke["points"]; width: number }>).map((stroke) => ({ mode: stroke.mode ?? "draw", points: stroke.points, size: stroke.width })));
-      if (typeof payload.feather === "number") setFeather(payload.feather);
+      if (Array.isArray(payload.strokes)) update("strokes", (payload.strokes as Array<{ mode?: "draw" | "erase"; points: MaskStroke["points"]; width: number }>).map((stroke) => ({ mode: stroke.mode ?? "draw", points: stroke.points, size: stroke.width })));
+      if (typeof payload.feather === "number") update("feather", payload.feather);
     }
   };
 
@@ -557,16 +587,16 @@ export function ImageEditorModal({
     setEditorError("");
     if (tool !== next) {
       setToolNotice("切换前的草稿会保留，提交时只使用当前工具的草稿。");
-      setTool(next);
+      update("tool", next);
     }
-    setTextRegion(DEFAULT_EDIT_TEXT_REGION);
-    setStrokes([]);
-    setRedoStrokes([]);
+    update("textRegion", DEFAULT_EDIT_TEXT_REGION);
+    update("strokes", []);
+    update("redoStrokes", []);
     setActiveStroke(null);
-    setFeather(0.08);
+    update("feather", 0.08);
     setRegionStart(null);
     setActiveRegion(null);
-    setSelectingTextRegion(false);
+    update("selectingTextRegion", false);
     if (next !== "regenerate" && next !== "change_text") {
       const nextType = editOperationType(next);
       const draft = selected ?? workingDrafts.current[nextType] ?? operations.find((item) => item.type === nextType);
@@ -580,11 +610,11 @@ export function ImageEditorModal({
   const removeOperation = async (operationId: string) => {
     const item = operations.find((operation) => operation.operationId === operationId);
     if (item && workingDrafts.current[item.type]?.operationId === operationId) delete workingDrafts.current[item.type];
-    setOperations((current) => current.filter((operation) => operation.operationId !== operationId));
+    update("operations", (current) => current.filter((operation) => operation.operationId !== operationId));
     try {
       await writeDraft(() => suiteApi.removeImageEditOperation(task.id, operationId));
     } catch (errorValue) {
-      if (item) setOperations((current) => [...current, item]);
+      if (item) update("operations", (current) => [...current, item]);
       setEditorError(errorValue instanceof Error ? errorValue.message : "移除草稿失败");
     }
   };
@@ -593,9 +623,9 @@ export function ImageEditorModal({
     if (activeOperations.some((item) => item.operationId === id)) void removeOperation(id);
   };
 
-  const updateTextEdit = (row: TextEditRow, update: Partial<Pick<TextEditRow, "originalText" | "newText">>) => {
-    const next = { ...row, ...update };
-    setTextEdits((current) => current.map((item) => item.operationId === row.operationId ? { ...item, ...update } : item));
+  const updateTextEdit = (row: TextEditRow, patch: Partial<Pick<TextEditRow, "originalText" | "newText">>) => {
+    const next = { ...row, ...patch };
+    update("textEdits", (current) => current.map((item) => item.operationId === row.operationId ? { ...item, ...patch } : item));
     if (next.newText === next.originalText) removeSavedTextEdit(row.operationId);
   };
 
@@ -605,7 +635,7 @@ export function ImageEditorModal({
     const width = Math.max(24 / frame.width, node.width() * scaleX / frame.width);
     const height = Math.max(18 / frame.height, node.height() * scaleY / frame.height);
     if (transformed) { node.scaleX(1); node.scaleY(1); }
-    setTextRegion({
+    update("textRegion", {
       x: Math.max(0, Math.min(1 - width, (node.x() - width * frame.width / 2) / frame.width)),
       y: Math.max(0, Math.min(1 - height, (node.y() - height * frame.height / 2) / frame.height)),
       width: Math.min(1, width),
@@ -640,10 +670,10 @@ export function ImageEditorModal({
   };
   const appendQuickDirective = (phrase: string) => {
     const append = (prev: string) => (prev.trim() ? `${prev.trim()}；${phrase}` : phrase);
-    if (tool === "inpaint") setRedrawPrompt(append);
-    else if (tool === "erase") setErasePrompt(append);
-    else if (tool === "add_text") setAddTextPrompt(append);
-    else if (tool === "re_edit") setInstruction(append);
+    if (tool === "inpaint") update("redrawPrompt", append);
+    else if (tool === "erase") update("erasePrompt", append);
+    else if (tool === "add_text") update("addTextPrompt", append);
+    else if (tool === "re_edit") update("instruction", append);
   };
   const textVisible = tool === "add_text";
   const textOperations = tool === "change_text" ? [] : operations.filter((item) => item.type === "add_text");
@@ -655,33 +685,33 @@ export function ImageEditorModal({
   const previewShadow = previewTone === "dark" ? "#ffffff" : "#0f172a";
 
   return (
-    <div className="wb-editor-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className="wb-editor-modal" role="dialog" aria-modal="true" aria-label="图片编辑器">
-        <header className="wb-editor-head">
+    <Modal aria-label="图片编辑器" size="xl" onClose={onClose} backdropClassName="p-3"
+      className="grid h-[calc(100dvh-24px)] max-w-[1600px] grid-cols-1 grid-rows-[auto_minmax(0,1fr)] overflow-hidden">
+        <header className="flex items-center justify-between gap-3 border-b px-5 py-3 [&_strong]:text-base [&_small]:ml-3 [&_small]:text-muted-foreground [&_button]:grid [&_button]:size-8 [&_button]:place-items-center [&_button]:rounded-md [&_button:hover]:bg-muted">
           <div>
             <strong>{task.title}</strong>
             <small>基于版本 v{version.versionNumber}，原版本与提示词快照不会被覆盖</small>
           </div>
           <button type="button" aria-label="关闭图片编辑器" onClick={onClose}><Icon name="x" /></button>
         </header>
-        <div className="wb-editor-body">
-          <aside className="wb-editor-tools">
+        <div className="grid min-h-0 grid-cols-[150px_minmax(0,1fr)_min(30vw,360px)] grid-rows-[minmax(0,1fr)_auto] overflow-hidden">
+          <aside data-testid="editor-tools" className="space-y-2 overflow-y-auto border-r p-3 [&_button]:flex [&_button]:w-full [&_button]:items-center [&_button]:justify-between [&_button]:rounded-md [&_button]:p-2 [&_button:hover]:bg-muted [&_button[aria-pressed=true]]:bg-primary [&_button[aria-pressed=true]]:text-white [&_small]:opacity-75 [&_p]:text-xs [&_p]:leading-relaxed [&_p]:text-muted-foreground">
             <strong>编辑工具</strong>
             {toolList.map(([value, label, capability]) => (
-              <button key={value} type="button" className={tool === value ? "is-active" : ""} disabled={saving || loadingDraft || !capabilityAvailable(value, capability)} onClick={() => switchTool(value)}>
+              <button key={value} type="button" aria-pressed={tool === value} disabled={saving || loadingDraft || !capabilityAvailable(value, capability)} onClick={() => switchTool(value)}>
                 {label}
                 <small>{value === "expand" && checkingCapabilities ? "检查中" : !capabilityAvailable(value, capability) ? "不可用" : capabilities ? "可用" : "检查中"}</small>
               </button>
             ))}
             {tool !== "change_text" && <p>{["inpaint", "erase"].includes(tool) ? "快捷键：Ctrl+Z 撤销 · [ / ] 调整笔刷大小" : "调整操作后添加到对话，生成时才冻结"}</p>}
             {toolNotice && <p role="status">{toolNotice}</p>}
-            {capabilityError && <p className="wb-editor-error">{capabilityError}</p>}
+            {capabilityError && <p className="text-destructive!">{capabilityError}</p>}
             {capabilities && !outpaintRatios.length && <p role="status">当前生图渠道没有可用的扩图比例。</p>}
           </aside>
-          <div className="wb-editor-stage">
-            <div className={`wb-editor-canvas-scroll${tool === "change_text" ? " wb-text-edit-canvas-scroll" : ""}`} ref={canvasScrollRef}>
-              <div className="wb-editor-canvas" ref={canvasRef} style={{ width: `${Math.round(zoom * 100)}%`, height: `${Math.round(zoom * 100)}%` }}>
-                <img ref={imageRef} onLoad={updateFrame} src={version.previewUrl} alt={task.title} />
+          <div className="flex min-h-0 min-w-0 flex-col bg-zinc-200">
+            <div data-testid="canvas-scroll" className="relative flex min-h-0 flex-1 items-center-safe justify-center-safe overflow-auto" ref={canvasScrollRef}>
+              <div data-testid="editor-canvas" className="relative grid shrink-0 grid-cols-1 grid-rows-1 place-items-center overflow-hidden [&_canvas]:block" ref={canvasRef} style={{ width: `${Math.round(zoom * 100)}%`, height: `${Math.round(zoom * 100)}%` }}>
+                <img className="h-auto max-h-full w-auto max-w-full object-contain" ref={imageRef} onLoad={updateFrame} src={version.previewUrl} alt={task.title} />
                 <Stage
                   width={frame.width} height={frame.height}
                   style={{ position: "absolute", left: frame.left, top: frame.top, cursor: selectingText ? "crosshair" : undefined, touchAction: selectingText ? "none" : undefined }}
@@ -756,10 +786,10 @@ export function ImageEditorModal({
                   </Layer>
                 </Stage>
                 {tool === "expand" && outpaintSelectionReady && (
-                  <div className="wb-outpaint-overlay">
-                    <div className="wb-outpaint-frame" style={{ aspectRatio: `${outpaintBox.targetWidth} / ${outpaintBox.targetHeight}` }}>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center bg-zinc-200">
+                    <div data-testid="outpaint-frame" className="relative max-h-[76%] w-[min(76%,340px)] rounded-lg border-2 border-dashed border-blue-500 bg-blue-50 shadow-lg" style={{ aspectRatio: `${outpaintBox.targetWidth} / ${outpaintBox.targetHeight}` }}>
                       <div
-                        className="wb-outpaint-origin"
+                        data-testid="outpaint-origin" className="absolute overflow-hidden border-2 border-black bg-white [&_img]:size-full [&_img]:object-cover"
                         style={{
                           left: `${outpaintBox.sourceOffset.left / targetSize.width * 100}%`,
                           top: `${outpaintBox.sourceOffset.top / targetSize.height * 100}%`,
@@ -770,7 +800,7 @@ export function ImageEditorModal({
                         <img src={version.previewUrl} alt="原图锚点" />
                       </div>
                     </div>
-                    <div className="wb-outpaint-caption">
+                    <div className="mt-3 flex items-center gap-2 rounded-full bg-primary px-3 py-1 text-xs text-white">
                       <span>待扩展画幅预览</span>
                       <strong>{targetSize.width} × {targetSize.height}</strong>
                       <small>原图居中</small>
@@ -779,43 +809,43 @@ export function ImageEditorModal({
                 )}
               </div>
             </div>
-            <div className="wb-editor-bottom">
+            <div className="flex flex-wrap items-center justify-center gap-2 border-t bg-card p-2 text-xs [&_button]:rounded-md [&_button]:border [&_button]:px-2 [&_button]:py-1 [&_button:hover]:shadow-sm [&_button[aria-pressed=true]]:bg-primary [&_button[aria-pressed=true]]:text-white">
               <span>{strokes.length ? `已记录 ${strokes.length} 条蒙版笔画` : selectingText ? "在图上拖动，框住要编辑的文字" : tool === "change_text" ? "点击文字框或列表条目定位" : textVisible ? "拖动或缩放虚线框定位文字区域" : "未绘制选区"}</span>
-              <div className="wb-zoom-controls" role="group" aria-label="画布缩放控制">
-                <button type="button" onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))} aria-label="缩小画布">−</button>
-                <button type="button" onClick={() => setZoom(1)} title="重置为 100%">{Math.round(zoom * 100)}%</button>
-                <button type="button" onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))} aria-label="放大画布">+</button>
+              <div className="flex gap-1 font-semibold tabular-nums" role="group" aria-label="画布缩放控制">
+                <button type="button" onClick={() => update("zoom", (z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))} aria-label="缩小画布">−</button>
+                <button type="button" onClick={() => update("zoom", 1)} title="重置为 100%">{Math.round(zoom * 100)}%</button>
+                <button type="button" onClick={() => update("zoom", (z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))} aria-label="放大画布">+</button>
               </div>
               {["inpaint", "erase"].includes(tool) && (
                 <button
                   type="button"
-                  className={holdCompareOriginal ? "is-active" : ""}
-                  onPointerDown={() => setHoldCompareOriginal(true)}
-                  onPointerUp={() => setHoldCompareOriginal(false)}
-                  onPointerLeave={() => setHoldCompareOriginal(false)}
+                  aria-pressed={holdCompareOriginal}
+                  onPointerDown={() => update("holdCompareOriginal", true)}
+                  onPointerUp={() => update("holdCompareOriginal", false)}
+                  onPointerLeave={() => update("holdCompareOriginal", false)}
                   title="按住按钮或空格键临时隐藏蒙版查看原图"
                 >
                   按住看原图
                 </button>
               )}
               {textVisible && (
-                <div className="wb-mask-mode" role="group" aria-label="画布文字预览对比度">
-                  <button type="button" className={previewTone === "dark" ? "is-active" : ""} onClick={() => setPreviewTone("dark")}>深色预览</button>
-                  <button type="button" className={previewTone === "light" ? "is-active" : ""} onClick={() => setPreviewTone("light")}>浅色预览</button>
+                <div className="flex gap-1" role="group" aria-label="画布文字预览对比度">
+                  <button type="button" aria-pressed={previewTone === "dark"} onClick={() => update("previewTone", "dark")}>深色预览</button>
+                  <button type="button" aria-pressed={previewTone === "light"} onClick={() => update("previewTone", "light")}>浅色预览</button>
                 </div>
               )}
               {["inpaint", "erase"].includes(tool) && (
-                <div className="wb-mask-mode" role="group" aria-label="蒙版修正模式">
-                  <button type="button" className={maskMode === "draw" ? "is-active" : ""} onClick={() => setMaskMode("draw")}>绘制选区</button>
-                  <button type="button" className={maskMode === "erase" ? "is-active" : ""} onClick={() => setMaskMode("erase")}>擦除选区</button>
+                <div className="flex gap-1" role="group" aria-label="蒙版修正模式">
+                  <button type="button" aria-pressed={maskMode === "draw"} onClick={() => update("maskMode", "draw")}>绘制选区</button>
+                  <button type="button" aria-pressed={maskMode === "erase"} onClick={() => update("maskMode", "erase")}>擦除选区</button>
                 </div>
               )}
               <button type="button" disabled={!strokes.length} onClick={undo}>撤销</button>
               <button type="button" disabled={!redoStrokes.length} onClick={redo}>重做</button>
-              <button type="button" disabled={!strokes.length} onClick={() => { setStrokes([]); setRedoStrokes([]); }}>清空</button>
+              <button type="button" disabled={!strokes.length} onClick={() => { update("strokes", []); update("redoStrokes", []); }}>清空</button>
             </div>
           </div>
-          <aside className="wb-editor-options">
+          <aside data-testid="editor-options" className="min-h-0 space-y-4 overflow-y-auto border-l p-4 wrap-anywhere [&_label]:grid [&_label]:gap-1.5 [&_textarea]:w-full [&_textarea]:rounded-md [&_textarea]:border [&_textarea]:p-2 [&_textarea:not([rows])]:min-h-28 [&_select]:rounded-md [&_select]:border [&_select]:p-2 [&_input:not([type])]:w-full [&_input:not([type])]:rounded-md [&_input:not([type])]:border [&_input:not([type])]:p-2 [&_input[type=range]]:accent-primary [&_small]:text-muted-foreground [&_button:hover]:underline [&>p]:rounded-md [&>p]:bg-amber-50 [&>p]:p-2 [&>p]:text-xs [&>p]:text-amber-900">
             {["inpaint", "erase", "expand"].includes(tool) && <p role="status">当前模型对选区控制有限</p>}
             {tool === "re_edit" && (
               <>
@@ -824,11 +854,11 @@ export function ImageEditorModal({
                   <textarea
                     value={instruction}
                     disabled={loadingDraft || saving}
-                    onChange={(event) => setInstruction(event.target.value)}
+                    onChange={(event) => update("instruction", event.target.value)}
                     placeholder="输入调整要求（选填，空着将按原提示词重绘）。如：商品向左移动一点，换成浅灰色背景…"
                   />
                 </label>
-                <details className="wb-editor-source-prompt">
+                <details data-testid="source-prompt" className="space-y-2 rounded-lg bg-muted p-3 text-xs [&_summary]:cursor-pointer [&_p]:max-h-56 [&_p]:overflow-y-auto [&_p]:whitespace-pre-wrap">
                   <summary>原提示词</summary>
                   <p>{versionGenerationPrompt(version.promptSnapshot) || "暂无原提示词"}</p>
                 </details>
@@ -836,25 +866,25 @@ export function ImageEditorModal({
             )}
             {tool === "add_text" && (
               <>
-                <div className="wb-editor-option-head">
+                <div className="flex items-center justify-between [&_button]:rounded-md [&_button]:border [&_button]:px-3 [&_button]:py-1">
                   <strong>文字区域</strong>
-                  <button type="button" onClick={() => { setTextOperationId(freshOperationId("add_text")); setText(""); setAddTextPrompt(""); setTextRegion(DEFAULT_EDIT_TEXT_REGION); }}>新建文字框</button>
+                  <button type="button" onClick={() => { update("textOperationId", freshOperationId("add_text")); update("text", ""); update("addTextPrompt", ""); update("textRegion", DEFAULT_EDIT_TEXT_REGION); }}>新建文字框</button>
                 </div>
-                <label>精确文字<input value={text} onChange={(event) => setText(event.target.value)} /></label>
-                <label>添加文字要求<textarea value={addTextPrompt} onChange={(event) => setAddTextPrompt(event.target.value)} placeholder="描述文字的视觉感觉，以及与画面光线、透视的关系" /></label>
+                <label>精确文字<input value={text} onChange={(event) => update("text", event.target.value)} /></label>
+                <label>添加文字要求<textarea value={addTextPrompt} onChange={(event) => update("addTextPrompt", event.target.value)} placeholder="描述文字的视觉感觉，以及与画面光线、透视的关系" /></label>
                 <small>上方浅/深切换仅用于画布定位清晰度，实际视觉风格由“添加文字要求”控制。</small>
-                <button type="button" className="wb-danger-link" disabled={saving} onClick={() => { if (operations.some((item) => item.operationId === textOperationId)) void removeOperation(textOperationId); setTextOperationId(freshOperationId("add_text")); setText(""); }}>删除当前文字框</button>
+                <button type="button" className="text-destructive" disabled={saving} onClick={() => { if (operations.some((item) => item.operationId === textOperationId)) void removeOperation(textOperationId); update("textOperationId", freshOperationId("add_text")); update("text", ""); }}>删除当前文字框</button>
               </>
             )}
             {tool === "change_text" && (
               <>
-                <div className="wb-editor-option-head">
+                <div className="flex items-center justify-between [&_button]:rounded-md [&_button]:border [&_button]:px-3 [&_button]:py-1">
                   <strong>文字列表</strong>
-                  <button type="button" aria-pressed={selectingText} disabled={saving || translating} onClick={() => setSelectingTextRegion((value) => !value)}>
+                  <button type="button" aria-pressed={selectingText} disabled={saving || translating} onClick={() => update("selectingTextRegion", (value) => !value)}>
                     {selectingText ? "取消框选" : "框选补充"}
                   </button>
                 </div>
-                <div className="wb-text-edit-status" role="status">
+                <div className="grid gap-1 text-xs text-muted-foreground empty:hidden" role="status">
                   {capabilities?.ocr === false ? <span>当前未配置多模态识字模型。可以框选补充文字。</span>
                     : checkingCapabilities ? <span>正在检查文字识别能力…</span>
                     : ocrLoading ? <span>正在识别整张图的文字…</span>
@@ -866,8 +896,8 @@ export function ImageEditorModal({
                     )}
                 </div>
                 {textEdits.length > 0 && (
-                  <div className="wb-translate-controls" aria-label="一键翻译">
-                    <select aria-label="翻译目标语言" value={translateLang} disabled={saving || translating} onChange={(event) => setTranslateLang(event.target.value)}>
+                  <div className="grid grid-cols-[96px_1fr] gap-2 [&_button]:rounded-md [&_button]:bg-primary [&_button]:text-white" aria-label="一键翻译">
+                    <select aria-label="翻译目标语言" value={translateLang} disabled={saving || translating} onChange={(event) => update("translateLang", event.target.value)}>
                       {SUPPORTED_OUTPUT_LANGUAGES.map((lang) => (
                         <option key={lang.code} value={lang.value}>{lang.value}</option>
                       ))}
@@ -877,15 +907,15 @@ export function ImageEditorModal({
                     </button>
                   </div>
                 )}
-                <div className="wb-text-edit-list" ref={textEditsListRef}>
+                <div className="grid gap-2" ref={textEditsListRef}>
                   {textEdits.map((row) => {
                     const { operationId, originalText, newText, manual } = row;
                     const selected = selectedTextId === operationId;
                     const deleted = Boolean(originalText.trim()) && newText.trim() === "";
                     const disabled = saving || translating;
                     return (
-                      <div className={`wb-text-edit-row${selected ? " is-active" : ""}`} key={operationId}>
-                        <button type="button" className="wb-text-edit-locate" aria-pressed={selected} onClick={() => selectTextEdit(row, true)}>
+                      <div data-testid="text-edit" data-selected={selected} className="grid min-w-0 gap-2 rounded-lg border p-2 data-[selected=true]:border-primary data-[selected=true]:bg-muted" key={operationId}>
+                        <button type="button" className="text-left font-semibold" aria-pressed={selected} onClick={() => selectTextEdit(row, true)}>
                           {manual ? "手工框选文字" : originalText}
                         </button>
                         {manual && <label>原文字<input disabled={disabled} maxLength={CHANGE_TEXT_MAX_LENGTH} value={originalText} onFocus={() => selectTextEdit(row, true)} onChange={(event) => {
@@ -895,12 +925,12 @@ export function ImageEditorModal({
                         <label>新文字<textarea disabled={disabled} maxLength={CHANGE_TEXT_MAX_LENGTH} rows={1} aria-label={originalText ? `新文字：${originalText}` : "新文字"} value={newText}
                           placeholder={deleted ? "生成时删除这条文字" : undefined}
                           onFocus={() => selectTextEdit(row, true)} onChange={(event) => updateTextEdit(row, { newText: event.target.value })} /></label>
-                        <div className="wb-text-edit-actions">
-                          <button type="button" className="wb-danger-link" disabled={disabled || !originalText.trim() || deleted} onClick={() => updateTextEdit(row, { newText: "" })}>删除</button>
+                        <div className="flex justify-end gap-3 text-xs">
+                          <button type="button" className="text-destructive" disabled={disabled || !originalText.trim() || deleted} onClick={() => updateTextEdit(row, { newText: "" })}>删除</button>
                           <button type="button" disabled={disabled || newText === originalText} onClick={() => updateTextEdit(row, { newText: originalText })}>重置</button>
                           {manual && <button type="button" disabled={disabled} onClick={() => {
-                            setTextEdits((current) => current.filter((item) => item.operationId !== operationId));
-                            if (selected) setSelectedTextId(null);
+                            update("textEdits", (current) => current.filter((item) => item.operationId !== operationId));
+                            if (selected) update("selectedTextId", null);
                             removeSavedTextEdit(operationId);
                           }}>移除框选</button>}
                         </div>
@@ -912,15 +942,15 @@ export function ImageEditorModal({
             )}
             {["inpaint", "erase"].includes(tool) && (
               <>
-                <label>笔刷大小<input type="range" min="12" max="120" value={brush} onChange={(event) => setBrush(Number(event.target.value))} /><output>{brush}px</output></label>
-                <label>边缘羽化<input type="range" min="0" max="40" value={Math.round(feather * 100)} onChange={(event) => setFeather(Number(event.target.value) / 100)} /><output>{Math.round(feather * 100)}%</output></label>
-                {tool === "inpaint" ? <label>重绘要求<textarea value={redrawPrompt} onChange={(event) => setRedrawPrompt(event.target.value)} placeholder="描述选区中要重绘成什么，以及需要保留的画面关系" /></label> : <label>清除要求<textarea value={erasePrompt} onChange={(event) => setErasePrompt(event.target.value)} /></label>}
+                <label>笔刷大小<input type="range" min="12" max="120" value={brush} onChange={(event) => update("brush", Number(event.target.value))} /><output>{brush}px</output></label>
+                <label>边缘羽化<input type="range" min="0" max="40" value={Math.round(feather * 100)} onChange={(event) => update("feather", Number(event.target.value) / 100)} /><output>{Math.round(feather * 100)}%</output></label>
+                {tool === "inpaint" ? <label>重绘要求<textarea value={redrawPrompt} onChange={(event) => update("redrawPrompt", event.target.value)} placeholder="描述选区中要重绘成什么，以及需要保留的画面关系" /></label> : <label>清除要求<textarea value={erasePrompt} onChange={(event) => update("erasePrompt", event.target.value)} /></label>}
               </>
             )}
             {quickDirectives[tool] && (
-              <div className="wb-quick-chips-block">
+              <div className="grid gap-2">
                 <span>电商高频精修指令</span>
-                <div className="wb-quick-chips">
+                <div data-testid="suggestions" className="flex flex-wrap gap-2 text-left text-xs [&_button]:rounded-full [&_button]:border [&_button]:px-3 [&_button]:py-1.5 [&_button:hover]:bg-muted">
                   {quickDirectives[tool].map((phrase) => (
                     <button type="button" key={phrase} onClick={() => appendQuickDirective(phrase)}>+ {phrase}</button>
                   ))}
@@ -929,9 +959,9 @@ export function ImageEditorModal({
             )}
             {tool === "expand" && outpaintReady && (
               <>
-                <label>扩图重点<select value={expand} onChange={(event) => setExpand(event.target.value)}><option value="all">四周</option><option value="horizontal">左右</option><option value="vertical">上下</option><option value="left">左侧</option><option value="right">右侧</option></select></label>
+                <label>扩图重点<select value={expand} onChange={(event) => update("expand", event.target.value)}><option value="all">四周</option><option value="horizontal">左右</option><option value="vertical">上下</option><option value="left">左侧</option><option value="right">右侧</option></select></label>
                 <label>目标比例
-                  <select value={outpaintSelectionReady ? ratio : ""} onChange={(event) => { if (isOutpaintRatio(event.target.value)) setRatio(event.target.value); }}>
+                  <select value={outpaintSelectionReady ? ratio : ""} onChange={(event) => { if (isOutpaintRatio(event.target.value)) update("selectedRatio", event.target.value); }}>
                     {!outpaintSelectionReady && <option value="" disabled>请选择可用比例</option>}
                     {outpaintRatios.map((value) => <option key={value} value={value}>{value}</option>)}
                   </select>
@@ -941,22 +971,22 @@ export function ImageEditorModal({
             )}
             {tool === "regenerate" && <p>再次生成只在当前卡片下新增版本，不创建子卡片。</p>}
             {tool === "restore_product" && (
-              <fieldset className="wb-restore-inputs" disabled={saving || loadingDraft || uploadingRestoreInput}>
+              <fieldset className="grid min-w-0 gap-3 [&_legend]:mb-2 [&_legend]:font-semibold [&_input]:max-w-full [&_input]:file:mr-2 [&_input]:file:rounded-md [&_input]:file:bg-muted [&_input]:file:p-2" disabled={saving || loadingDraft || uploadingRestoreInput}>
                 <legend>商品外观依据</legend>
                 {loadingDraft && <small>正在读取商品原图…</small>}
                 {productInputsError && <small>商品原图读取失败，可以上传依据图。</small>}
                 {!loadingDraft && !productInputsError && !productInputs.length && <small>当前图片没有商品原图，请上传一张依据图。</small>}
                 {productInputs.length > 0 && (
                   <>
-                    <label className="wb-restore-choice">
-                      <input type="radio" name="restore-input" checked={restoreInput === null} onChange={() => { setRestoreInput(null); setEditorError(""); }} />
+                    <label className="flex! cursor-pointer flex-wrap items-center gap-1">
+                      <input type="radio" name="restore-input" checked={restoreInput === null} onChange={() => { update("restoreInput", null); setEditorError(""); }} />
                       使用全部商品原图
                     </label>
-                    <div className="wb-restore-grid">
+                    <div data-testid="restore-inputs" className="grid grid-cols-3 gap-2 [&_img]:aspect-square [&_img]:w-full [&_img]:rounded-md [&_img]:bg-muted [&_img]:object-contain">
                       {productInputs.map(({ objectKey, thumbnailUrl }, index) => (
-                        <label className="wb-restore-choice" key={objectKey}>
+                        <label className="flex! cursor-pointer flex-wrap items-center gap-1" key={objectKey}>
                           <img src={thumbnailUrl} alt="" />
-                          <input type="radio" name="restore-input" checked={restoreInput === objectKey} onChange={() => { setRestoreInput(objectKey); setEditorError(""); }} />
+                          <input type="radio" name="restore-input" checked={restoreInput === objectKey} onChange={() => { update("restoreInput", objectKey); setEditorError(""); }} />
                           原图 {index + 1}
                         </label>
                       ))}
@@ -964,7 +994,7 @@ export function ImageEditorModal({
                   </>
                 )}
                 {restoreInput && !productInputs.some((input) => input.objectKey === restoreInput) && (
-                  <div className="wb-restore-uploaded">
+                  <div className="flex items-center gap-2 [&_img]:size-16 [&_img]:object-contain">
                     <img src={suiteApi.imageEditRestoreInputThumbnail(task.id, version.id, restoreInput)} alt="已上传的商品外观依据图" />
                     <span>已选上传图</span>
                   </div>
@@ -980,27 +1010,27 @@ export function ImageEditorModal({
                 <small>PNG、JPG 或 WebP，最大 10 MB</small>
               </fieldset>
             )}
-            {tool !== "change_text" && <div className="wb-editor-operations">
+            {tool !== "change_text" && <div className="space-y-2 [&>div]:flex [&>div]:items-center [&>div]:gap-2 [&>div]:rounded-lg [&>div]:bg-muted [&>div]:p-2 [&_button:last-child]:shrink-0 [&_button:last-child]:text-destructive">
               {activeOperations.map((item) => (
                 <div key={item.operationId}>
-                  <button type="button" className="wb-operation-edit" disabled={saving} onClick={() => switchTool(editorToolFor(item.type), item)}>{item.summary}</button>
+                  <button type="button" className="mr-auto text-left" disabled={saving} onClick={() => switchTool(editorToolFor(item.type), item)}>{item.summary}</button>
                   <button type="button" disabled={saving} onClick={() => void removeOperation(item.operationId)}>移除</button>
                 </div>
               ))}
             </div>}
           </aside>
-          <footer className="wb-editor-footer">
+          <footer className="sticky bottom-0 col-span-3 flex flex-wrap items-center justify-end gap-3 border-t bg-card px-5 py-3 [&_span]:mr-auto [&_strong]:max-w-[50%] [&_strong]:wrap-anywhere [&_strong]:text-destructive [&_button]:rounded-md [&_button]:border [&_button]:px-3 [&_button]:py-1.5">
             <span>{tool === "change_text" ? `已修改 ${textChanges.length} 条` : `已加入对话 ${activeOperations.length} 项`}</span>
             {tool === "change_text" && textEditLimitError && <strong role="alert">{textEditLimitError}</strong>}
             {editorError && <strong role="alert"><ModelSettingsMessage message={editorError} /></strong>}
             <button type="button" onClick={onClose}>取消</button>
             {activeOperationType && activeOperationType !== "change_text" && activeOperationType !== "restore_product" && <button type="button" disabled={saving || loadingDraft || !capabilityReady} onClick={() => void addOperation()}>{saving ? "保存中…" : activeOperations.some((item) => item.operationId === operationFor(activeOperationType).operationId) ? "更新对话操作" : "添加到对话"}</button>}
             {tool === "regenerate" ? (
-              <button type="button" className="wb-primary-action" disabled={saving || !capabilityReady} onClick={() => { setSaving(true); onRegenerate().then(onClose).catch((errorValue) => setEditorError(errorValue instanceof Error ? errorValue.message : "再次生成失败")).finally(() => setSaving(false)); }}>{saving ? "提交中…" : "再次生成当前版本"}</button>
+              <button type="button" className={buttonVariants({ size: "sm" })} disabled={saving || !capabilityReady} onClick={() => { setSaving(true); regenerate().then(onClose).catch((errorValue) => setEditorError(errorValue instanceof Error ? errorValue.message : "再次生成失败")).finally(() => setSaving(false)); }}>{saving ? "提交中…" : "再次生成当前版本"}</button>
             ) : (
               <button
                 type="button"
-                className="wb-primary-action"
+                className={buttonVariants({ size: "sm" })}
                 disabled={saving || loadingDraft || !capabilityReady
                   || (tool === "change_text" && (!textChanges.length || translating || Boolean(textEditLimitError)))
                   || (tool === "restore_product" && (uploadingRestoreInput || (!restoreInput && !productInputs.length)))}
@@ -1011,7 +1041,6 @@ export function ImageEditorModal({
             )}
           </footer>
         </div>
-      </section>
-    </div>
+    </Modal>
   );
 }

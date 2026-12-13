@@ -2,7 +2,9 @@ import { useLayoutEffect, useRef, type HTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { Dialog, DialogContent } from "../shadcn/dialog";
 import { Sheet, SheetContent } from "../shadcn/sheet";
-import "./ui.css";
+import { cn } from "../../lib/utils";
+
+const widths = { sm: "max-w-[440px]", md: "max-w-[640px]", lg: "max-w-[960px]", xl: "max-w-[1250px]" };
 
 type DialogName = { "aria-label": string } | { "aria-labelledby": string };
 
@@ -51,7 +53,7 @@ export function ModalFrame({
           aria-modal="true"
           aria-label={label}
           aria-labelledby={labelledBy}
-          className={`pa-modal-backdrop ${backdropClassName}`.trim()}
+          className={cn("fixed inset-0 m-0 size-full max-h-none max-w-none grid-rows-[minmax(0,1fr)] grid-cols-[minmax(0,1fr)] place-items-center bg-black/45 p-4 text-foreground open:grid backdrop:bg-transparent", backdropClassName)}
           onCancel={(event) => {
             event.preventDefault();
             if (!dismissDisabled && event.target === event.currentTarget) onClose();
@@ -68,7 +70,7 @@ export function ModalFrame({
           }}
         >
           <Panel {...panelProps} aria-labelledby={panelProps.role === "alertdialog" ? labelledBy : undefined}
-            className={`pa-modal pa-modal-${size} ${className}`.trim()}>
+            className={cn("max-h-full w-full overflow-auto rounded-xl bg-card shadow-lg", widths[size], className)}>
             {children}
           </Panel>
         </dialog>

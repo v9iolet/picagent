@@ -355,7 +355,7 @@ test("A+ 选卡出图后可改字并更新交付图和长图，生成记录可�
   await heroCard.getByRole("button", { name: "AI 改字", exact: true }).click();
   const replacement = editor.getByLabel("新文字：Original headline", { exact: true });
   await replacement.waitFor();
-  assert.equal(await editor.locator(".wb-editor-canvas img").getAttribute("src"), sourceUrl);
+  assert.equal(await editor.locator("[data-testid=editor-canvas] img").getAttribute("src"), sourceUrl);
   const sourceBytes = await (await page.request.get(url(sourceUrl))).body();
   assert.equal(ocrCalls.length, 1);
   assert.deepEqual(ocrCalls[0].bytes, sourceBytes);

@@ -73,10 +73,10 @@ test("ProductLibraryPage full lifecycle: clean layout + InfoTip, flat form + on-
 
   // 1. Visit /products and verify navigation placement, removed clutter copy, & left status InfoTip
   await page.goto(`${baseUrl}/products`, { waitUntil: "networkidle" });
-  const navLabels = await page.locator(".pa-rail-item span").allInnerTexts();
+  const navLabels = await page.locator("[aria-label=主导航] a span").allInnerTexts();
   assert.deepEqual(navLabels, ["首页", "创建", "商品库", "图片库", "模板库", "配置"]);
-  await page.locator('.pa-rail-item.is-active[href="/products"]').waitFor({ state: "visible" });
-  assert.match(await page.locator(".pa-breadcrumbs").innerText(), /商品库/);
+  await page.locator('[aria-label=主导航] a[aria-current=page][href="/products"]').waitFor({ state: "visible" });
+  assert.match(await page.locator("[aria-label=面包屑]").innerText(), /商品库/);
   assert.equal(await page.locator(".style-filter-note").count(), 0, "Legacy .style-filter-note must be removed");
   assert.equal(await page.locator(".style-boundary").count(), 0, "Redundant count banner must be removed");
 
@@ -368,7 +368,7 @@ test("ProductLibraryPage full lifecycle: clean layout + InfoTip, flat form + on-
   await page.getByRole("button", { name: "AI 建档" }).click();
   await page.waitForFunction(() => window.location.pathname === "/");
   await page.getByRole("heading", { name: "新品信息建档", exact: true }).waitFor({ state: "visible" });
-  await page.locator('.pa-rail-item.is-active[href="/"]').waitFor({ state: "visible" });
+  await page.locator('[aria-label=主导航] a[aria-current=page][href="/"]').waitFor({ state: "visible" });
 
   assert.deepEqual(pageErrors, [], `Expected no uncaught page errors, got: ${pageErrors.join("; ")}`);
 });
