@@ -4,7 +4,7 @@ import { GptImageProvider } from "../providers/gpt-image-provider.js";
 import { DashScopeLlmClient } from "../providers/dashscope-llm-client.js";
 import type { StudioDependencies } from "../app-dependencies.js";
 
-export function createModelResolvers(deps: StudioDependencies) {
+export function createModelResolvers(deps: Pick<StudioDependencies, "modelSettings" | "provider" | "llmClient">) {
   const resolveModel = (capability: ModelCapability) => deps.modelSettings?.resolve(capability);
   const useInjectedProvider = () => !deps.modelSettings || getCurrentActor().kind === "offline_test";
   const resolveImage = async () => {

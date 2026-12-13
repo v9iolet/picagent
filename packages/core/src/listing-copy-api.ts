@@ -1,4 +1,8 @@
-import { runAsWorkspaceOwner } from "./auth/request-actor.js";
+import { workspaceOwnerId } from "./auth/request-actor.js";
+import { listingGenerationKey, listingOperations, type ListingGenerationDependencies } from "./listing-copy-generation.js";
+import { InlineTestQueueAdapter } from "./queue/inline.js";
+import type { QueueRuntime } from "./queue/runtime.js";
+import { currentRequestId } from "./observability.js";
 import { isUuid } from "./http/validators.js";
 import { LISTING_CONFIG_FIELDS, type ListingConfigInput } from "@picagent/shared/listing-config";
 import {
@@ -11,20 +15,13 @@ import { now, ok, type AppResponse } from "./api-response.js";
 import { processImage } from "./image.js";
 import {
   ListingError,
-  normalizeListingModelOutput,
   validateContent,
   type ListingImage,
   type ListingJob,
-  type ListingRepository,
-  type ListingVersion,
 } from "./listing-copy.js";
 import type {
-  LlmClient,
   PipelineRepository,
   PlanRepository,
-  PlatformRepository,
-  PromptRepository,
-  StorageAdapter,
   SuiteRepository,
 } from "./types.js";
 
@@ -72,111 +69,31 @@ function copySuiteImageReference(i: ListingImage): ListingImage {
   const { id, ordinal, originalObjectKey, thumbnailObjectKey, mimeType, width, height, sha256, originalFilename } = i;
   return { id, ordinal, originalObjectKey, thumbnailObjectKey, mimeType, width, height, sha256, originalFilename };
 }
-export function createListingCopyApi(deps: {
-  jobs: ListingRepository;
+export function createListingCopyApi(deps: ListingGenerationDependencies & {
+  queue?: QueueRuntime;
   suites: SuiteRepository;
   pipelines: PipelineRepository;
   plans?: PlanRepository;
-  storage: StorageAdapter;
-  prompts?: PromptRepository;
-  platforms?: PlatformRepository;
-  vision: () => Promise<LlmClient | undefined>;
 }) {
-  async function saveListingJob(job: ListingJob, old: ListingJob | null) {
-    job.revision = (old?.revision ?? 0) + 1;
-    job.updatedAt = now();
-    if (!(await deps.jobs.save(job, old))) throw conflict();
-    return job;
-  }
-  async function loadListingRules(platform: string) {
-    const profile = platform && (await deps.platforms?.find(platform));
-    if (!profile) throw new ListingError("PLATFORM_NOT_FOUND");
-    const rules = profile.listingCopyRules;
-    if (
-      !rules ||
-      !Number.isInteger(rules.titleMaxLength) ||
-      rules.titleMaxLength < 1 ||
-      !Number.isInteger(rules.maxBulletPoints) ||
-      rules.maxBulletPoints < 0 ||
-      typeof rules.supportsSearchTerms !== "boolean" ||
-      !Array.isArray(rules.forbiddenWords) ||
-      !rules.forbiddenWords.every((w) => typeof w === "string")
-    )
-      throw new ListingError("LISTING_RULES_NOT_CONFIGURED");
-    return rules;
-  }
-  async function generateListingVersion(job: ListingJob) {
-    let stage = "准备生成输入";
-    try {
-      const rules = await loadListingRules(job.platform);
-      const listed = (await deps.prompts?.listPublished("listing_copy"))?.find((t) => t.code === "general.listing-copy");
-      const template = listed && (await deps.prompts?.getPublishedVersion(listed.templateVersionId, "listing_copy"));
-      if (!template) throw new ListingError("LISTING_TEMPLATE_NOT_PUBLISHED");
-      const llm = await deps.vision();
-      if (!llm) throw new ListingError("LLM_NOT_CONFIGURED");
-      const visionImages = await Promise.all(
-        job.inputImages.map(async (i) => {
-          const object = await deps.storage.get(i.originalObjectKey);
-          if (!object) throw new ListingError("INPUT_OBJECT_NOT_FOUND");
-          return {
-            id: i.id,
-            sourceKind: "original" as const,
-            sourceVersionId: null,
-            mimeType: i.mimeType,
-            bytes: object.bytes,
-          };
-        }),
-      );
-      const input = {
-        platform: job.platform,
-        target_market: job.targetMarket,
-        output_language: job.outputLanguage,
-        selling_points: job.input.sellingPoints,
-        listing_copy_rules: rules,
-        image_ids: visionImages.map((i) => i.id),
-      };
-      stage = "调用文案模型";
-      const output = await llm.generatePlan({
-        flow: "listing-copy",
-        requestId: randomUUID(),
-        templateVersionId: template.templateVersionId,
-        templateBody: template.body,
-        userPromptTemplate: template.userPromptTemplate,
-        dynamicInput: input,
-        humanInput: {},
-        chunks: [],
-        inputImageIds: input.image_ids,
-        baseVersionIds: [],
-        visionImages,
-      });
-      stage = "校验模型输出";
-      const content = validateContent(normalizeListingModelOutput(output, rules), rules);
-      const version: ListingVersion = {
-        id: randomUUID(),
-        versionNumber: job.versions.length + 1,
-        content,
-        createdAt: now(),
-        promptSnapshot: {
-          templateVersionId: template.templateVersionId,
-          templateCode: template.code,
-          templateVersionNo: template.versionNo,
-          input: { ...input, images: job.inputImages.map((i) => ({ id: i.id, sha256: i.sha256 })) },
-          model: { name: llm.provider, model: llm.model, isFake: llm.isFake, channel: llm.channel },
-        },
-      };
-      stage = "保存生成结果";
-      await saveListingJob({ ...job, status: "succeeded", versions: [...job.versions, version] }, job);
-    } catch (e) {
-      const errorCode = e instanceof ListingError ? e.message : "LISTING_GENERATION_FAILED";
-      console.error(`[listing-copy] jobId=${job.id} errorCode=${errorCode} reason=${stage}失败`);
-      await saveListingJob({ ...job, status: "failed", errorCode }, job);
-    }
-  }
+  const queue = deps.queue ?? new InlineTestQueueAdapter();
+  const { saveListingJob, loadListingRules, register } = listingOperations(deps);
+  register(queue);
+
   async function startListingGeneration(job: ListingJob, old: ListingJob | null) {
     if (!job.inputImages.length) throw new ListingError("INPUT_IMAGES_REQUIRED");
     const running = await saveListingJob({ ...job, status: "running", errorCode: null }, old);
-    void runAsWorkspaceOwner(() => generateListingVersion(running)).catch(() => console.error("Could not persist listing copy result", running.id));
-    return ok(running, 202);
+    const requestId = currentRequestId() ?? randomUUID();
+    try {
+      await queue.enqueue("llm-plan", "listing-copy", {
+        jobId: running.id, versionId: randomUUID(), ownerUserId: workspaceOwnerId(),
+        idempotencyKey: listingGenerationKey(running.id, running.revision), requestId,
+      });
+    } catch {
+      const errorCode = "LISTING_ENQUEUE_FAILED";
+      await saveListingJob({ ...running, status: "failed", errorCode }, running);
+      throw new ListingError(errorCode, 503);
+    }
+    return { status: 202, body: { data: running, requestId } };
   }
   // Claim the run ID before interpreting inherited data. A bad historical field must
   // leave a visible, retryable result rather than disappearing from studio-state.

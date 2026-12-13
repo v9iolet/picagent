@@ -16,7 +16,8 @@
     "test": "tsx --conditions=development --test --test-concurrency=4 tests/*.test.ts",
     "test:ticket05": "tsx --conditions=development --test tests/ticket05.contract.test.ts tests/ticket05.input.test.ts",
     "test:ticket02": "tsx --conditions=development --test tests/suite-input-images.contract.test.ts tests/multipart-encoding.test.ts",
-    "test:pg": "PG_CONTRACT_TEST=1 PLATFORM_MIGRATION_TEST=1 tsx --conditions=development --env-file-if-exists=.env --test tests/pg-migrations.contract.test.ts tests/suite-platform-background.contract.test.ts tests/auth-pg.contract.test.ts",
+    "test:redis": "tsx --conditions=development --test tests/queue-bullmq.contract.test.ts",
+    "test:pg": "PG_CONTRACT_TEST=1 PLATFORM_MIGRATION_TEST=1 tsx --conditions=development --env-file-if-exists=.env --test tests/pg-migrations.contract.test.ts tests/suite-platform-background.contract.test.ts tests/auth-pg.contract.test.ts tests/drizzle.contract.test.ts",
     "test:e2e": "pnpm build && tsx --conditions=development --test --test-concurrency=2 tests/browser-*.mjs",
     "start": "node apps/api/dist/index.js",
     "build:server": "tsc -b apps/api apps/worker",
@@ -25,6 +26,7 @@
     "typecheck": "tsc -b --pretty false"
   },
   "devDependencies": {
+    "@opentelemetry/api": "1.9.0",
     "@picagent/api": "workspace:*",
     "@picagent/core": "workspace:*",
     "@picagent/shared": "workspace:*",
@@ -33,6 +35,8 @@
     "@types/pg": "8.23.1",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.4",
+    "drizzle-orm": "0.45.4",
+    "ioredis": "5.11.1",
     "minio": "8.0.7",
     "pg": "8.23.0",
     "playwright": "1.62.1",

@@ -102,8 +102,8 @@ function createBusinessApp(deps: StudioDependencies) {
     previewReverseReference: (id, ref, kind, headers) => preview(`/api/reverse-plans/${id}/references/${ref}/preview/${kind ?? "thumbnail"}`, headers),
     previewReplicaReference: (id, ref, kind, headers) => preview(`/api/replicas/${id}/references/${ref}/preview/${kind ?? "thumbnail"}`, headers),
   };
-  const fastify: ReturnType<typeof buildHost> = buildHost(deps, { helpers, usage, dispatchHttp, services, viral, upload });
-  return { helpers, fastify, guarded, dispatchHttp, dispatchBusinessRequest };
+  const fastify: ReturnType<typeof buildHost> = buildHost(deps, { helpers, usage, queue: services.queue, dispatchHttp, services, viral, upload });
+  return { helpers, fastify, queue: services.queue, guarded, dispatchHttp, dispatchBusinessRequest };
 }
 
 export function createFastifyApp(deps: StudioDependencies) {

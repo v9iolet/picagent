@@ -618,6 +618,24 @@ test("027 accepts image ordinals 1 through 6 and rolls back jobs with out-of-ran
   });
 });
 
+test("BullMQ recovery preserves pending listings and reconciles only old orphaned revisions", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const jobs = new PostgresListingRepository(pool);
+    const active: ListingJob = { ...listingJob(), status: "running", revision: 2, updatedAt: "2020-01-01T00:00:00.000Z" };
+    const orphan = { ...active, id: randomUUID() };
+    const recent = { ...active, id: randomUUID(), updatedAt: new Date().toISOString() };
+    for (const job of [active, orphan, recent]) assert.ok(await jobs.save(job, null));
+    await runMigrations(pool, { recoverStaleAttempts: true, listingPending: async (id, revision) => {
+      assert.equal(revision, 2);
+      assert.notEqual(id, recent.id);
+      return id === active.id;
+    } });
+    assert.equal((await jobs.summary(active.id))?.status, "running");
+    assert.equal((await jobs.summary(recent.id))?.status, "running");
+    assert.equal((await jobs.summary(orphan.id))?.errorCode, "LISTING_GENERATION_INTERRUPTED");
+  });
+});
+
 test("startup recovery fails running pipelines and listing jobs and increments the listing revision", { skip }, async () => {
   await withMigratedSchemas(async ({ pool }) => {
     const { id: suiteId } = await new PostgresSuiteRepository(pool).createSuite("PG recovery fixture");

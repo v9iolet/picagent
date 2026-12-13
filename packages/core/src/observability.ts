@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { context, propagation, trace } from "@opentelemetry/api";
 import { LangfuseSpanProcessor } from "@langfuse/otel";
 import { startObservation, type LangfuseObservation } from "@langfuse/tracing";
 import { PrometheusExporter } from "@opentelemetry/exporter-prometheus";
@@ -15,7 +17,7 @@ const noopObservation: Observation = {
 
 let enabled = false;
 let captureContent = false;
-let processor: LangfuseSpanProcessor | undefined;
+let tracerProvider: NodeTracerProvider | undefined;
 let meterProvider: MeterProvider | undefined;
 let metrics: ReturnType<typeof createMetrics> | undefined;
 
@@ -41,22 +43,35 @@ function createMetrics() {
   };
 }
 
-export function initializeObservability(): void {
+const requestIds = new AsyncLocalStorage<string>();
+export function currentRequestId() { return requestIds.getStore(); }
+
+export function runWithRequestTrace(id: string, headers: Record<string, unknown>, run: (end: () => void) => void) {
+  const parent = propagation.extract(context.active(), {
+    traceparent: headers.traceparent, tracestate: headers.tracestate,
+  });
+  return requestIds.run(id, () => trace.getTracer("picagent").startActiveSpan("api.request", {
+    attributes: { "request.id": id },
+  }, parent, span => run(() => span.end())));
+}
+
+export function initializeObservability(metricsPort?: number | null): void {
   captureContent = boolEnv("OBSERVABILITY_CAPTURE_CONTENT", false);
   const hasLangfuseKeys = Boolean(process.env.LANGFUSE_PUBLIC_KEY?.trim() && process.env.LANGFUSE_SECRET_KEY?.trim());
   enabled = boolEnv("OBSERVABILITY_ENABLED", hasLangfuseKeys);
-  if (enabled && hasLangfuseKeys) {
-    processor = new LangfuseSpanProcessor({
+  const processor = enabled && hasLangfuseKeys
+    ? new LangfuseSpanProcessor({
       exportMode: "immediate",
       ...(process.env.LANGFUSE_BASE_URL?.trim() ? { baseUrl: process.env.LANGFUSE_BASE_URL.trim() } : {}),
-    });
-    const tracerProvider = new NodeTracerProvider({ spanProcessors: [processor] });
-    tracerProvider.register();
-  }
-  if (boolEnv("OBSERVABILITY_METRICS_ENABLED", true)) {
+    })
+    : undefined;
+  // API and worker must propagate W3C context even when no Langfuse exporter is configured.
+  tracerProvider = new NodeTracerProvider({ spanProcessors: processor ? [processor] : [] });
+  tracerProvider.register();
+  if (metricsPort !== null && boolEnv("OBSERVABILITY_METRICS_ENABLED", true)) {
     const exporter = new PrometheusExporter({
       host: process.env.OBSERVABILITY_METRICS_HOST?.trim() || "0.0.0.0",
-      port: Number(process.env.OBSERVABILITY_METRICS_PORT?.trim() || 9464),
+      port: metricsPort ?? Number(process.env.OBSERVABILITY_METRICS_PORT?.trim() || 9464),
       endpoint: "/metrics",
     });
     meterProvider = new MeterProvider({ readers: [exporter] });
@@ -133,5 +148,5 @@ export function logObservation(event: string, fields: Attributes = {}): void {
 }
 
 export async function shutdownObservability(): Promise<void> {
-  await Promise.allSettled([processor?.forceFlush(), meterProvider?.shutdown()]);
+  await Promise.allSettled([tracerProvider?.shutdown(), meterProvider?.shutdown()]);
 }
