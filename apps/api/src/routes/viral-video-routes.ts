@@ -1,9 +1,12 @@
+import { VIRAL_BATCH_BODY_MAX_BYTES } from "../request-body-limit.js";
 import { workspaceOwnerId } from "@picagent/core/auth/request-actor";
 import { randomUUID } from "node:crypto";
 import { fail } from "@picagent/core/api-errors";
 import { asRecord, now, ok, type AppResponse } from "@picagent/core/api-response";
-import type { RouteContext, Router } from "../http/router.js";
-import { previewStorageObject, binaryResponse } from "@picagent/core/http/binary-response";
+import type { FastifyInstance } from "fastify";
+import { input, respond, type CreationContext } from "../http/creation.js";
+import * as schemas from "@picagent/shared/creation-schemas";
+import { previewStorageObject } from "@picagent/core/http/binary-response";
 import { storageRangeResponse } from "../http/storage-range.js";
 import { isUuid } from "@picagent/core/http/validators";
 import type { ViralVersion } from "@picagent/core/repositories/viral-video-repository";
@@ -11,14 +14,14 @@ import type { StudioServices } from "@picagent/core/services/studio-services";
 import type { SuitePipelineRun } from "@picagent/core/types";
 import { BatchError, prepareBatch, resolveVideoReferences, requiredObject, videoChannel } from "@picagent/core/viral-video/batch-input";
 import { createViralPipeline } from "@picagent/core/viral-video/pipeline";
-import { createZipBuffer, type ZipEntryInput } from "@picagent/core/zip";
+import { zipResponse, type ZipEntryInput } from "@picagent/core/zip";
 
 const base = "/api/viral-video";
 const item = base + "/:suiteId";
 const card = item + "/tasks/:taskId";
 
-function guarded(handler: (ctx: RouteContext) => Promise<AppResponse>) {
-  return async (ctx: RouteContext) => {
+function guarded(handler: (ctx: CreationContext) => Promise<AppResponse>) {
+  return async (ctx: CreationContext) => {
     try { return await handler(ctx); }
     catch (err) {
       if (err instanceof BatchError) return fail(err.code, err.status, err.message);
@@ -33,8 +36,7 @@ function manifestValue(key: string, value: unknown) {
   return value;
 }
 
-export function registerViralVideoRoutes(router: Router, s: StudioServices) {
-  const pipeline = createViralPipeline(s);
+export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices, pipeline: ReturnType<typeof createViralPipeline>) {
   const { deps, viralVideoRepository: repo, pipelineRepository: runs } = s;
   async function load(id: string) {
     const suite = isUuid(id) && await deps.repository.getSuite(id);
@@ -57,7 +59,7 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
         thumbnailPreviewUrl: prefix + "/product-images/" + img.id + "/thumbnail" })), tasks };
   }
 
-  router.post(base, guarded(async ctx => {
+  app.post(base, { bodyLimit: VIRAL_BATCH_BODY_MAX_BYTES, ...input(schemas.videoBatchSchema.partial(), { images: "INVALID_PRODUCT_IMAGES", productImages: "INVALID_PRODUCT_IMAGES", _: "INVALID_VIDEO_FORM" }) }, respond(guarded(async ctx => {
     const key = ctx.idempotencyKey?.trim() || randomUUID();
     const references = await resolveVideoReferences(s, asRecord(ctx.body));
     const existing = await deps.repository.findViralSuiteByIdempotencyKey(key);
@@ -79,24 +81,24 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
     } finally {
       await Promise.allSettled(discard.map(key => deps.storage.delete(key)));
     }
-  }));
-  router.get(item, guarded(async ({ params }) => ok(await state(params.suiteId))));
-  router.get(item + "/creator-thumbnail", guarded(async ({ params }) => {
+  })));
+  app.get(item, respond(guarded(async ({ params }) => ok(await state(params.suiteId)))));
+  app.get(item + "/creator-thumbnail", respond(guarded(async ({ params }) => {
     const { batch } = await load(params.suiteId);
     const key = batch.creatorSnapshot?.thumbnailObjectKey ?? batch.creatorSnapshot?.objectKey;
     return typeof key === "string" ? previewStorageObject(deps.storage, key) : fail("NOT_FOUND", 404);
-  }));
-  router.get(item + "/product-images/:imageId/:kind", guarded(async ({ params: p }) => {
+  })));
+  app.get(item + "/product-images/:imageId/:kind", respond(guarded(async ({ params: p }) => {
     await load(p.suiteId);
     const img = (await repo.listProductImages(p.suiteId)).find(i => i.id === p.imageId);
     if (!img || !["original", "thumbnail"].includes(p.kind)) return fail("NOT_FOUND", 404);
     return previewStorageObject(deps.storage, p.kind === "original" ? img.objectKey : img.thumbnailObjectKey);
-  }));
+  })));
   async function versions(suiteId: string, taskId: string) {
     if (!(await repo.listTasks(suiteId)).some(t => t.id === taskId)) throw new BatchError("NOT_FOUND", "任务卡不存在", 404);
     return repo.listVersions(taskId);
   }
-  router.get(card + "/versions/:versionId/video", guarded(async ({ params: p, headers, query }) => {
+  app.get(card + "/versions/:versionId/video", respond(guarded(async ({ params: p, headers, query }) => {
     await load(p.suiteId);
     const v = (await versions(p.suiteId, p.taskId)).find(v => v.id === p.versionId);
     if (!v?.videoObjectKey || v.status !== "completed") return fail("NOT_FOUND", 404);
@@ -105,8 +107,8 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
       res.headers!["content-disposition"] = 'attachment; filename="video-v' + v.versionNo + (v.mimeType === "video/quicktime" ? '.mov"' : '.mp4"');
     }
     return res;
-  }));
-  router.post(item + "/retry-script", guarded(async ({ params }) => {
+  })));
+  app.post(item + "/retry-script", respond(guarded(async ({ params }) => {
     const { batch, run } = await load(params.suiteId);
     if (run.status !== "failed" || run.currentPhase !== "viral_scripting" || (await repo.listTasks(batch.suiteId)).length) return fail("INVALID_SCRIPT_RETRY", 409);
     if (!await deps.modelSettings?.resolve("vision")) return fail("VISION_MODEL_NOT_CONFIGURED", 503);
@@ -115,8 +117,8 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
     if (!next) return fail("INVALID_SCRIPT_RETRY", 409);
     pipeline.startScript(batch, next, channel);
     return ok(next, 202);
-  }));
-  router.post(card + "/sync", guarded(async ({ params: p }) => {
+  })));
+  app.post(card + "/sync", respond(guarded(async ({ params: p }) => {
     await load(p.suiteId);
     const rows = await versions(p.suiteId, p.taskId);
     const prev = rows.at(-1);
@@ -132,9 +134,9 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
     if (!await repo.reopenVersionForSync(reopened, runs)) return fail("INVALID_VIDEO_SYNC", 409, "请检查最新版本状态后再试");
     pipeline.sync(reopened, channel);
     return ok(reopened, 202);
-  }));
+  })));
   for (const action of ["retry", "regenerate"]) {
-    router.post(card + "/" + action, guarded(async ({ params: p, body }) => {
+    app.post(card + "/" + action, action === "retry" ? {} : input(schemas.videoRegenerateSchema, "INVALID_VIDEO_PROMPT"), respond(guarded(async ({ params: p, body }) => {
       const { batch } = await load(p.suiteId);
       const rows = await versions(p.suiteId, p.taskId);
       const prev = rows.at(-1);
@@ -150,9 +152,9 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
       if (!await repo.beginNextVersion(next, runs)) return fail("INVALID_VIDEO_RETRY", 409);
       pipeline.enqueue(batch, next, channel);
       return ok(next, 202);
-    }));
+    })));
   }
-  router.patch(card + "/current-version", guarded(async ({ params: p, body }) => {
+  app.patch(card + "/current-version", input(schemas.videoVersionSchema, "INVALID_CURRENT_VERSION"), respond(guarded(async ({ params: p, body }) => {
     await load(p.suiteId);
     const id = asRecord(body).versionId;
     const version = (await versions(p.suiteId, p.taskId)).find(v => v.id === id);
@@ -160,8 +162,8 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
     if (version?.status !== "completed" ||
         typeof id !== "string" || !await repo.setCurrentVersion(p.taskId, id)) return fail("INVALID_CURRENT_VERSION", 400);
     return ok({ currentVersionId: id });
-  }));
-  router.get(item + "/export.zip", guarded(async ({ params }) => {
+  })));
+  app.get(item + "/export.zip", respond(guarded(async ({ params }) => {
     const view = await state(params.suiteId);
     if (!view.completedCount) return fail("NO_COMPLETED_VIDEOS", 400, "批次中还没有可导出的视频");
     const entries: ZipEntryInput[] = [];
@@ -181,7 +183,6 @@ export function registerViralVideoRoutes(router: Router, s: StudioServices) {
     if (copy.length) entries.push({ name: "post-copy.txt", data: Buffer.from(copy.join("\n\n")) });
     const { run: _run, ...manifest } = view;
     entries.push({ name: "manifest.json", data: Buffer.from(JSON.stringify({ ...manifest, tasks }, manifestValue, 2)) });
-    return binaryResponse(createZipBuffer(entries), "application/zip", { "content-disposition": 'attachment; filename="viral-videos.zip"' });
-  }));
-  return pipeline;
+    return zipResponse(entries, { "content-disposition": 'attachment; filename="viral-videos.zip"' });
+  })));
 }

@@ -1,20 +1,20 @@
 import { randomUUID } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import cookie from "@fastify/cookie";
-import multipart from "@fastify/multipart";
+import { registerCreationRoutes, type CreationOptions } from "../routes/creation-routes.js";
+import { PipelineRequest } from "./compatibility.js";
 import rateLimit from "@fastify/rate-limit";
 import swagger from "@fastify/swagger";
 import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from "fastify-type-provider-zod";
 import { workspacePath } from "@picagent/core/workspace-path";
-import { resolveRequestActor, runWithRequestActor, type RequestActor } from "@picagent/core/auth/request-actor";
+import { getCurrentActor, resolveRequestActor, runWithRequestActor, type RequestActor } from "@picagent/core/auth/request-actor";
 import { isLoopbackProxy, trustProxyFromEnv, type RequestHeaders } from "@picagent/core/auth/request-meta";
 import type { ReadMemoryUsage } from "@picagent/core/auth/types";
 import { errorMessages } from "@picagent/core/api-errors";
 import type { AppResponse } from "@picagent/core/api-response";
 import type { StudioDependencies } from "@picagent/core/app-dependencies";
 import { AuthError } from "@picagent/core/errors/auth";
-import { DEFAULT_REQUEST_BODY_MAX_BYTES, bridgedLargeBodyRoutes } from "../request-body-limit.js";
-import type { StudioServices } from "@picagent/core/services/studio-services";
+import { DEFAULT_REQUEST_BODY_MAX_BYTES } from "../request-body-limit.js";
 import { registerProductCardRoutes } from "../routes/product-card-routes.js";
 import { registerProductOnboardingRoutes } from "../routes/product-onboarding-routes.js";
 import { registerModelSettingsRoutes } from "../routes/model-settings-routes.js";
@@ -28,8 +28,7 @@ import { requireRouteAccess } from "./request-access.js";
 import { decodeParam, isApiPathname } from "./router.js";
 import { errorHandler, notFound } from "./http-errors.js";
 
-interface BusinessApp {
-  services: StudioServices;
+interface BusinessApp extends CreationOptions {
   helpers: { dispose(): Promise<void>; resumeInFlightViralVideoTasks(): Promise<void> };
   usage: ReadMemoryUsage;
   dispatchHttp(method: string, url: URL, headers: RequestHeaders, body: Buffer): Promise<AppResponse>;
@@ -98,6 +97,7 @@ function installAccess(app: FastifyInstance, { authService }: StudioDependencies
         done();
       });
     }
+    if (request.raw instanceof PipelineRequest) return authorize(getCurrentActor());
     if (!authService) return authorize({ kind: "offline_test" });
     // The session handler returns the full snapshot itself, without a second DB read.
     if (request.method === "GET" && pathname === "/api/auth/session") return authorize({ kind: "guest" });
@@ -106,7 +106,7 @@ function installAccess(app: FastifyInstance, { authService }: StudioDependencies
 }
 
 function installBridge(app: FastifyInstance, business: BusinessApp) {
-  // Only this child scope needs the original bytes for the legacy JSON/multipart parsers.
+  // Only this child scope needs the original bytes for the legacy JSON parser.
   // Fastify's buffer reader enforces the same total limit for fixed and chunked bodies.
   app.removeAllContentTypeParsers();
   app.addContentTypeParser("*", { parseAs: "buffer" }, (_req, body, done) => done(null, body));
@@ -127,15 +127,14 @@ function installBridge(app: FastifyInstance, business: BusinessApp) {
     return reply.send(result.body);
   }
   const schema = { hide: true };
-  for (const [method, url, bodyLimit] of bridgedLargeBodyRoutes) {
-    app.route({ method, url, bodyLimit, schema, handler: handle });
-  }
   app.all("/api/*", { schema }, handle);
 }
 
 export function buildHost(deps: StudioDependencies, business: BusinessApp) {
   const trust = deps.trustProxy ?? trustProxyFromEnv();
   const app = Fastify({
+    // Restore thumbnails carry the entire encoded storage key in one path parameter.
+    routerOptions: { maxParamLength: 1024 },
     frameworkErrors(_error, request, reply: FastifyReply) {
       // Bad percent escapes fail in the router before the library plugin can map them.
       if (request.url.startsWith("/api/library/resources/")) {
@@ -156,7 +155,6 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
   app.setErrorHandler(errorHandler);
   const parseOptions = { sameSite: "lax" as const, decode: (value: string) => value };
   app.register(cookie, { parseOptions });
-  app.register(multipart);
   app.register(rateLimit, { global: false });
   app.register(swagger, {
     openapi: { openapi: "3.1.0", info: { title: "PicAgent Studio", version: "1.0.0" } },
@@ -166,7 +164,7 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
   app.after(() => installAccess(app, deps));
   app.register(async api => {
     // Authentication and account management accept JSON only. Bound even unexpected multipart payloads.
-    api.removeContentTypeParser(["multipart/form-data", "text/plain", "application/json"]);
+    api.removeContentTypeParser(["text/plain", "application/json"]);
     const parseJson = api.getDefaultJsonParser("error", "error");
     api.addContentTypeParser<string>("application/json", { parseAs: "string" }, (request, body, done) => {
       if (!body.trim()) return done(null, undefined);
@@ -190,6 +188,7 @@ export function buildHost(deps: StudioDependencies, business: BusinessApp) {
       reply.header("cache-control", "no-store");
       return api.swagger();
     });
+    api.register(registerCreationRoutes, business);
     api.register(async bridge => installBridge(bridge, business));
     api.setNotFoundHandler(async (request, reply) => {
       const target = request.requestTarget;

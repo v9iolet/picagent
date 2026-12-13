@@ -181,6 +181,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@fastify/busboy@3.2.7': 0e05728a86dd6f8420ea1386c1c142a6abcd128f51bd8c8868312269058dbcd6
+
 importers:
 
   .:
@@ -2022,7 +2025,7 @@ snapshots:
       ajv-formats: 3.0.1
       fast-uri: 4.2.4
 
-  '@fastify/busboy@3.2.7': {}
+  '@fastify/busboy@3.2.7(patch_hash=0e05728a86dd6f8420ea1386c1c142a6abcd128f51bd8c8868312269058dbcd6)': {}
 
   '@fastify/cookie@11.1.5':
     dependencies:
@@ -2045,7 +2048,7 @@ snapshots:
 
   '@fastify/multipart@10.1.10':
     dependencies:
-      '@fastify/busboy': 3.2.7
+      '@fastify/busboy': 3.2.7(patch_hash=0e05728a86dd6f8420ea1386c1c142a6abcd128f51bd8c8868312269058dbcd6)
       '@fastify/deepmerge': 3.2.4
       '@fastify/error': 4.3.0
       fastify-plugin: 6.0.1

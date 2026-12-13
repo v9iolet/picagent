@@ -22,10 +22,12 @@ import {
   platformForPlanning,
 } from "@picagent/core/services/structure-plan";
 import { observedPromptLoad } from "@picagent/core/services/prompt-load";
-import type { Router } from "../http/router.js";
+import type { FastifyInstance } from "fastify";
+import { input, keyed, respondKeyed, respond } from "../http/creation.js";
+import * as schemas from "@picagent/shared/creation-schemas";
 import type { StudioServices } from "@picagent/core/services/studio-services";
 
-export function registerPlanRoutes(router: Router, {
+export function registerPlanRoutes(app: FastifyInstance, {
   deps,
   resolveVision,
   categoryPromptRepository,
@@ -36,24 +38,23 @@ export function registerPlanRoutes(router: Router, {
   categoryAllocationsForSnapshot,
   loadCategoryVisionImages,
 }: StudioServices) {
-  router.get("/api/plan-attempts/:attemptId", async ({ params }) => {
+  app.get("/api/plan-attempts/:attemptId", respond(async ({ params }) => {
     if (!deps.planRepository) return fail("PLAN_REPOSITORY_NOT_CONFIGURED", 503);
     if (!isUuid(params.attemptId)) return fail("INVALID_PLAN_ATTEMPT", 404);
     const attempt = await deps.planRepository.getAttempt(params.attemptId);
     if (!attempt || !await deps.repository.getSuite(attempt.suiteId)) return fail("INVALID_PLAN_ATTEMPT", 404);
     const snapshot = attempt.snapshotId ? await deps.planRepository.getSnapshot(attempt.snapshotId) : null;
     return ok(planAttemptView(attempt, snapshot));
-  });
+  }));
 
-  router.get("/api/suites/:suiteId/structure-plan", async ({ params }) => {
+  app.get("/api/suites/:suiteId/structure-plan", respond(async ({ params }) => {
     if (!deps.planRepository) return fail("PLAN_REPOSITORY_NOT_CONFIGURED", 503);
     const snapshot = await deps.planRepository.getLatestSnapshot(params.suiteId);
     const attempt = await deps.planRepository.getLatestAttempt(params.suiteId);
     return ok({ attempt: attempt ? planAttemptView(attempt, attempt.snapshotId === snapshot?.id ? snapshot : null) : null, snapshot: snapshot && snapshot.phase === "structure_plan" ? planSnapshotView(snapshot) : null });
-  });
+  }));
 
-  router.post("/api/suites/:suiteId/structure-plan", async ({ params, idempotencyKey, body: requestBody }) => {
-    if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
+  app.post("/api/suites/:suiteId/structure-plan", keyed(schemas.structurePlanSchema), respondKeyed(async ({ params, idempotencyKey, body: requestBody }) => {
     if (!deps.planRepository) return fail("PLAN_REPOSITORY_NOT_CONFIGURED", 503);
     if (!deps.promptRepository) return fail("PROMPT_REPOSITORY_NOT_CONFIGURED", 503);
     const llmClient = await resolveVision();
@@ -118,9 +119,9 @@ export function registerPlanRoutes(router: Router, {
       } catch (error) { await deps.planRepository!.failAttempt(attempt.id, error instanceof Error && error.message === "LLM_TIMEOUT" ? "LLM_TIMEOUT" : "LLM_PROVIDER_FAILED", error instanceof Error && error.message === "LLM_TIMEOUT" ? errorMessages.LLM_TIMEOUT : errorMessages.LLM_PROVIDER_FAILED).catch(() => undefined); }
     });
     return ok({ attemptId: attempt.id, status: "running" }, 202);
-  });
+  }));
 
-  router.post("/api/suites/:suiteId/structure-plan/confirm", async ({ params, body: requestBody }) => {
+  app.post("/api/suites/:suiteId/structure-plan/confirm", input(schemas.structureReviewSchema.nullish(), "STRUCTURE_PLAN_INVALID"), respond(async ({ params, body: requestBody }) => {
     if (!deps.planRepository) return fail("PLAN_REPOSITORY_NOT_CONFIGURED", 503);
     const latest = await deps.planRepository.getLatestSnapshot(params.suiteId);
     if (!latest || latest.phase !== "structure_plan" || latest.schemaVersion !== "suite-structure-plan-v2" || !isStructurePlanV2(latest.structure)) return fail("INVALID_PLAN_SNAPSHOT", 409);
@@ -147,15 +148,15 @@ export function registerPlanRoutes(router: Router, {
     const { schemaVersion: _schemaVersion, ...confirmedStructure } = candidate;
     const next: PlanSnapshot = { ...latest, id: randomUUID(), revisionNumber: latest.revisionNumber + 1, revisionKind: "human", parentSnapshotId: latest.id, confirmationStatus: "confirmed", confirmationMode: "human", confirmedAt: new Date().toISOString(), structure: confirmedStructure, createdAt: new Date().toISOString() };
     return ok(planSnapshotView(await appendConfirmedSnapshot(next)));
-  });
+  }));
 
-  router.get("/api/category-prompt-requests/:requestId", async ({ params }) => {
+  app.get("/api/category-prompt-requests/:requestId", respond(async ({ params }) => {
     if (!isUuid(params.requestId)) return fail("INVALID_CATEGORY_PROMPT_REQUEST", 404);
     const request = await categoryPromptRepository.getRequest(params.requestId);
     return request && await deps.repository.getSuite(request.suiteId) ? ok(categoryRequestView(request)) : fail("INVALID_CATEGORY_PROMPT_REQUEST", 404);
-  });
+  }));
 
-  router.get(/^\/api\/suites\/(?<suiteId>[^/]+)(?:\/plan)?\/category-prompts$/, async ({ params }) => {
+  const listCategories = respond(async ({ params }) => {
     const suiteId = params.suiteId;
     if (!deps.planRepository) return fail("PLAN_REPOSITORY_NOT_CONFIGURED", 503);
     const snapshot = await deps.planRepository.getLatestSnapshot(suiteId);
@@ -169,8 +170,7 @@ export function registerPlanRoutes(router: Router, {
     return ok({ planSnapshotId: snapshot.id, status, expectedRequestCount, requests: requests.map(categoryRequestView) });
   });
 
-  router.post(/^\/api\/suites\/(?<suiteId>[^/]+)(?:\/plan)?\/category-prompts$/, async ({ params, idempotencyKey, body: requestBody }) => {
-    if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
+  const generateCategories = respond(async ({ params, idempotencyKey, body: requestBody }) => {
     if (!deps.planRepository) return fail("PLAN_REPOSITORY_NOT_CONFIGURED", 503);
     const suite = await deps.repository.getSuite(params.suiteId);
     if (!suite) return fail("INVALID_SUITE_ID", 404);
@@ -237,8 +237,7 @@ export function registerPlanRoutes(router: Router, {
     return ok({ planSnapshotId: snapshot.id, status: "running", categories: allocations.map((entry) => ({ categoryCode: entry.categoryCode, requestedCount: entry.requestedCount })) }, 202);
   });
 
-  router.post(/^\/api\/suites\/(?<suiteId>[^/]+)(?:\/plan)?\/category-prompts\/(?<category>[^/]+)\/retry$/, async ({ params, idempotencyKey, body: requestBody }) => {
-    if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
+  const retryCategory = respond(async ({ params, idempotencyKey, body: requestBody }) => {
     const llmClient = await resolveVision();
     if (!deps.planRepository || !deps.promptRepository || !llmClient) return fail("CATEGORY_PROMPT_LLM_NOT_CONFIGURED", 503);
     const suite = await deps.repository.getSuite(params.suiteId);
@@ -282,15 +281,21 @@ export function registerPlanRoutes(router: Router, {
     return ok(categoryRequestView(retryRequest), 202);
   });
 
-  router.get("/api/suites/:suiteId/plan", async ({ params }) => {
+  for (const categoryPath of ["/api/suites/:suiteId/category-prompts", "/api/suites/:suiteId/plan/category-prompts"]) {
+    app.get(categoryPath, listCategories);
+    app.post(categoryPath, keyed(schemas.planSnapshotSchema.nullish()), generateCategories);
+    app.post(categoryPath + "/:category/retry", keyed(schemas.planSnapshotSchema.nullish()), retryCategory);
+  }
+
+  app.get("/api/suites/:suiteId/plan", respond(async ({ params }) => {
     if (!deps.planRepository) return fail("PLAN_REPOSITORY_NOT_CONFIGURED", 503);
     const [attempt, snapshot] = await Promise.all([deps.planRepository.getLatestAttempt(params.suiteId), deps.planRepository.getLatestSnapshot(params.suiteId)]);
     return ok({ attempt: attempt ? planAttemptView(attempt, attempt.snapshotId === snapshot?.id ? snapshot : null) : null, snapshot: snapshot ? planSnapshotView(snapshot) : null });
-  });
+  }));
 
-  router.post("/api/suites/:suiteId/plan", () => fail("LEGACY_ENDPOINT_GONE", 410));
+  app.post("/api/suites/:suiteId/plan", respond(() => fail("LEGACY_ENDPOINT_GONE", 410)));
 
-  router.patch("/api/suites/:suiteId/plan", async ({ params, body: requestBody }) => {
+  app.patch("/api/suites/:suiteId/plan", input(schemas.planEditSchema, "LLM_OUTPUT_SCHEMA_INVALID"), respond(async ({ params, body: requestBody }) => {
     if (!deps.planRepository) return fail("PLAN_REPOSITORY_NOT_CONFIGURED", 503);
     const latest = await deps.planRepository.getLatestSnapshot(params.suiteId);
     if (!latest) return fail("INVALID_PLAN_SNAPSHOT", 404);
@@ -299,9 +304,9 @@ export function registerPlanRoutes(router: Router, {
     const items = body.items as Array<{ imageType?: "main" | "detail"; title: string; purpose: string; prompt: string }>;
     const snapshot: PlanSnapshot = { ...latest, id: randomUUID(), revisionNumber: latest.revisionNumber + 1, revisionKind: "human", parentSnapshotId: latest.id, items: items.map((item, index) => ({ id: randomUUID(), ordinal: index + 1, imageType: item.imageType ?? "main", title: item.title, purpose: item.purpose, prompt: item.prompt })), createdAt: new Date().toISOString() };
     return ok(planSnapshotView(await deps.planRepository.appendRevision(snapshot)));
-  });
+  }));
 
-  router.post("/api/suites/:suiteId/start-creation-check", async ({ params }) => {
+  app.post("/api/suites/:suiteId/start-creation-check", respond(async ({ params }) => {
     if (!deps.planRepository) return fail("PLAN_REPOSITORY_NOT_CONFIGURED", 503);
     const [images, snapshot] = await Promise.all([deps.repository.getInputImages(params.suiteId), deps.planRepository.getLatestSnapshot(params.suiteId)]);
     if (!images.length) return fail("INVALID_INPUT_IMAGE");
@@ -313,5 +318,5 @@ export function registerPlanRoutes(router: Router, {
     }
     if (!snapshot.items.length) return fail("INVALID_PLAN_SNAPSHOT");
     return ok({ ready: true, planSnapshotId: snapshot.id, itemCount: snapshot.items.length });
-  });
+  }));
 }

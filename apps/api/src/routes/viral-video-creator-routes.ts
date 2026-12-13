@@ -3,9 +3,11 @@ import type { CreatorForm, CreatorMarket } from "@picagent/shared/viral-video-cr
 import { resolveImageSize } from "@picagent/shared/model-settings";
 import { asRecord, ok } from "@picagent/core/api-response";
 import { fail } from "@picagent/core/api-errors";
-import type { Router } from "../http/router.js";
+import type { FastifyInstance } from "fastify";
+import { input, respond } from "../http/creation.js";
+import * as schemas from "@picagent/shared/creation-schemas";
 import { isUuid } from "@picagent/core/http/validators";
-import { VIRAL_ORIGINAL_MAX_BYTES } from "../request-body-limit.js";
+import { VIRAL_ORIGINAL_MAX_BYTES, VIRAL_CREATOR_UPLOAD_BODY_MAX_BYTES } from "../request-body-limit.js";
 import type { StudioServices } from "@picagent/core/services/studio-services";
 import { isRegularUser, requireAdminActor, requireAuthenticatedActor } from "@picagent/core/auth/request-actor";
 import { creatorView, readBuiltinPortrait, savePortrait } from "@picagent/core/viral-video/creator-images";
@@ -71,9 +73,9 @@ async function generate(services: StudioServices, form: CreatorForm) {
   } catch { return fail("CREATOR_GENERATION_FAILED", 502, "生成达人失败，请检查模型响应后重试"); }
 }
 
-export function registerCreatorRoutes(router: Router, services: StudioServices) {
+export function registerCreatorRoutes(app: FastifyInstance, services: StudioServices) {
   const repo = services.viralVideoRepository;
-  router.get(base, async ({ query }) => {
+  app.get(base, { schema: { querystring: schemas.creatorQuerySchema } }, respond(async ({ query }) => {
     const scope = query.get("scope") ?? "system";
     const market = query.get("market") || null;
     const rawLimit = query.get("limit") ?? "24";
@@ -97,9 +99,8 @@ export function registerCreatorRoutes(router: Router, services: StudioServices) 
     const items = rows.slice(0, limit).map(creatorView);
     const last = items.at(-1);
     return ok({ items, nextCursor: last && rows.length > limit ? (scope === "mine" ? last.createdAt + "~" : "") + last.id : null });
-  });
-  router.get(base + "/:creatorId/:kind", async ({ params }) => {
-    if (!["image", "thumbnail"].includes(params.kind)) return missing();
+  }));
+  const portrait = respond(async ({ params, pathname }) => {
     const record = isUuid(params.creatorId) ? await repo.getCreator(params.creatorId.toLowerCase()) : null;
     if (record?.sourceKind !== "system_preset") requireAuthenticatedActor();
     if (!record) return missing();
@@ -107,13 +108,15 @@ export function registerCreatorRoutes(router: Router, services: StudioServices) 
       const bytes = await readBuiltinPortrait(record.externalImageUrl);
       return bytes ? { ...ok(null), raw: bytes, headers: { "content-type": "image/webp", "cache-control": "private, no-store" } } : missing();
     }
-    const key = params.kind === "thumbnail" ? record.thumbnailObjectKey : record.objectKey;
+    const key = pathname.endsWith("/thumbnail") ? record.thumbnailObjectKey : record.objectKey;
     if (!key?.startsWith("viral-creators/") || key.split("/").some(segment => segment === ".." || segment === ".")) return missing();
     const object = await services.deps.storage.get(key);
     return object ? { ...ok(null), raw: object.bytes, headers: { "content-type": object.contentType, "cache-control": "private, no-store" } } : missing();
   });
+  app.get(base + "/:creatorId/thumbnail", portrait);
+  app.get(base + "/:creatorId/image", portrait);
   for (const scope of ["upload", "system"]) {
-    router.post(base + "/" + scope, async ({ body: payload }) => {
+    app.post(base + "/" + scope, { bodyLimit: VIRAL_CREATOR_UPLOAD_BODY_MAX_BYTES, ...input(scope === "system" ? schemas.systemCreatorSchema : schemas.creatorUploadSchema, { bytesBase64: "INVALID_CREATOR_IMAGE", _: "INVALID_CREATOR_INPUT" }) }, respond(async ({ body: payload }) => {
       const body = asRecord(payload);
       const system = scope === "system";
       const name = system ? body.name : body.name ?? "上传达人";
@@ -128,16 +131,16 @@ export function registerCreatorRoutes(router: Router, services: StudioServices) 
       if (bytes.toString("base64") !== encoded) return fail("INVALID_CREATOR_IMAGE", 400, "图片编码无效");
       return savePortrait(services, bytes, { name: name.trim(), regionKeys: [...new Set(regionKeys)],
         profileSummary: profileSummary.trim(), formSnapshot: null, sourceKind: system ? "system_preset" : "personal_upload" });
-    });
+    }));
   }
-  router.post(base + "/generate", async ({ body }) => {
+  app.post(base + "/generate", input(schemas.creatorGenerationSchema, "INVALID_CREATOR_INPUT"), respond(async ({ body }) => {
     const form = parseForm(asRecord(body));
     return form ? generate(services, form) : invalid();
-  });
-  router.delete(base + "/:creatorId", async ({ params }) => {
+  }));
+  app.delete(base + "/:creatorId", respond(async ({ params }) => {
     if (!isUuid(params.creatorId)) return missing();
     const id = params.creatorId.toLowerCase();
     if (isRegularUser() && (await repo.getCreator(id))?.sourceKind === "system_preset") requireAdminActor();
     return await repo.deleteCreator(id) ? ok({ deleted: true }) : missing();
-  });
+  }));
 }

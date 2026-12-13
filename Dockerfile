@@ -5,6 +5,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/shared/package.json packages/shared/
 COPY packages/core/package.json packages/core/
 COPY apps/api/package.json apps/api/
+COPY apps/api/patches apps/api/patches
 COPY apps/worker/package.json apps/worker/
 COPY apps/web/package.json apps/web/
 

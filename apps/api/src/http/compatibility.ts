@@ -1,14 +1,18 @@
 import { randomUUID } from "node:crypto";
+import { json } from "node:stream/consumers";
 import { Readable } from "node:stream";
 import type { FastifyInstance, HTTPMethods } from "fastify";
 import type { AppResponse } from "@picagent/core/api-response";
 import type { StudioDependencies } from "@picagent/core/app-dependencies";
 import { authRequestMeta, trustProxyFromEnv, type ConnectionMeta, type RequestHeaders } from "@picagent/core/auth/request-meta";
 
+// A real socket request cannot opt into background identity via headers.
+export class PipelineRequest extends Readable {}
+
 export async function injectNativeRequest(
   app: FastifyInstance, method: string, url: string,
   options: ConnectionMeta & { headers?: RequestHeaders; body?: unknown },
-  deps: StudioDependencies, readBody?: () => Promise<Buffer | null>,
+  deps: StudioDependencies, readBody?: () => Promise<Buffer | null>, pipeline = false,
 ): Promise<AppResponse> {
   const verb = method.toUpperCase() as HTTPMethods;
   const headers = { ...options.headers };
@@ -18,14 +22,39 @@ export async function injectNativeRequest(
       // Do not start consuming the caller's stream until onRequest has authorized it.
       payload = Readable.from((async function* () { yield await readBody() ?? Buffer.alloc(0); })());
       if (!headers["content-length"]) headers["transfer-encoding"] = "chunked";
+    } else if (Buffer.isBuffer(options.body)) {
+      payload = options.body;
+    } else if (options.body && typeof options.body === "object" && "bytes" in options.body &&
+        Buffer.isBuffer(options.body.bytes) && /\/(input-images|restore-inputs)$/.test(url)) {
+      const { bytes, mimeType, filename } = options.body as { bytes: Buffer; mimeType?: string; filename?: string };
+      const form = new FormData();
+      form.set("file", new Blob([Uint8Array.from(bytes)], { type: mimeType }), filename ?? "upload");
+      const encoded = new Response(form);
+      headers["content-type"] = encoded.headers.get("content-type")!;
+      payload = Buffer.from(await encoded.arrayBuffer());
     } else if (options.body !== undefined) payload = JSON.stringify(options.body);
     // Only synthetic JSON calls and the legacy auth fixtures imply a content type.
     if (payload && (!readBody || /^\/api\/(auth|admin)\//.test(url))) headers["content-type"] ??= "application/json";
   }
-  const result = await app.inject({ method: verb, url, headers, payload, remoteAddress: options.remoteAddress });
+  if (verb === "GET" && url.endsWith("/ocr") && options.body && typeof options.body === "object" && "sourceVersionId" in options.body) {
+    url += "?sourceVersionId=" + encodeURIComponent(String(options.body.sourceVersionId));
+  }
+  const media = verb === "GET" && /^\/api\/viral-video\/.+\/(video|cover)(?:\?|$)/.test(url);
+  const result = await app.inject({
+    ...(pipeline && { Request: PipelineRequest }), method: verb, url, headers, payload,
+    remoteAddress: options.remoteAddress, payloadAsStream: media,
+  });
   const responseHeaders: Record<string, string> = {};
   const cache = result.headers["cache-control"];
   if (cache) responseHeaders["cache-control"] = String(cache);
+  if (!String(result.headers["content-type"]).startsWith("application/json")) {
+    for (const [key, value] of Object.entries(result.headers)) responseHeaders[key] = String(value);
+    const contentType = typeof result.headers["content-type"] === "string" ? result.headers["content-type"] : undefined;
+    const data = url.startsWith("/api/library/") && contentType ? { contentType } : null;
+    const binary = media && result.headers["content-length"] !== "0" ? { stream: result.stream() }
+      : { raw: media ? Buffer.alloc(0) : result.rawPayload };
+    return { status: result.statusCode, headers: responseHeaders, body: { data, requestId: data ? randomUUID() : "" }, ...binary };
+  }
   // The old in-process API promises a specific attribute order and accepts simulated TLS.
   if (deps.authService && result.headers["set-cookie"]) {
     const token = deps.authService.parseSessionCookie(String(result.headers["set-cookie"]));
@@ -33,11 +62,5 @@ export async function injectNativeRequest(
     responseHeaders["set-cookie"] = token ? deps.authService.buildSessionCookie(token, isSecureRequest)
       : deps.authService.buildClearCookie(isSecureRequest);
   }
-  const contentType = result.headers["content-type"];
-  if (typeof contentType === "string" && !contentType.startsWith("application/json")) {
-    responseHeaders["content-type"] = contentType;
-    const data = url.startsWith("/api/library/") ? { contentType } : null;
-    return { status: result.statusCode, headers: responseHeaders, body: { data, requestId: randomUUID() }, raw: result.rawPayload };
-  }
-  return { status: result.statusCode, headers: responseHeaders, body: result.json() };
+  return { status: result.statusCode, headers: responseHeaders, body: media ? await json(result.stream()) as AppResponse["body"] : result.json() };
 }

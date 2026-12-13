@@ -122,14 +122,23 @@ export async function uploadHookMedia(storage: StorageAdapter, form: FormData) {
   const cover = form.get("cover");
   if (!(video instanceof File) || !/\.(?:mov|mp4)$/i.test(video.name)) invalidVideo();
   validateVideoSize(video.size);
-  const bytes = Buffer.from(await video.arrayBuffer());
+  if (cover !== null && (!(cover instanceof File) || cover.size > 10 * 1024 ** 2))
+    throw new HookInputError("HOOK_COVER_INVALID", "封面须为 10 MiB 以内的图片");
+  return uploadHookFiles(storage, { filename: video.name, bytes: Buffer.from(await video.arrayBuffer()) },
+    cover ? Buffer.from(await cover.arrayBuffer()) : undefined);
+}
+
+export async function uploadHookFiles(storage: StorageAdapter, video: { filename: string; bytes: Buffer }, cover?: Buffer) {
+  if (!/\.(?:mov|mp4)$/i.test(video.filename)) invalidVideo();
+  const { bytes } = video;
+  validateVideoSize(bytes.length);
   const metadata = parseHookVideo(bytes);
   let coverBytes: Buffer | null = null;
-  if (cover !== null) {
-    if (!(cover instanceof File) || cover.size > 10 * 1024 ** 2)
+  if (cover) {
+    if (cover.length > 10 * 1024 ** 2)
       throw new HookInputError("HOOK_COVER_INVALID", "封面须为 10 MiB 以内的图片");
     try {
-      const input = sharp(Buffer.from(await cover.arrayBuffer()), { limitInputPixels: 40_000_000 });
+      const input = sharp(cover, { limitInputPixels: 40_000_000 });
       if (!["png", "jpeg", "webp"].includes((await input.metadata()).format ?? "")) throw new Error();
       coverBytes = await input
         .rotate()

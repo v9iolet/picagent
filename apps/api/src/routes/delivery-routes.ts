@@ -1,4 +1,4 @@
-import { attachmentDisposition, binaryResponse } from "@picagent/core/http/binary-response";
+import { attachmentDisposition } from "@picagent/core/http/binary-response";
 import { taskView, taskAttemptView, taskVersionView, resolvePlanStyleGuide } from "@picagent/core/suite-views";
 import { fail } from "@picagent/core/api-errors";
 import { ok, asRecord } from "@picagent/core/api-response";
@@ -11,12 +11,14 @@ import {
   type DeliveryExportFormat,
   type DeliveryExportPresetId,
 } from "@picagent/shared/workbench-delivery";
-import { createZipBuffer } from "@picagent/core/zip";
+import { zipResponse } from "@picagent/core/zip";
 import { composeVerticalImages } from "@picagent/core/delivery-image";
-import type { Router } from "../http/router.js";
+import type { FastifyInstance } from "fastify";
+import { keyed, respond } from "../http/creation.js";
+import * as schemas from "@picagent/shared/creation-schemas";
 import type { StudioServices } from "@picagent/core/services/studio-services";
 
-export function registerDeliveryRoutes(router: Router, {
+export function registerDeliveryRoutes(app: FastifyInstance, {
   deps,
   pipelineRepository,
   listingRepository,
@@ -24,8 +26,7 @@ export function registerDeliveryRoutes(router: Router, {
 }: StudioServices) {
   const styleOverrideIdempotency = new Map<string, { suite: import("@picagent/core/types").Suite; planStyleGuide: string; styleOverride: string | null; effectiveStyleGuide: string }>();
 
-  router.patch("/api/suites/:suiteId/style-override", async ({ params, idempotencyKey, body: requestBody }) => {
-    if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
+  app.patch("/api/suites/:suiteId/style-override", keyed(schemas.styleOverrideSchema.nullish(), "INVALID_STYLE_OVERRIDE"), respond(async ({ params, idempotencyKey, body: requestBody }) => {
     const scopeKey = `${params.suiteId}:${idempotencyKey}`;
     const cached = styleOverrideIdempotency.get(scopeKey);
     if (cached) return ok(cached);
@@ -47,9 +48,9 @@ export function registerDeliveryRoutes(router: Router, {
     };
     styleOverrideIdempotency.set(scopeKey, payload);
     return ok(payload);
-  });
+  }));
 
-  router.get("/api/suites/:suiteId/delivery/export", async ({ params, query }) => {
+  app.get("/api/suites/:suiteId/delivery/export", respond(async ({ params, query }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const suite = await deps.repository.getSuite(params.suiteId);
     if (!suite) return fail("INVALID_SUITE_ID", 404);
@@ -261,13 +262,12 @@ export function registerDeliveryRoutes(router: Router, {
       items: manifestItems,
     };
     entries.push({ name: "manifest.json", data: Buffer.from(JSON.stringify(manifest, null, 2), "utf8") });
-    const zipBuffer = createZipBuffer(entries);
     const safeSuiteName = sanitizeDeliveryName(suite.name, `suite_${suite.id.slice(0, 8)}`);
     const asciiFallback = safeSuiteName.replace(/[^\x20-\x7e]/g, "") || `suite_${suite.id.slice(0, 8)}`;
     const suffix = preset.id === "original" ? "delivery" : `delivery_${preset.id}`;
-    return binaryResponse(zipBuffer, "application/zip", {
+    return zipResponse(entries, {
       "content-disposition": attachmentDisposition(`${safeSuiteName}_${suffix}.zip`, `${asciiFallback}_${suffix}.zip`),
       "cache-control": "no-store",
     }, { exportedCount: manifestItems.length, preset: preset.id, stitchedDetailPath });
-  });
+  }));
 }

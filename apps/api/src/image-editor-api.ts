@@ -64,6 +64,10 @@ export function createImageEditorApi(service: ImageEditorService) {
         try {
           if (method === "POST" && !encodedKey) {
             if (!Buffer.isBuffer(body.bytes) || typeof body.mimeType !== "string") return fail("RESTORE_PRODUCT_IMAGE_INVALID");
+            // Legacy callers supply a raw image with a 10 MiB cap. Multipart uses the common 12 MiB image limit.
+            if (!options.headers?.["content-type"]?.toLowerCase().startsWith("multipart/form-data") && body.bytes.length > 10 * 1024 ** 2) {
+              return fail("RESTORE_PRODUCT_IMAGE_TOO_LARGE", 413);
+            }
             return ok(await service.uploadRestoreInput(sessionId, sourceVersionId, body.bytes, body.mimeType), 201);
           }
           if (method === "GET" && encodedKey) {
