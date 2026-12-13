@@ -2,17 +2,15 @@ import { randomUUID } from "node:crypto";
 import { json } from "node:stream/consumers";
 import { Readable } from "node:stream";
 import type { FastifyInstance, HTTPMethods } from "fastify";
+import { fail } from "@picagent/core/api-errors";
 import type { AppResponse } from "@picagent/core/api-response";
 import type { StudioDependencies } from "@picagent/core/app-dependencies";
 import { authRequestMeta, trustProxyFromEnv, type ConnectionMeta, type RequestHeaders } from "@picagent/core/auth/request-meta";
 
-// A real socket request cannot opt into background identity via headers.
-export class PipelineRequest extends Readable {}
-
 export async function injectNativeRequest(
   app: FastifyInstance, method: string, url: string,
   options: ConnectionMeta & { headers?: RequestHeaders; body?: unknown },
-  deps: StudioDependencies, readBody?: () => Promise<Buffer | null>, pipeline = false,
+  deps: StudioDependencies, readBody?: () => Promise<Buffer | null>,
 ): Promise<AppResponse> {
   const verb = method.toUpperCase() as HTTPMethods;
   const headers = { ...options.headers };
@@ -22,6 +20,10 @@ export async function injectNativeRequest(
       // Do not start consuming the caller's stream until onRequest has authorized it.
       payload = Readable.from((async function* () { yield await readBody() ?? Buffer.alloc(0); })());
       if (!headers["content-length"]) headers["transfer-encoding"] = "chunked";
+    } else if (options.body instanceof FormData) {
+      const encoded = new Response(options.body);
+      headers["content-type"] = encoded.headers.get("content-type")!;
+      payload = Buffer.from(await encoded.arrayBuffer());
     } else if (Buffer.isBuffer(options.body)) {
       payload = options.body;
     } else if (options.body && typeof options.body === "object" && "bytes" in options.body &&
@@ -41,9 +43,14 @@ export async function injectNativeRequest(
   }
   const media = verb === "GET" && /^\/api\/viral-video\/.+\/(video|cover)(?:\?|$)/.test(url);
   const result = await app.inject({
-    ...(pipeline && { Request: PipelineRequest }), method: verb, url, headers, payload,
+    method: verb, url, headers, payload,
     remoteAddress: options.remoteAddress, payloadAsStream: media,
   });
+  // Preserve the pre-parsed FormData helper's domain error for offline callers.
+  if (result.statusCode === 413 && options.body instanceof FormData && url === "/api/viral-video/hooks/upload") {
+    const video = options.body.get("video");
+    if (video instanceof File && video.size > 50 * 1024 ** 2) return fail("HOOK_VIDEO_TOO_LARGE", 400, "视频不能超过 50 MiB");
+  }
   const responseHeaders: Record<string, string> = {};
   const cache = result.headers["cache-control"];
   if (cache) responseHeaders["cache-control"] = String(cache);

@@ -30,7 +30,7 @@ export function errorHandler(error: FastifyError, request: FastifyRequest, reply
     const card = route.startsWith("/api/product-cards");
     const session = route.startsWith("/api/product-onboarding/sessions");
     if ((card || session) && error.validationContext === "params") {
-      if (issues[0].path[0] === "variant") return notFound(request, reply);
+      if (issues.some(i => i.path[0] === "variant")) return notFound(request, reply);
       const preview = route.includes("/preview/");
       return send(404, card
         ? preview ? "PRODUCT_CARD_IMAGE_NOT_FOUND" : "PRODUCT_CARD_NOT_FOUND"

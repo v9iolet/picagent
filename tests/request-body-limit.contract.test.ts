@@ -7,12 +7,10 @@ import sharp from "sharp";
 import { createSuiteStudioApp } from "@picagent/api/app";
 import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
 import { createImageEditorApi } from "@picagent/api/image-editor-api";
-import { dispatchInputImageUpload } from "@picagent/api/multipart";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 import {
   DEFAULT_REQUEST_BODY_MAX_BYTES,
   IMAGE_EDITOR_OPERATION_BODY_MAX_BYTES,
-  readBoundedRequestBody,
   REPLICA_REQUEST_BODY_MAX_BYTES,
   resolveRequestBodyLimit,
   VIRAL_HOOK_UPLOAD_BODY_MAX_BYTES,
@@ -146,33 +144,9 @@ async function startBoundedHttpServer(t: test.TestContext) {
     },
   });
 
-  const server = http.createServer((req, res) => {
-    void (async () => {
-      const requestUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-      const body = await readBoundedRequestBody(req, res, requestUrl.pathname);
-      if (body === null) return;
-      const path = requestUrl.pathname + requestUrl.search;
-      const headers = req.headers as Record<string, string | undefined>;
-      const upload = req.method === "POST" ? await dispatchInputImageUpload(app, requestUrl.pathname, body, headers) : null;
-      const response = upload ?? await (async () => {
-        let parsed: unknown;
-        try { parsed = body.length ? JSON.parse(body.toString("utf8")) : undefined; } catch { parsed = undefined; }
-        return app.request(req.method ?? "GET", path, { headers: headers as Record<string, string>, body: parsed });
-      })();
-      res.statusCode = response.status;
-      res.setHeader("content-type", "application/json; charset=utf-8");
-      res.end(JSON.stringify(response.body));
-    })().catch((error) => {
-      if (res.headersSent) { res.destroy(); return; }
-      res.statusCode = 500;
-      res.setHeader("content-type", "application/json; charset=utf-8");
-      res.end(JSON.stringify({ error: { code: "INTERNAL_ERROR", message: String(error) }, requestId: "" }));
-    });
-  });
-
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  const address = server.address() as { port: number };
+  await app.fastify.listen({ port: 0, host: "127.0.0.1" });
+  t.after(() => app.dispose());
+  const address = app.fastify.server.address() as { port: number };
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
     port: address.port,

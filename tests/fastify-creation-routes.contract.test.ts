@@ -47,6 +47,9 @@ get /api/suites/{suiteId}/studio-state
 get /api/suites/feed
 post,get /api/suites
 get /api/suites/{suiteId}/video-cover
+get,post /api/suites/{suiteId}/library/references
+get,delete /api/suites/{suiteId}/library/references/{referenceId}
+post /api/viral-video/{suiteId}/versions/{versionId}/sync
 delete /api/suites/{suiteId}/input-images/{inputImageId}
 post /api/suites/{suiteId}/input-images/{inputImageId}/base-generation
 get /api/suites/{suiteId}/input-images/{inputImageId}/base-versions

@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { Client } from "minio";
+import { MinioStorage } from "@picagent/core/storage/minio-storage";
+import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
+import { DashScopeLlmClient } from "@picagent/core/providers/dashscope-llm-client";
+import type { VideoProvider } from "@picagent/core/types";
 import { trace } from "@opentelemetry/api";
 import { initializeObservability, shutdownObservability } from "@picagent/core/observability";
 import sharp from "sharp";
@@ -441,4 +447,332 @@ test("one-click suite, replica, masked editor and historical reverse use ID-only
     assert.ok(!stored.data.includes(bytes.toString("base64")) && !stored.data.includes(mask.toString("base64")));
   }
   assert.deepEqual([...names].sort(), ["image-edit", "image-settle", "replica-plan", "reverse-prompt", "suite-categories", "suite-plan", "task-image"]);
+});
+
+// Set MINIO_CONTRACT_PORT and MINIO_ROOT_USER/PASSWORD for an isolated local
+// MinIO. Redis-only CI uses the same storage contract without another service.
+async function videoStorage(t: TestContext) {
+  if (!process.env.MINIO_CONTRACT_PORT) return new MemoryStorage();
+  const client = new Client({
+    endPoint: "127.0.0.1", port: Number(process.env.MINIO_CONTRACT_PORT), useSSL: false,
+    accessKey: process.env.MINIO_ROOT_USER!, secretKey: process.env.MINIO_ROOT_PASSWORD!,
+  });
+  const bucket = "video-" + randomUUID();
+  await client.makeBucket(bucket);
+  t.after(async () => {
+    for await (const object of client.listObjectsV2(bucket, "", true)) await client.removeObject(bucket, object.name);
+    await client.removeBucket(bucket);
+  });
+  t.diagnostic("Reading back generated MP4 from MinIO");
+  return new MinioStorage(client, bucket);
+}
+
+async function videoFixture(t: TestContext, timeout = 6000, interval = 240) {
+  const queues = await fixture(t);
+  const { producer, worker } = queues;
+  const { service, reader } = await createRoleSessions();
+  const actor = await resolveRequestActor(service, reader);
+  assert.ok(actor.kind === "user");
+  const repository = new MemorySuiteRepository();
+  const repo = new MemoryViralVideoRepository();
+  const runs = new MemoryPipelineRepository();
+  const prompts = new MemoryPromptRepository();
+  for (const name of ["script-plan", "rule-demo"]) {
+    const file = "prompt/normalized/viral-video-" + name + ".md";
+    const [row] = await prompts.importRecords([parseNormalizedPromptMarkdown(await readFile(file, "utf8"), file)]);
+    await prompts.publishVersion(row.templateVersionId);
+  }
+  const storage = await videoStorage(t);
+  const image = await sharp({ create: { width: 32, height: 32, channels: 3, background: "orange" } }).png().toBuffer();
+  const movie = Buffer.from("fake-mp4-" + randomUUID());
+  const received = { submits: 0, downloads: 0, queries: [] as number[], owners: [] as (string | null)[], pending: true };
+  const modelSettings = new ModelSettings({
+    async read() {
+      const id = workspaceOwnerId()!;
+      return { channels: [{ id, name: id, protocol: "openai-compatible", apiKey: "private-test-key", baseUrl: "https://offline.invalid",
+        models: [{ id: "vision", capabilities: ["vision"] }, { id: "minimax-h3", capabilities: ["video"] }] }],
+        preferences: { image: null, vision: { channelId: id, modelId: "vision" }, video: { channelId: id, modelId: "minimax-h3" } } };
+    },
+    async update() { throw Error("read only"); },
+  });
+  const plan = t.mock.method(DashScopeLlmClient.prototype, "generatePlan", async () => {
+    received.owners.push(workspaceOwnerId());
+    return { schemaVersion: "viral-video-plan-v1", batchTitle: "视频", items: [
+      { slotIndex: 0, scriptType: "demo", title: "展示", storyboardSummary: "分镜", videoPrompt: "{{IMAGE_1}} 展示" },
+    ] };
+  });
+  const videoProvider: VideoProvider = {
+    async submitTask(request) {
+      received.owners.push(workspaceOwnerId());
+      received.submits++;
+      assert.equal(request.images[0], "data:image/png;base64," + image.toString("base64"));
+      return { providerTaskId: "paid", renderedPrompt: request.prompt, rawStatus: "submitted" };
+    },
+    async queryTask({ providerTaskId }) {
+      received.owners.push(workspaceOwnerId());
+      received.queries.push(Date.now());
+      assert.equal(providerTaskId, "paid");
+      return { status: received.pending ? "pending" : "completed" };
+    },
+    async downloadVideo() {
+      received.owners.push(workspaceOwnerId());
+      received.downloads++;
+      return { bytes: movie, mimeType: "video/mp4" };
+    },
+  };
+  const deps = { repository, modelSettings, storage, videoProvider, promptRepository: prompts, pipelineRepository: runs,
+    viralVideoRepository: repo, videoTaskTimeoutMs: timeout, videoPollIntervalMs: interval };
+  const app = createSuiteStudioApp({ ...deps, authService: service, queue: producer });
+  t.after(() => app.dispose());
+  const start = async (queue: BullMQQueueAdapter) => {
+    const { viral } = createStudioServices({ ...deps, queue }, "worker");
+    await viral.resumeInFlightViralVideoTasks();
+    await queue.startWorkers();
+  };
+  const response = await app.fastify.inject({ method: "POST", url: "/api/viral-video", headers: reader, payload: {
+    productImages: [image.toString("base64")], sellingPoints: "轻便", market: "china", language: "zh-Hans",
+    platformRatio: "douyin-9:16", durationSeconds: 5, resolution: "768P", creationMode: "viral_type",
+    viralTypes: { demo: 1 }, needPostCopy: false,
+  } });
+  assert.equal(response.statusCode, 201, response.payload);
+  const { data: { suiteId }, requestId } = response.json();
+  assert.equal((await producer.getQueueMetrics())["llm-plan"].waiting, 1);
+  const status = async () => (await runs.getLatestRun(suiteId))?.status;
+  const version = async () => (await repo.listVersions((await repo.listTasks(suiteId))[0].id))[0];
+  const metrics = async () => (await producer.getQueueMetrics())["video-poll"];
+  return { ...queues, worker, app, start, plan, received, repo, storage, image, movie, requestId,
+    videoProvider, reader, owner: actor.userId, status, version, metrics, interval };
+}
+
+test("viral script → paid submit → short delayed polls survive worker replacement and persist one MP4", { skip }, async t => {
+  const f = await videoFixture(t);
+  const mark = f.repo.markSubmitted.bind(f.repo);
+  let writes = 0;
+  t.mock.method(f.repo, "markSubmitted", async v => {
+    if (!writes++) throw new Error("temporary database outage");
+    return mark(v);
+  });
+  await f.start(f.worker);
+  await until(async () => {
+    const m = await f.metrics();
+    return m.completed === 1 && m.delayed === 1 && m.active === 0;
+  });
+  await f.worker.close();
+  assert.equal(f.received.queries.length, 1);
+  const before = await f.version();
+  assert.equal(before.providerTaskId, "paid");
+  assert.equal(writes, 2);
+  await f.app.resumeInFlightViralVideoTasks();
+  assert.equal((await f.metrics()).delayed, 1);
+  const replacement = await BullMQQueueAdapter.connect(f.config);
+  try {
+    await f.start(replacement);
+    await until(async () => (await f.metrics()).completed >= 2);
+    f.received.pending = false;
+    await until(async () => await f.status() === "completed" && (await f.metrics()).active === 0);
+    const v = await f.version();
+    assert.equal(v.status, "completed");
+    assert.deepEqual((await f.storage.get(v.videoObjectKey!))?.bytes, f.movie);
+    assert.deepEqual([f.plan.mock.callCount(), f.received.submits, f.received.downloads], [1, 1, 1]);
+    assert.ok(f.received.owners.every(owner => owner === f.owner));
+    const times = f.received.queries;
+    assert.ok(times.length >= 3);
+    assert.equal(times.length, (await f.metrics()).completed);
+    for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= f.interval - 10);
+    const names = new Set<string>();
+    for (const key of await f.redis.keys(f.config.prefix + ":*")) {
+      if (!/:[a-f0-9]{64}$/.test(key)) continue;
+      const stored = await f.redis.hgetall(key);
+      names.add(stored.name);
+      const data = JSON.parse(stored.data);
+      assert.equal(data.ownerUserId, f.owner);
+      assert.equal(data.requestId, f.requestId);
+      assert.ok(data.traceContext.traceparent && data.idempotencyKey);
+      const json = JSON.stringify(stored);
+      assert.doesNotMatch(json, /Buffer|base64|iVBORw0KGgo|private-test-key|fake-mp4|videoPrompt|renderedPrompt/);
+      assert.ok(!json.includes(f.movie.toString("base64")));
+      if (stored.name === "viral-poll") assert.ok(Number(stored.finishedOn) - Number(stored.processedOn) < f.interval);
+    }
+    assert.deepEqual([...names].sort(), ["viral-poll", "viral-script", "viral-submit"]);
+  } finally { await replacement.close(); }
+});
+
+test("viral pending deadline fails the original version and settles the run", { skip }, async t => {
+  const f = await videoFixture(t, 480, 180);
+  await f.start(f.worker);
+  await until(async () => await f.status() === "failed");
+  const v = await f.version();
+  assert.equal(v.errorCode, "VIDEO_TASK_TIMEOUT");
+  assert.ok(Date.parse(v.completedAt!) >= Date.parse(v.submittedAt!) + 480);
+  assert.deepEqual([f.received.submits, f.received.downloads], [1, 0]);
+  assert.ok(f.received.queries.length > 0);
+});
+
+test("concurrent API and worker reconciliation only replace missing polls under the persisted owner", { skip }, async t => {
+  const f = await videoFixture(t, 6000, 3000);
+  await f.start(f.worker);
+  await until(async () => (await f.metrics()).delayed === 1);
+  await f.worker.close();
+  const v = await f.version();
+  const original = await f.repo.pollKey(v.id);
+  assert.ok(original);
+  await f.app.resumeInFlightViralVideoTasks();
+  assert.equal(await f.repo.pollKey(v.id), original);
+  const key = f.jobKey("video-poll", original);
+  await f.redis.zrem(f.config.prefix + ":video-poll:delayed", key.split(":").at(-1)!);
+  await f.redis.del(key);
+  const replacement = await BullMQQueueAdapter.connect(f.config);
+  try {
+    const recover = f.app.resumeInFlightViralVideoTasks;
+    await Promise.all([recover(), recover()]);
+    await recover();
+    const next = await f.repo.pollKey(v.id);
+    assert.ok(next && next !== original);
+    assert.equal((await f.metrics()).waiting, 1);
+    assert.equal(JSON.parse((await f.job("video-poll", next)).data).ownerUserId, f.owner);
+    f.received.pending = false;
+    await f.start(replacement);
+    await until(async () => await f.status() === "completed");
+    assert.deepEqual([f.received.submits, f.received.queries.length, f.received.downloads], [1, 1, 1]);
+  } finally { await replacement.close(); }
+});
+
+test("two workers enforce the global video-submit limit", { skip }, async t => {
+  const { worker, producer, config } = await fixture(t);
+  const next = await BullMQQueueAdapter.connect(config);
+  const release = Promise.withResolvers<void>();
+  let active = 0, peak = 0;
+  try {
+    for (const queue of [worker, next]) {
+      queue.register("video-submit", "submit", async () => {
+        peak = Math.max(peak, ++active);
+        await release.promise;
+        active--;
+      });
+      await queue.startWorkers();
+    }
+    const limit = config.concurrency["video-submit"];
+    for (let i = 0; i < limit + 2; i++) await producer.enqueue("video-submit", "submit", payload("v" + i));
+    await until(async () => active >= limit);
+    await delay(60);
+    assert.equal(peak, limit);
+    release.resolve();
+    await until(async () => (await producer.getQueueMetrics())["video-submit"].completed === limit + 2);
+  } finally {
+    release.resolve();
+    await next.close();
+  }
+});
+
+test("a retained failed manual takeover cannot swallow the replacement poll on restart", { skip }, async t => {
+  const f = await videoFixture(t, 15_000, 10_000);
+  await f.start(f.worker);
+  await until(async () => (await f.metrics()).delayed === 1);
+  const v = await f.version();
+  const manual = `manual:${Date.now()}:${randomUUID()}:0`;
+  assert.ok(await f.repo.changePollKey(v.id, await f.repo.pollKey(v.id), "active:" + manual));
+  const change = t.mock.method(f.repo, "changePollKey", async () => { throw new Error("fetch failed"); });
+  await f.producer.enqueue("video-poll", "viral-poll", {
+    ...payload(manual), ownerUserId: f.owner, jobId: v.taskId, suiteId: v.suiteId, versionId: v.id,
+  });
+  await until(async () => (await f.metrics()).failed === 1);
+  await f.worker.close();
+  assert.equal(change.mock.callCount(), 3);
+  change.mock.restore();
+  const replacement = await BullMQQueueAdapter.connect(f.config);
+  try {
+    f.received.pending = false;
+    await f.app.resumeInFlightViralVideoTasks();
+    const next = await f.repo.pollKey(v.id);
+    assert.ok(next?.startsWith("viral-poll:"));
+    assert.equal(await f.producer.jobState("video-poll", manual), "terminal");
+    assert.equal((await f.metrics()).waiting, 1);
+    await f.start(replacement);
+    await until(async () => await f.status() === "completed");
+    assert.deepEqual([f.received.submits, f.received.queries.length, f.received.downloads], [1, 1, 1]);
+  } finally { await replacement.close(); }
+});
+
+test("manual refresh respects live leases and takes over expired or missing active polls", { skip }, async t => {
+  const f = await videoFixture(t, 15_000, 10_000);
+  await f.start(f.worker);
+  await until(async () => (await f.metrics()).delayed === 1);
+  await f.worker.close();
+  const v = await f.version();
+  const url = `/api/viral-video/${v.suiteId}/versions/${v.id}/sync`;
+  const refresh = () => f.app.fastify.inject({ method: "POST", url, headers: f.reader });
+  const lock = async (key: string) => assert.ok(await f.repo.changePollKey(v.id, await f.repo.pollKey(v.id), "active:" + key));
+  await lock((await f.repo.pollKey(v.id))!);
+  assert.equal((await refresh()).statusCode, 409);
+  await lock(`manual:${Date.now()}:${randomUUID()}:0`);
+  await f.app.resumeInFlightViralVideoTasks();
+  assert.equal((await f.metrics()).delayed, 2);
+  assert.equal((await refresh()).statusCode, 409);
+  assert.equal(f.received.queries.length, 0);
+  await lock(`manual:${Date.now() - 181_000}:${randomUUID()}:0`);
+  assert.equal((await refresh()).statusCode, 200);
+  assert.ok((await f.repo.pollKey(v.id))?.startsWith("viral-poll:"));
+  assert.equal((await f.metrics()).delayed, 3);
+  await lock(`viral-poll:${v.id}:${randomUUID()}:0`);
+  f.received.pending = false;
+  const response = await refresh();
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.json().data.status, "completed");
+  assert.deepEqual([f.received.submits, f.received.queries.length, f.received.downloads], [1, 2, 1]);
+});
+
+test("startup consumes a paid receipt after all submission retries fail without billing twice", { skip }, async t => {
+  const f = await videoFixture(t, 15_000);
+  const mark = t.mock.method(f.repo, "markSubmitted", async () => { throw new Error("database unavailable"); });
+  await f.start(f.worker);
+  await until(async () => (await f.producer.getQueueMetrics())["video-submit"].failed === 1);
+  await f.worker.close();
+  const v = await f.version();
+  const key = `viral-videos/${v.suiteId}/${v.taskId}/v1.submission.json`;
+  assert.ok(await f.storage.stat(key));
+  assert.equal(v.status, "pending");
+  assert.equal(mark.mock.callCount(), 12);
+  mark.mock.restore();
+  const get = f.storage.get.bind(f.storage);
+  let reads = 0;
+  t.mock.method(f.storage, "get", async (name: string) => {
+    if (name === key && ++reads === 1) throw Object.assign(new Error("read failed"), { code: "OBJECT_READ_TIMEOUT" });
+    return get(name);
+  });
+  const replacement = await BullMQQueueAdapter.connect(f.config);
+  try {
+    f.received.pending = false;
+    await f.start(replacement);
+    await until(async () => await f.status() === "completed");
+    assert.equal((await f.version()).providerTaskId, "paid");
+    assert.equal(await f.storage.stat(key), null);
+    assert.deepEqual([reads, f.received.submits, f.received.queries.length, f.received.downloads], [2, 1, 1, 1]);
+    assert.ok(f.received.owners.every(owner => owner === f.owner));
+  } finally { await replacement.close(); }
+});
+
+test("a worker taking over an expired manual lease excludes refresh during the provider query", { skip }, async t => {
+  const f = await videoFixture(t, 15_000, 10_000);
+  await f.start(f.worker);
+  await until(async () => (await f.metrics()).delayed === 1);
+  const v = await f.version();
+  const manual = `manual:${Date.now() - 181_000}:${randomUUID()}:0`;
+  assert.ok(await f.repo.changePollKey(v.id, await f.repo.pollKey(v.id), "active:" + manual));
+  const release = Promise.withResolvers<void>();
+  let queries = 0;
+  t.mock.method(f.videoProvider, "queryTask", async () => {
+    if (++queries === 1) await release.promise;
+    return { status: "completed" };
+  });
+  try {
+    await f.producer.enqueue("video-poll", "viral-poll", {
+      ...payload(manual), ownerUserId: f.owner, jobId: v.taskId, suiteId: v.suiteId, versionId: v.id,
+    });
+    await until(async () => queries === 1);
+    const url = `/api/viral-video/${v.suiteId}/versions/${v.id}/sync`;
+    const response = await f.app.fastify.inject({ method: "POST", url, headers: f.reader });
+    assert.equal(response.statusCode, 409);
+  } finally { release.resolve(); }
+  await until(async () => await f.status() === "completed");
+  assert.deepEqual([queries, f.received.downloads], [1, 1]);
 });

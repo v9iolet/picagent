@@ -61,3 +61,10 @@ export const libraryAssetSchema = z.object({
   suiteId: z.string().nullable().default(null), summary: z.string().default(""),
   visualStructure: metadata.default({}), source: metadata.default({}),
 }, invalidAsset);
+
+export const libraryReferenceQuerySchema = z.object({
+  targetType: z.enum(["plan", "task"]).optional(), targetId: z.string().optional(),
+});
+export const libraryReferenceSchema = libraryReferenceQuerySchema.required().extend({
+  resourceId: z.string(), createdBy: z.string().nullish(),
+});

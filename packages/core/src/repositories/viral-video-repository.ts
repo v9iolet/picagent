@@ -100,10 +100,13 @@ export interface ViralVideoRepository extends HookRepository {
   savePlan(suiteId: string, plan: Snapshot, cards: { task: ViralTask; version: ViralVersion }[], transition: ScriptTransition): Promise<boolean>;
   reopenVersionForSync(version: ViralVersion, runs: PipelineRepository): Promise<boolean>;
   beginNextVersion(version: ViralVersion, runs: PipelineRepository): Promise<boolean>;
+  claimSubmission(id: string, claimed: boolean): Promise<boolean>;
+  pollKey(id: string): Promise<string | null>;
+  changePollKey(id: string, previous: string | null, next: string): Promise<boolean>;
   markSubmitted(version: ViralVersion): Promise<void>;
-  finishVersion(version: ViralVersion): Promise<void>;
+  finishVersion(version: ViralVersion, expected?: ViralVersion["status"]): Promise<void>;
   setCurrentVersion(taskId: string, versionId: string): Promise<boolean>;
-  listInFlightVersions(suites: SuiteRepository): Promise<ViralVersion[]>;
+  listInFlightVersions(suites: SuiteRepository, includeClaimed?: boolean): Promise<ViralVersion[]>;
   getFeedSummary(suiteId: string): Promise<ViralFeedSummary>;
 }
 

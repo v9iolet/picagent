@@ -8,7 +8,6 @@ import { computeOutpaintCanvas } from "@picagent/shared/image-editor";
 import { buildImageEditPrompt, imageEditProductInputs, ImageEditorService, MemoryImageEditorRepository, type EditOperation, type ImageEditCommand, type ImageEditProvider, type ImageSource } from "@picagent/core/image-editor";
 import { createImageEditorApi } from "@picagent/api/image-editor-api";
 import { createSuiteStudioApp } from "@picagent/api/app";
-import { dispatchInputImageUpload } from "@picagent/api/multipart";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
 import { DashScopeOcrProvider } from "@picagent/core/providers/dashscope-ocr-provider";
@@ -837,8 +836,8 @@ test("product restoration defaults to all originals, accepts one candidate or a 
   const form = new FormData();
   form.append("file", new Blob([Uint8Array.from(png)], { type: "image/png" }), "依据图.png");
   const request = new Request("http://local.test", { method: "POST", body: form });
-  const upload = await dispatchInputImageUpload(app, uploadPath, Buffer.from(await request.arrayBuffer()), {
-    "content-type": request.headers.get("content-type") ?? "",
+  const upload = await app.request("POST", uploadPath, {
+    body: Buffer.from(await request.arrayBuffer()), headers: { "content-type": request.headers.get("content-type") ?? "" },
   });
   assert.equal(upload?.status, 201);
   const uploaded = (upload?.body as { data: { objectKey: string; thumbnailUrl: string } }).data;

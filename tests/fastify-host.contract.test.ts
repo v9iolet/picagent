@@ -132,6 +132,7 @@ test("访客仅读系统达人和平台，工作区并发隔离，拒绝访问�
   assert.ok(results.every(r => r.statusCode === 200));
   assert.deepEqual(actors.sort(), ["admin", "guest", "user"]);
   const base = "/api/viral-video/creators";
+  error(await app.inject({ url: base + "?scope=bad", headers: reader }), 400, "INVALID_CREATOR_INPUT");
   for (const suffix of ["", "?scope=system", "/" + seed.id + "/image", "/" + seed.id + "/thumbnail"]) {
     assert.equal((await app.inject(base + suffix)).statusCode, 200);
   }
@@ -157,7 +158,7 @@ test("访客仅读系统达人和平台，工作区并发隔离，拒绝访问�
   assert.equal(consumed, false);
 });
 
-test("编码的 API 路径在静态回退和通配符路由上同样检查身份与资源权限", async t => {
+test("编码的 API 路径在静态回退和未匹配路径上同样检查身份与资源权限", async t => {
   const { service, reader, admin } = await createRoleSessions();
   const app = host(t, { authService: service });
   error(await app.inject("/%61pi"), 401, "UNAUTHORIZED");
@@ -231,7 +232,7 @@ test("登出和强制下线允许 JSON 空体或空白，仍拒绝损坏的 JSON
   error(await app.inject({ url: "/api/health", headers: reader }), 401, "UNAUTHORIZED");
 });
 
-test("原生和桥接路由都按方法与路径限制请求体，支持分块与 multipart 总量限制", async t => {
+test("Fastify 路由按方法与路径限制请求体，支持分块与 multipart 总量限制", async t => {
   const app = host(t);
   const mib = 1024 ** 2;
   for (const [method, path, limit] of [["POST", "/api/suites", mib], ...largeBodyRoutes] as const) {

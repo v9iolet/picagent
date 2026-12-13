@@ -38,6 +38,9 @@ export interface QueueRuntime {
   enqueueDelayed(queue: QueueName, name: string, data: QueueJobPayload, delayMs: number): Promise<void>;
   // Parent reads terminal results from the repository, including failed children.
   enqueueFlow(parent: QueueJob, children: QueueJob[]): Promise<void>;
+  readonly maxAgeMs?: number;
+  jobState(name: QueueName, key: string): Promise<"missing" | "terminal" | "pending">;
+  hasPendingJob(name: QueueName, key: string): Promise<boolean>;
   getQueueMetrics(): Promise<QueueMetrics>;
   close(): Promise<void>;
 }
@@ -47,6 +50,7 @@ export interface RuntimeOptions {
   backoffMs?: number;
 }
 
+export const defaultReconcileAgeMs = 86_400_000;
 export const attempts = 3;
 export const backoffMs = 5000;
 export const retention = {
@@ -103,6 +107,7 @@ export function isTransientError(error: unknown): boolean {
   if (!error || typeof error !== "object" || error instanceof AuthError || error instanceof UnrecoverableError) return false;
   const e = error as { status?: number; statusCode?: number; httpStatus?: number; code?: string; message?: string; name?: string; cause?: unknown };
   if (/_NOT_CONFIGURED|CONTENT_SAFETY|VALIDATION/i.test([e.code, e.message].join(" "))) return false;
+  if (/\bOBJECT_READ_(FAILED|TIMEOUT)\b/.test([e.code, e.message].join(" "))) return true;
   const status = e.status ?? e.statusCode ?? e.httpStatus ?? Number(e.message?.match(/(?:^|HTTP[_ :]*|\s)([45]\d\d)\b/i)?.[1]);
   if (status) return status === 429 || status === 408 || (status >= 500 && status < 600);
   return /^(?:EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|UND_ERR_.*TIMEOUT|UND_ERR_SOCKET)$/.test(e.code ?? "") ||

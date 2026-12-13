@@ -1,3 +1,4 @@
+import { createViralPipeline } from "../viral-video/pipeline.js";
 import { getCurrentActor } from "../auth/request-actor.js";
 import { fail } from "../api-errors.js";
 import { MemoryViralVideoRepository } from "../repositories/memory-viral-video-repository.js";
@@ -49,7 +50,8 @@ export function createStudioServices(deps: StudioDependencies, role: "api" | "wo
   });
   const listingRepository = deps.listingRepository ?? new MemoryListingRepository();
   const queue = deps.queue ?? new InlineTestQueueAdapter({
-    enforceWorkspaceContext: !!deps.authService, imageConcurrency: deps.imageGenerationConcurrency, backoffMs: deps.imageRetryDelayMs,
+    enforceWorkspaceContext: !!deps.authService, imageConcurrency: deps.imageGenerationConcurrency,
+    cancelPollsOnClose: true, videoConcurrency: deps.videoGenerationConcurrency, backoffMs: deps.imageRetryDelayMs,
   });
   const jobs = createStudioJobs(queue, deps.repository, pipelineRepository, role === "worker");
   const editor = deps.editor ?? deps.imageEditorApi;
@@ -141,8 +143,9 @@ export function createStudioServices(deps: StudioDependencies, role: "api" | "wo
     getStudioState: (suiteId) => pipeline.getStudioState(suiteId, "aplus"),
   });
 
+  const viral = createViralPipeline({ deps, jobs, viralVideoRepository, pipelineRepository, resolveVision });
   return {
-    deps, viralVideoRepository, pipeline, replicaPipeline, aplusPlanning, aplusGeneration, aplusResults,
+    deps, viral, viralVideoRepository, pipeline, replicaPipeline, aplusPlanning, aplusGeneration, aplusResults,
     queue, enqueueReverse, planGeneration, baseGeneration, listing, productCards, productCardRepository, productOnboarding, resolveImage, resolveVision,
     categoryPromptRepository, reverseRepository, pipelineRepository, listingRepository,
     loadSuiteImageEditChildren, createTaskBatch, ...planning,

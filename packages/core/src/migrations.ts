@@ -1,4 +1,7 @@
-import type { QueueName } from "./queue/runtime.js";
+import { PostgresPipelineRepository } from "./repositories/postgres-pipeline-repository.js";
+import { PostgresViralVideoRepository } from "./repositories/postgres-viral-video-repository.js";
+import { summarizeViralRun } from "./viral-video/settle.js";
+import { defaultReconcileAgeMs, type QueueName } from "./queue/runtime.js";
 import { listingGenerationKey } from "./listing-copy-generation.js";
 import { workspacePath } from "./workspace-path.js";
 import { runWithOwnerUserId } from "./auth/request-actor.js";
@@ -57,9 +60,10 @@ type Pending = (name: QueueName, key: string) => Promise<boolean>;
 
 // Only look up expired records. A Redis error must propagate, never count as
 // absence. Compare the original revision/status again when writing back.
-export async function reconcileQueueJobs(pool: Pool, pending: Pending, maxAgeMs = 86_400_000) {
+export async function reconcileQueueJobs(pool: Pool, pending: Pending, maxAgeMs = defaultReconcileAgeMs) {
   if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs <= 0) throw new Error("Invalid queue reconciliation window");
   const cutoff = new Date(Date.now() - maxAgeMs);
+  await reconcileViralVideoJobs(pool, pending, cutoff);
   const activeRuns = new Set<string>();
   const runs = await pool.query<{ id: string; suite_id: string; resume_count: number; updated: string }>(
     `SELECT id, suite_id, resume_count, updated_at::text AS updated FROM suite_workbench.suite_pipeline_runs
@@ -134,6 +138,42 @@ export async function reconcileQueueJobs(pool: Pool, pending: Pending, maxAgeMs 
   }
 }
 
+async function reconcileViralVideoJobs(pool: Pool, pending: Pending, cutoff: Date) {
+  const scripts = await pool.query<{ id: string; resume_count: number; updated: string }>(
+    `SELECT id, resume_count, updated_at::text AS updated FROM suite_workbench.suite_pipeline_runs
+     WHERE status='running' AND current_phase='viral_scripting' AND updated_at < $1`, [cutoff]);
+  for (const run of scripts.rows) {
+    if (await pending("llm-plan", `viral-script:${run.id}:${run.resume_count}`)) continue;
+    await pool.query(`UPDATE suite_workbench.suite_pipeline_runs SET status='failed', error_code='PIPELINE_INTERRUPTED',
+      error_message='编剧任务中断，请重试', completed_at=now(), updated_at=now()
+      WHERE id=$1 AND status='running' AND current_phase='viral_scripting' AND resume_count=$2 AND updated_at=$3`,
+      [run.id, run.resume_count, run.updated]);
+  }
+
+  // Claimed submissions require a storage receipt check in resumeInFlightViralVideoTasks.
+  const versions = await pool.query<{ id: string; task_id: string; suite_id: string }>(
+    `SELECT v.id, v.task_id, v.suite_id FROM suite_workbench.viral_video_versions v
+     JOIN suite_workbench.suites s ON s.id=v.suite_id
+     WHERE v.status='pending' AND NOT v.submission_claimed AND v.created_at < $1 AND s.deleted_at IS NULL`, [cutoff]);
+  const affected = new Set<string>();
+  for (const v of versions.rows) {
+    if (await pending("video-submit", `viral-submit:${v.task_id}:${v.id}`)) continue;
+    const result = await pool.query(`UPDATE suite_workbench.viral_video_versions SET status='failed',
+      error_code='GENERATION_INTERRUPTED', error_message='视频提交中断，请重试', completed_at=now()
+      WHERE id=$1 AND status='pending' AND NOT submission_claimed AND created_at < $2`, [v.id, cutoff]);
+    if (result.rowCount) affected.add(v.suite_id);
+  }
+  // Also cover a restart between the last version update and batch settlement.
+  const unsettled = await pool.query<{ suite_id: string }>(`SELECT suite_id FROM suite_workbench.suite_pipeline_runs r
+    WHERE status='running' AND current_phase='video_generating' AND updated_at < $1
+    AND NOT EXISTS (SELECT 1 FROM suite_workbench.viral_video_versions v
+      WHERE v.suite_id=r.suite_id AND v.status IN ('pending','running'))`, [cutoff]);
+  for (const row of unsettled.rows) affected.add(row.suite_id);
+  const repo = new PostgresViralVideoRepository(pool);
+  const runs = new PostgresPipelineRepository(pool);
+  for (const id of affected) await summarizeViralRun(id, repo, runs);
+}
+
 async function interruptTask(tasks: PostgresTaskRepository, id: string, owner: string | null) {
   try {
     const close = () => tasks.failAttempt(id, "PIPELINE_INTERRUPTED", "生成服务中断，请手动继续出图", new Date().toISOString());
@@ -187,7 +227,7 @@ export async function runMigrations(pool: Pool, options: {
       WHERE a.status='running'`);
     for (const { id, owner } of interrupted.rows) await interruptTask(tasks, id, owner);
   }
-  // Video still uses its own resumable provider polling until ticket 07.
+  if (persistent) return;
   await pool.query(`
       WITH resumable AS (
         SELECT id, suite_id FROM suite_workbench.viral_video_versions
@@ -202,8 +242,8 @@ export async function runMigrations(pool: Pool, options: {
       UPDATE suite_workbench.suite_pipeline_runs
       SET status = 'failed', error_code = 'PIPELINE_INTERRUPTED',
           error_message = '生成服务中断，请继续流水线', updated_at = now()
-      WHERE status = 'running' AND (NOT $1::boolean OR current_phase IN ('viral_scripting','video_generating')) AND NOT (
+      WHERE status = 'running' AND NOT (
         current_phase = 'video_generating' AND suite_id IN (SELECT suite_id FROM resumable)
       )
-    `, [persistent]);
+    `);
 }

@@ -1,5 +1,5 @@
 import { getCurrentActor, requireAdminActor, requireAuthenticatedActor } from "@picagent/core/auth/request-actor";
-import { decodeParam } from "./router.js";
+import { decodeParam } from "./path.js";
 
 const publicAuthRoutes = new Set([
   "GET /api/auth/session", "GET /api/auth/captcha", "POST /api/auth/login", "POST /api/auth/logout",
