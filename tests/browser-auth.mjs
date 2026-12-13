@@ -664,10 +664,10 @@ test("访客预览仅访问公开接口，五个入口刷新、登录认领与�
     if (path === "/create/suite") {
       const tight = "gan65-product-tight.jpg";
       await page.getByLabel(upload, { exact: true }).setInputFiles("apps/web/public/assets/" + tight);
-      const thumbnails = page.locator(".ss-thumb");
+      const thumbnails = page.getByRole("group", { name: /^已选原图 / });
       await thumbnails.filter({ has: page.getByAltText(tight, { exact: true }) })
         .dragTo(thumbnails.filter({ has: image }));
-      await page.waitForFunction(name => document.querySelector(".ss-thumb img")?.alt === name, tight);
+      await page.waitForFunction(name => document.querySelector('[aria-label^="已选原图 "] img')?.alt === name, tight);
     }
     if (path === "/") {
       await page.getByLabel("上传 .txt 文本附件").setInputFiles({ name: "资料.txt", mimeType: "text/plain", buffer: Buffer.from("规格") });
@@ -808,7 +808,7 @@ test("访客预览仅访问公开接口，五个入口刷新、登录认领与�
       await page.unroute(uploadPath);
       await goto(path);
       await image.waitFor();
-      assert.equal(await page.locator(".ss-thumb").count(), 2);
+      assert.equal(await page.getByRole("group", { name: /^已选原图 / }).count(), 2);
       assert.equal(await page.getByLabel("商品卖点与生成要求").inputValue(), "测试草稿 " + path);
     }
     const generated = page.waitForRequest(req => req.method() === "POST" && new URL(req.url()).pathname === endpoint);

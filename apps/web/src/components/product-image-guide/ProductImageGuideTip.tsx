@@ -1,5 +1,7 @@
-import { InfoTip } from "../ui/InfoTip";
-import "./ProductImageGuideTip.css";
+import { useId, useState } from "react";
+import { Check, CircleHelp, X } from "lucide-react";
+import { Button } from "../shadcn/button";
+import { Popover, PopoverContent, PopoverTrigger } from "../shadcn/popover";
 
 interface GuideTile {
   src: string;
@@ -46,57 +48,38 @@ const GUIDE_TILES: readonly GuideTile[] = [
 ];
 
 export function ProductImageGuideTip({ label }: { label: string }) {
-  return (
-    <InfoTip
-      label={label}
-      align="start"
-      placement="bottom"
-      popoverClassName="pig-popover"
-      content={
-        <div className="pig-content">
-          <div className="pig-rules">
-            <p>1.可上传同一商品的多视角原图，帮助 AI 更准确还原商品细节。</p>
-            <p>2.最多支持 6 张图片，第一张将作为主图重点参考，建议选择角度最全的一张。</p>
-          </div>
-          <div className="pig-grid">
-            {GUIDE_TILES.map((tile) => (
-              <div className="pig-tile" key={tile.src}>
-                <img src={tile.src} alt={tile.alt} />
-                <span
-                  className={`pig-badge ${tile.valid ? "is-valid" : "is-invalid"}`}
-                  aria-hidden="true"
-                >
-                  {tile.valid ? (
-                    <svg viewBox="0 0 16 16" fill="none">
-                      <path
-                        d="M3.5 8.3L6.6 11.4L12.5 4.8"
-                        stroke="currentColor"
-                        strokeWidth="2.4"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  ) : (
-                    <svg viewBox="0 0 16 16" fill="none">
-                      <path
-                        d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5"
-                        stroke="currentColor"
-                        strokeWidth="2.4"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                  )}
-                </span>
-                {tile.tag && (
-                  <span className={`pig-tag${tile.tag.length >= 4 ? " is-wide" : ""}`}>
-                    {tile.tag}
-                  </span>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      }
-    />
-  );
+  const id = useId();
+  const [mode, setMode] = useState<"hover" | "pinned" | null>(null);
+  return <Popover open={!!mode} onOpenChange={open => { if (!open) setMode(null); }}>
+    <PopoverTrigger asChild>
+      <Button type="button" variant="ghost" size="icon" className="size-6 text-muted-foreground" aria-label={label}
+        aria-controls={mode ? id : undefined} aria-describedby={mode ? id : undefined}
+        onPointerEnter={event => { if (event.pointerType === "mouse" && !mode) setMode("hover"); }}
+        onPointerLeave={() => { if (mode === "hover") setMode(null); }}
+        onClick={event => {
+          event.preventDefault();
+          setMode(mode === "pinned" ? null : "pinned");
+        }}>
+        <CircleHelp />
+      </Button>
+    </PopoverTrigger>
+    <PopoverContent id={id} role="tooltip" align="start" collisionPadding={12}
+      onOpenAutoFocus={event => event.preventDefault()} onCloseAutoFocus={event => event.preventDefault()}
+      className="max-h-[calc(100dvh-24px)] w-[min(348px,calc(100vw-24px))] overflow-auto rounded-xl text-sm">
+      <p className="m-0">1.可上传同一商品的多视角原图，帮助 AI 更准确还原商品细节。</p>
+      <p className="pt-1 pb-3">2.最多支持 6 张图片，第一张将作为主图重点参考，建议选择角度最全的一张。</p>
+      <div className="grid grid-cols-3 gap-2">
+        {GUIDE_TILES.map(tile => (
+          <figure key={tile.src} className="relative m-0 aspect-square overflow-hidden rounded-lg bg-muted">
+            <img className="size-full object-cover" src={tile.src} alt={tile.alt} />
+            <span role="img" aria-label={tile.valid ? "推荐" : "不推荐"}
+              className="absolute top-1 right-1 grid size-5 place-items-center rounded-full bg-destructive text-white aria-[label=推荐]:bg-emerald-600">
+              {tile.valid ? <Check size={14} /> : <X size={14} />}
+            </span>
+            {tile.tag && <figcaption className="absolute bottom-1 left-1 rounded bg-black/70 px-1.5 py-0.5 text-xs text-white">{tile.tag}</figcaption>}
+          </figure>
+        ))}
+      </div>
+    </PopoverContent>
+  </Popover>;
 }

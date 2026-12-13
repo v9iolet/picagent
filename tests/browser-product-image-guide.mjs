@@ -131,10 +131,10 @@ async function assertGuidePopoverContents(popover) {
   await popover.waitFor({ state: "visible" });
   assert.equal(await popover.getAttribute("role"), "tooltip");
 
-  const rules = await popover.locator(".pig-rules p").allTextContents();
+  const rules = await popover.locator("p").allTextContents();
   assert.deepEqual(rules, [RULE_1, RULE_2]);
 
-  const imgStates = await popover.locator(".pig-tile img").evaluateAll((imgs) =>
+  const imgStates = await popover.locator("figure img").evaluateAll((imgs) =>
     Promise.all(
       imgs.map(
         (img) =>
@@ -156,9 +156,9 @@ async function assertGuidePopoverContents(popover) {
     );
   }
 
-  assert.equal(await popover.locator(".pig-badge.is-valid").count(), 3);
-  assert.equal(await popover.locator(".pig-badge.is-invalid").count(), 3);
-  const tags = await popover.locator(".pig-tag").allTextContents();
+  assert.equal(await popover.getByRole("img", { name: "推荐", exact: true }).count(), 3);
+  assert.equal(await popover.getByRole("img", { name: "不推荐", exact: true }).count(), 3);
+  const tags = await popover.locator("figcaption").allTextContents();
   assert.deepEqual(tags, ["首张", "首张非局部", "模糊", "拼图"]);
 }
 
@@ -180,7 +180,7 @@ test("商品原图与产品原图标题说明浮层：正反例视觉图、文�
   const suiteHeading = page.getByRole("heading", { name: "商品原图", level: 2, exact: true });
   await suiteHeading.waitFor({ state: "visible" });
 
-  const suiteCounter = page.locator(".pig-heading-row > small", { hasText: "0 / 6" });
+  const suiteCounter = page.getByText("0 / 6", { exact: true });
   await suiteCounter.waitFor({ state: "visible" });
   const headingBox = await suiteHeading.boundingBox();
   const counterBox = await suiteCounter.boundingBox();
@@ -192,7 +192,7 @@ test("商品原图与产品原图标题说明浮层：正反例视觉图、文�
 
   // Hover opens the popover
   await suiteTrigger.hover();
-  const popover = page.locator(".pa-info-popover.pig-popover");
+  const popover = page.getByRole("tooltip");
   await assertGuidePopoverContents(popover);
   await assertFitsViewport(page, popover, "suite 1440x900 hover");
 
@@ -221,7 +221,7 @@ test("商品原图与产品原图标题说明浮层：正反例视觉图、文�
   const replicaHeading = page.getByRole("heading", { name: "产品原图（选填）", level: 2, exact: true });
   await replicaHeading.waitFor({ state: "visible" });
 
-  const replicaCounter = page.locator(".pig-heading-row > small", { hasText: "0 / 6" });
+  const replicaCounter = page.locator("section").filter({ has: replicaHeading }).getByText("0 / 6", { exact: true });
   await replicaCounter.waitFor({ state: "visible" });
   const replicaHeadingBox = await replicaHeading.boundingBox();
   const replicaCounterBox = await replicaCounter.boundingBox();

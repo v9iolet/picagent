@@ -183,7 +183,7 @@ test("A+ 选卡出图后可改字并更新交付图和长图，生成记录可�
   assert.equal(await config.getByRole("checkbox", { name: /普通 A\+/ }).isChecked(), true);
 
   await config.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
-  await config.locator(".ss-thumb").waitFor();
+  await config.getByRole("group", { name: /^已选原图 / }).waitFor();
   const extraModules = APLUS_MODULES.slice(6, 10).map(({ name }) => config.getByRole("checkbox", { name, exact: true }));
   for (const checkbox of extraModules) await checkbox.check();
   await config.getByRole("checkbox", { name: "工艺制作图", exact: true }).click();
@@ -442,7 +442,7 @@ test("A+ 选卡出图后可改字并更新交付图和长图，生成记录可�
   await button("删除批次").click();
   assert.equal((await deleted).status(), 200);
   await page.waitForURL(url("/create/aplus"));
-  assert.equal(await config.locator(".ss-thumb").count(), 0);
+  assert.equal(await config.getByRole("group", { name: /^已选原图 / }).count(), 0);
   const refreshedFeed = page.waitForResponse((response) => response.url().includes("/api/suites/feed?origin=aplus"));
   await button("生成记录").click();
   const { items } = (await (await refreshedFeed).json()).data;
@@ -531,7 +531,7 @@ test("A+ 卖点输入随选卡切换，帮写支持编辑与撤销，移除商�
   assert.equal(await aiWrite.isDisabled(), true);
   await config.getByText("请先上传商品原图，再使用 AI 帮写。").waitFor();
   await config.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
-  await config.locator(".ss-thumb").waitFor();
+  await config.getByRole("group", { name: /^已选原图 / }).waitFor();
   await info.fill("原有卖点：磨砂杯身");
   await aiWrite.click();
   const pending = config.getByRole("button", { name: "AI 帮写中…", exact: true });

@@ -1,5 +1,7 @@
-import { usePolling } from "../../hooks/usePolling";
-import { useState, type ComponentProps } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useDraftScope } from "../../context/DraftBoundary";
+import { queryKeys } from "../../lib/query";
+import { useEffect, useEffectEvent, useState, type ComponentProps } from "react";
 import type { ResolvedDeliverySlot } from "@picagent/shared/workbench-delivery";
 import { createGenerationActions, suiteApi } from "../../api/client";
 import { LazyImageEditorModal } from "../../features/image-editor/LazyImageEditorModal";
@@ -13,6 +15,8 @@ export const readRetryJobStatus = async (job: string, signal?: AbortSignal) =>
 export const readImageEditJobStatus = async (job: string, signal?: AbortSignal) =>
   ((await suiteApi.getImageEditTask(job, signal)).task as { status: string }).status;
 
+const inProgress = (status?: string) => !!status && ["running", "generating", "pending", "queued"].includes(status);
+
 export function useResultJob(
   job: string,
   readStatus: (job: string, signal?: AbortSignal) => Promise<string>,
@@ -23,22 +27,34 @@ export function useResultJob(
   notify: (text: string) => void,
   failureMessage = "图片生成失败，请重试。",
 ) {
-  usePolling(async signal => {
-    const status = await readStatus(job, signal);
-    if (signal.aborted || status === "running" || status === "generating") return;
-    await refresh(suiteId, signal);
-    if (signal.aborted) return;
-    notify(success.includes(status) ? "图片已更新" : failureMessage);
-    setJob("");
-  }, {
-    enabled: Boolean(job),
-    initialDelayMs: 1000,
-    intervalMs: 3000,
-    onError: error => {
-      notify(message(error));
-      setJob("");
-    },
-  }, [job, suiteId]);
+  const scope = useDraftScope();
+  const kind = readStatus === readRetryJobStatus ? "retry" : "edit";
+  const { data, error } = useQuery({
+    queryKey: queryKeys.resultJob(scope, suiteId, kind, job),
+    enabled: !!job && scope !== "guest",
+    queryFn: ({ signal }) => readStatus(job, signal),
+    refetchInterval: query => inProgress(query.state.data) ? 3000 : false,
+    refetchIntervalInBackground: false,
+    retry: false,
+    gcTime: 0,
+  });
+  const finish = useEffectEvent(async (signal: AbortSignal) => {
+    try {
+      if (error) throw error;
+      await refresh(suiteId, signal);
+      if (!signal.aborted) notify(success.includes(data!) ? "图片已更新" : failureMessage);
+    } catch (cause) {
+      if (!signal.aborted) notify(message(cause));
+    } finally {
+      if (!signal.aborted) setJob("");
+    }
+  });
+  useEffect(() => {
+    if (!job || (!error && (!data || inProgress(data)))) return;
+    const controller = new AbortController();
+    void finish(controller.signal);
+    return () => controller.abort();
+  }, [job, data, error, suiteId]);
 }
 
 export function StudioImageEditorHost({

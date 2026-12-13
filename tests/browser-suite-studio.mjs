@@ -318,9 +318,9 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   await page.goto(fixture.url + "suites/new");
   await page.waitForURL("**/create/suite");
   await page.getByRole("heading", { name: "AI 商品套图", exact: true }).waitFor();
-  const showcaseBoard = page.locator(".ss-showcase-board");
+  const showcaseBoard = page.getByRole("group", { name: "AI 商品套图生成实例" });
   await showcaseBoard.waitFor({ state: "visible" });
-  const showcaseBadges = await showcaseBoard.locator(".ss-showcase-badge").allTextContents();
+  const showcaseBadges = await showcaseBoard.locator("figcaption").allTextContents();
   assert.deepEqual(showcaseBadges, [
     "01 主图（白底/合规）",
     "02 场景展示",
@@ -330,7 +330,7 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   ]);
   await page.waitForFunction(
     () => {
-      const imgs = Array.from(document.querySelectorAll(".ss-showcase-board img"));
+      const imgs = Array.from(document.querySelectorAll('[aria-label="AI 商品套图生成实例"] img'));
       return (
         imgs.length === 5 &&
         imgs.every(
@@ -448,7 +448,7 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   await page.waitForTimeout(3200);
   assert.equal(statePolls(), afterCompletion, "终态后不得继续轮询");
   const first = cards.first();
-  assert.deepEqual(await first.locator(".ss-actions button").allTextContents(), ["下载", "重绘", "图片编辑", "商品还原", "AI 改字", "删除"]);
+  assert.deepEqual(await first.getByRole("group", { name: "图片操作" }).getByRole("button").allTextContents(), ["下载", "重绘", "图片编辑", "商品还原", "AI 改字", "删除"]);
   await first.getByRole("button", { name: "图片编辑" }).click();
   const dialog = page.getByRole("dialog", { name: "图片编辑器" });
   await dialog.waitFor();
@@ -564,7 +564,7 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   await overseasHint.waitFor({ state: "hidden" });
   assert.equal(await page.getByLabel("白底主图张数", { exact: true }).textContent(), "1");
   await batch.getByRole("button", { name: "批次菜单" }).click();
-  await batch.getByRole("button", { name: "货架预览导出" }).click();
+  await page.getByRole("menuitem", { name: "货架预览导出" }).click();
   await page.waitForURL(`**/create/canvas/${suiteId}?view=gallery`);
   await page.getByRole("tab", { name: "成品展示板", selected: true }).waitFor();
   const gallery = page.getByRole("region", { name: "成品交付视图" });

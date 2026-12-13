@@ -1,7 +1,14 @@
-import { usePolling } from "../../hooks/usePolling";
+import { listingVersionSchema } from "@picagent/shared/creation-schemas";
+import { useZodForm } from "../../lib/form";
+import { Badge } from "../shadcn/badge";
+import { Button } from "../shadcn/button";
+import { Card } from "../shadcn/card";
+import { Input } from "../shadcn/input";
+import { Textarea } from "../shadcn/textarea";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../shadcn/tabs";
 import { useId, useState } from "react";
 import { listingFieldCounts, listingFieldEnabled, type ListingCount, type ListingRules } from "@picagent/shared/listing-config";
-import { listingCopyApi, type ApiListingContent, type ApiListingJob, type ApiListingSummary } from "../../api/client";
+import { type ApiListingContent, type ApiListingJob, type ApiListingSummary } from "../../api/client";
 import { Icon, ModelSettingsMessage } from "../../pages/shared";
 
 export const listingStatuses: Record<ApiListingSummary["status"], string> = {
@@ -32,25 +39,6 @@ export function listingMessage(error: unknown) {
   return hints[code] ?? code;
 }
 
-export function useListingCopyJob(id: string, initial?: ApiListingJob) {
-  const [job, setJob] = useState(initial);
-  const [readError, setReadError] = useState("");
-  const needsRead = !job || job.status === "running";
-  usePolling(async signal => {
-    const next = await listingCopyApi.get(id, signal);
-    if (!signal.aborted) setJob(next);
-  }, {
-    enabled: needsRead && !readError,
-    initialDelayMs: 0,
-    intervalMs: 1000,
-    onError: error => setReadError(listingMessage(error)),
-  }, [id]);
-  return {
-    job, setJob, readError,
-    retry: () => setReadError(""),
-  };
-}
-
 const countUnits: Record<ListingCount["unit"], string> = { characters: "字符", bytes: "字节", items: "条" };
 
 function CopyField({ label, value, rows, readOnly, update, notify, counts, itemLimit }: {
@@ -74,23 +62,23 @@ function CopyField({ label, value, rows, readOnly, update, notify, counts, itemL
     }
   };
   return (
-    <div className="lc-field">
-      <div className="lc-field-head">
+    <div className="grid gap-1.5">
+      <div className="flex flex-wrap items-center gap-1 font-medium">
         <label htmlFor={id}>{label}</label>
-        <button aria-label={`复制${label}`} title={`复制${label}`} disabled={!value.trim()} onClick={() => void copy()}>
+        <Button type="button" size="sm" variant="ghost" aria-label={`复制${label}`} title={`复制${label}`} disabled={!value.trim()} onClick={() => void copy()}>
           <Icon name="copy" />
-        </button>
-        {countId && <div id={countId} className="lc-counts">
+        </Button>
+        {countId && <div id={countId} className="ml-auto flex flex-wrap justify-end gap-1 text-xs text-muted-foreground">
           {counts.map(({ actual, limit, unit, itemIndex }) => (
-            <span key={itemIndex ?? unit} className="lc-count" data-over-limit={actual > limit}>
+            <Badge key={itemIndex ?? unit} variant="secondary" className="data-[over-limit=true]:bg-[#ffeca9] data-[over-limit=true]:text-amber-950" data-over-limit={actual > limit}>
               {itemIndex !== undefined && `第 ${itemIndex + 1} 条 `}{actual} / {limit} {countUnits[unit]}
-            </span>
+            </Badge>
           ))}
-          {itemLimit !== undefined && <span className="lc-count">每条 ≤ {itemLimit} 字符</span>}
+          {itemLimit !== undefined && <span>每条 ≤ {itemLimit} 字符</span>}
         </div>}
       </div>
-      {rows ? <textarea id={id} aria-describedby={countId} rows={rows} value={value} readOnly={readOnly} onChange={(e) => update(e.target.value)} />
-        : <input id={id} aria-describedby={countId} value={value} readOnly={readOnly} onChange={(e) => update(e.target.value)} />}
+      {rows ? <Textarea className="min-h-0 resize-y" id={id} aria-describedby={countId} rows={rows} value={value} readOnly={readOnly} onChange={(e) => update(e.target.value)} />
+        : <Input id={id} aria-describedby={countId} value={value} readOnly={readOnly} onChange={(e) => update(e.target.value)} />}
     </div>
   );
 }
@@ -107,7 +95,6 @@ function VersionEditor({ content, editable, domestic, rules, save }: {
   rules?: ListingRules;
   save: (content: Partial<ApiListingContent>) => void;
 }) {
-  const [edits, setEdits] = useState<Partial<Record<TextField | ListField, string>>>({});
   const [notice, setNotice] = useState("");
   const text = (field: TextField, label: string, rows?: number) => ({
     field, label, rows, original: content[field] ?? "", parse: (value: string) => value,
@@ -128,26 +115,35 @@ function VersionEditor({ content, editable, domestic, rules, save }: {
     { ...list("hashtags", "话题标签 (#Tag)", 3), enabled: listingFieldEnabled("hashtags", rules) },
     { ...list("missingFacts", "待补充事实", 2), enabled: false },
   ];
-  const updates = fields.flatMap(({ field, enabled, original, parse }) => {
-    const value = edits[field];
-    return enabled && value !== undefined && value !== original ? [[field, parse(value)] as const] : [];
+  // Preserve newline-separated text while typing. Only submit changed, enabled fields.
+  const schema = listingVersionSchema.transform(({ content: values }) => {
+    const patch: Partial<ApiListingContent> = {};
+    for (const { field, enabled, original, parse } of fields) {
+      const value = values[field];
+      if (enabled && typeof value === "string" && value !== original) {
+        Object.assign(patch, { [field]: parse(value) });
+      }
+    }
+    return patch;
   });
-  const patch = Object.fromEntries(updates);
+  const form = useZodForm(schema, { defaultValues: { content: {} } });
+  const edits = form.watch("content");
+  const patch = schema.parse({ content: edits });
   const counts = listingFieldCounts({ ...content, ...patch }, rules);
   return (
-    <div className="lc-fields">
+    <form className="grid gap-3" onSubmit={form.handleSubmit(changes => { if (editable && Object.keys(changes).length) save(changes); })}>
       {fields.filter(({ enabled, original }) => enabled || original).map(({ field, label, rows, enabled, original }) => (
         <CopyField key={field} label={label} rows={rows} readOnly={!editable || !enabled} notify={setNotice}
-          value={enabled ? edits[field] ?? original : original}
-          update={(value) => setEdits((previous) => ({ ...previous, [field]: value }))}
-          counts={counts.filter((count) => count.field === field)}
+          value={enabled && typeof edits[field] === "string" ? edits[field] : original}
+          update={value => form.setValue(`content.${field}`, value)}
+          counts={counts.filter(count => count.field === field)}
           itemLimit={field === "tags" && enabled ? rules?.tagMaxLength : undefined} />
       ))}
-      <div className="lc-row">
-        {editable && <button className="ss-primary" disabled={!updates.length} onClick={() => save(patch)}>保存为新版本</button>}
-        <span role="status" className="ss-help">{notice}</span>
+      <div className="flex items-center gap-2">
+        {editable && <Button type="submit" disabled={!Object.keys(patch).length}>保存为新版本</Button>}
+        <span role="status" className="text-sm text-muted-foreground">{notice}</span>
       </div>
-    </div>
+    </form>
   );
 }
 
@@ -164,30 +160,30 @@ export function ListingCopyResult({ job, blocked, domestic, rules, save, regener
   const version = job.versions.find((v) => v.id === selected) ?? latest;
   const canWrite = !blocked && job.status !== "running";
   return (
-    <div className="lc-result">
-      <div className="lc-row lc-result-head">
-        <span role="status" className="lc-status" data-status={job.status}>{listingStatuses[job.status]}</span>
-        {job.status !== "draft" && <button disabled={!canWrite || !job.inputImages.length}
-          onClick={() => { setSelected(undefined); regenerate(); }}>重新生成</button>}
+    <div className="grid min-w-0 grid-cols-1 gap-3">
+      <div className="flex items-center justify-between">
+        <Badge role="status" variant={job.status === "failed" ? "destructive" : job.status === "succeeded" ? "success" : "secondary"} data-status={job.status}>{listingStatuses[job.status]}</Badge>
+        {job.status !== "draft" && <Button variant="outline" disabled={!canWrite || !job.inputImages.length}
+          onClick={() => { setSelected(undefined); regenerate(); }}>重新生成</Button>}
       </div>
-      {job.status === "failed" && <p role="alert" className="lc-error">
+      {job.status === "failed" && <p role="alert" className="text-destructive">
         <ModelSettingsMessage code={job.errorCode ?? undefined} message={listingMessage(job.errorCode ?? "LISTING_GENERATION_FAILED")} />
       </p>}
-      {version && <>
-        <VersionEditor key={version.id} content={version.content} domestic={domestic} rules={rules} editable={canWrite && version.id === latest?.id}
-          save={save} />
-        <section className="lc-versions" aria-label="版本历史">
-          <h3>版本历史</h3>
-          <ul className="lc-list">
-            {[...job.versions].reverse().map((v) => (
-              <li key={v.id}><button aria-pressed={v.id === version.id} onClick={() => setSelected(v.id === latest?.id ? undefined : v.id)}>
-                <span>版本 {v.versionNumber}{v.id === latest?.id ? " · 最新" : ""}</span>
-                <time dateTime={v.createdAt}>{new Date(v.createdAt).toLocaleString()}</time>
-              </button></li>
-            ))}
-          </ul>
-        </section>
-      </>}
+      {version && <Tabs value={version.id} onValueChange={id => setSelected(id === latest.id ? undefined : id)}>
+        <TabsList aria-label="版本历史" className="max-w-full flex-wrap gap-1">
+          {[...job.versions].reverse().map(v => (
+            <TabsTrigger key={v.id} value={v.id} className="grid cursor-pointer gap-1 text-foreground">
+              <span>版本 {v.versionNumber}{v.id === latest.id ? " · 最新" : ""}</span>
+              <time className="text-xs text-muted-foreground" dateTime={v.createdAt}>{new Date(v.createdAt).toLocaleString()}</time>
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent key={version.id} value={version.id}>
+          <Card className="grid-cols-1 px-4">
+            <VersionEditor content={version.content} domestic={domestic} rules={rules} editable={canWrite && version.id === latest.id} save={save} />
+          </Card>
+        </TabsContent>
+      </Tabs>}
     </div>
   );
 }

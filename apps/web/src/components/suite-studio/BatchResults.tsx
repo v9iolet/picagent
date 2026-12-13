@@ -1,7 +1,15 @@
-import { useNavigate } from "@tanstack/react-router";
+import { useStore } from "zustand";
+import { createWorkbenchStore } from "../../lib/workbench-store";
+import { useMutation } from "@tanstack/react-query";
+import { useDraftScope } from "../../context/DraftBoundary";
+import { BatchMenu } from "./BatchMenu";
+import { Badge } from "../shadcn/badge";
+import { Button } from "../shadcn/button";
+import { Card } from "../shadcn/card";
+import { Textarea } from "../shadcn/textarea";
 import { ModelSettingsMessage } from "../../pages/shared";
 import { useState } from "react";
-import { createGenerationActions, suiteApi, type ApiPlatformProfile } from "../../api/client";
+import { createGenerationActions, type ApiPlatformProfile } from "../../api/client";
 import { readProductCardSnapshot } from "@picagent/shared/product-card";
 import { SUITE_CATEGORY_GROUPS, SUITE_CATEGORY_NAMES } from "@picagent/shared/suite-categories";
 import { pipelineErrorMessages } from "@picagent/shared/suite-pipeline-errors";
@@ -171,7 +179,6 @@ type Props = {
   refresh: (id: string, signal?: AbortSignal) => Promise<void>;
   onEdit: (s: StudioState) => void;
   onDelete: (id: string) => void;
-  onActivate: (id: string) => void;
 };
 
 export function BatchResults({
@@ -181,9 +188,7 @@ export function BatchResults({
   refresh,
   onEdit,
   onDelete,
-  onActivate,
 }: Props) {
-  const navigate = useNavigate();
   const id = s.suite.id,
     run = s.pipeline,
     c = fromRun(run),
@@ -217,28 +222,29 @@ export function BatchResults({
         : null;
   const [submitGeneration] = useState(createGenerationActions);
   const [picked, setPicked] = useState<string[]>([]),
-    [menu, setMenu] = useState(false),
-    [busy, setBusy] = useState(false),
-    [notice, setNotice] = useState(""),
-    [supplement, setSupplement] = useState("");
+    [notice, setNotice] = useState("");
+  const scope = useDraftScope();
+  const [facts] = useState(() => createWorkbenchStore(scope, "suite-studio", () => ({ text: "" }), {
+    key: "supplement:" + id,
+    decode: value => value && typeof value === "object" && "text" in value && typeof value.text === "string"
+      ? { text: value.text } : null,
+  }));
+  const supplement = useStore(facts, draft => draft.text);
   const [preview, setPreview] = useState<{ url: string; title: string } | null>(null);
   const [editor, setEditor] = useState<ResultCardEditor | null>(null);
   const [editJob, setEditJob] = useState("");
   const [retryJob, setRetryJob] = useState("");
   const [showListingCopy, setShowListingCopy] = useState(false);
-  const act = async (fn: () => Promise<void>) => {
+  const action = useMutation({
+    mutationFn: (run: () => Promise<void>) => run(),
+    onError: error => setNotice(message(error)),
+  });
+  const busy = action.isPending;
+  function act(fn: () => Promise<void>) {
     if (busy) return;
-    setBusy(true);
-    setMenu(false);
     setNotice("");
-    try {
-      await fn();
-    } catch (e) {
-      setNotice(message(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+    action.mutate(fn);
+  }
   useResultJob(
     retryJob,
     readRetryJobStatus,
@@ -262,7 +268,7 @@ export function BatchResults({
   const resume = (action: string, fields?: object) =>
     void act(async () => {
       await studioApi.resume(id, action, fields);
-      onActivate(id);
+      facts.reset();
       await refresh(id);
     });
   const selected = ready.map((card) => card.parentTaskId).filter((task) => picked.includes(task));
@@ -271,8 +277,8 @@ export function BatchResults({
   const originals = s.inputImages[0];
   const productCardSnapshot = readProductCardSnapshot(run?.config?.productCardSnapshot);
   return (
-    <section className="ss-batch" role="region" aria-label="生成批次">
-      <header className="ss-batch-head">
+    <section className="grid min-w-0 grid-cols-1 gap-4" role="region" aria-label="生成批次">
+      <header className="flex flex-wrap items-center gap-2 rounded-xl border border-solid border-border bg-card p-3">
         <label>
           <input
             aria-label="全选本批次"
@@ -282,85 +288,41 @@ export function BatchResults({
             onChange={(e) => setPicked(e.target.checked ? ready.map((x) => x.parentTaskId) : [])}
           />
         </label>
-        <div className="ss-batch-title">
+        <div className="min-w-0 flex-1 basis-44 [&_h3]:truncate [&_small]:text-xs [&_small]:text-muted-foreground">
           <h3>{s.suite.name}</h3>
           <small>
             {new Date(s.suite.createdAt).toLocaleString()} · {slots.length} 张结果
           </small>
         </div>
-        <span data-status={effectiveStatus ?? "historical"} className="ss-status">
-          {running && <span className="ss-status-dot" aria-hidden="true" />}
+        <Badge data-status={effectiveStatus ?? "historical"} className="gap-1.5"
+          variant={effectiveStatus === "completed" ? "success" : effectiveStatus?.includes("failed") ? "destructive" : running ? "secondary" : "warning"}>
+          {running && <span className="inline-block size-1.5 animate-pulse rounded-full bg-primary" aria-hidden="true" />}
           {running
             ? runningBadgeText(run.currentPhase, s.progress.completed, total)
             : (statuses[effectiveStatus ?? ""] ?? "历史批次")}
-        </span>
+        </Badge>
         {(listingCopyStatus === "running" ||
           listingCopyStatus === "succeeded" ||
           listingCopyStatus === "failed") && (
-          <button
+          <Button size="sm" variant="outline"
             type="button"
-            className="ss-copy-status"
+            className="data-[copy-status=succeeded]:text-emerald-800! data-[copy-status=failed]:text-destructive!"
             data-copy-status={listingCopyStatus}
             onClick={() => setShowListingCopy(true)}
           >
-            {listingCopyStatus === "running" && <span className="ss-status-dot" aria-hidden="true" />}
+            {listingCopyStatus === "running" && <span className="inline-block size-1.5 animate-pulse rounded-full bg-primary" aria-hidden="true" />}
             {listingCopyBadgeLabels[listingCopyStatus]}
-          </button>
+          </Button>
         )}
-        <button onClick={() => setShowListingCopy(true)}>上架文案</button>
-        <button
+        <Button size="sm" variant="outline" onClick={() => setShowListingCopy(true)}>上架文案</Button>
+        <Button size="sm" variant="outline"
           disabled={!selected.length || busy}
           onClick={() => void act(() => download(studioApi.exportUrl(id, selected), `${s.suite.name}.zip`))}
         >
           下载所选（{selected.length}）
-        </button>
-        <div className="ss-menu">
-          <button aria-label="批次菜单" aria-expanded={menu} onClick={() => setMenu(!menu)}>
-            ···
-          </button>
-          {menu && (
-            <div className="ss-menu-list">
-              <button
-                onClick={() => {
-                  setMenu(false);
-                  onEdit(s);
-                }}
-              >
-                编辑同款配置
-              </button>
-              <button
-                onClick={() =>
-                  void act(async () => {
-                    const name = window.prompt("新的批次名称", s.suite.name)?.trim();
-                    if (name) {
-                      await suiteApi.rename(id, name);
-                      await refresh(id);
-                    }
-                  })
-                }
-              >
-                重命名
-              </button>
-              <button onClick={() => void navigate({ to: "/create/canvas/$suiteId", params: { suiteId: id } })}>进入创作板精修</button>
-              <button onClick={() => void navigate({ to: "/create/canvas/$suiteId", params: { suiteId: id }, search: { view: "gallery" } })}>
-                货架预览导出
-              </button>
-              <button
-                disabled={running}
-                onClick={() =>
-                  void act(async () => {
-                    if (window.confirm(`删除批次「${s.suite.name}」及其图片？`)) {
-                      await suiteApi.delete(id);
-                      onDelete(id);
-                    }
-                  })
-                }
-              >
-                删除
-              </button>
-            </div>
-          )}
-        </div>
+        </Button>
+        <BatchMenu state={s} disabled={busy} onEdit={() => onEdit(s)}
+          onDelete={() => { facts.reset(); onDelete(id); }} />
       </header>
       {productCardSnapshot && (
         <SelectedProductCardBar card={productCardSnapshot} readOnly compact />
@@ -368,22 +330,22 @@ export function BatchResults({
       {progressModel && (
         <StudioProgressBar {...progressModel} progressLabel="套图生成进度" stepsLabel="生成阶段进度" />
       )}
-      {errorMessage && !running && <p className="ss-note"><ModelSettingsMessage message={errorMessage} code={run?.errorCode ?? undefined} /></p>}
+      {errorMessage && !running && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900"><ModelSettingsMessage message={errorMessage} code={run?.errorCode ?? undefined} /></p>}
       {run?.status === "waiting_base_refine_decision" && (
-        <div className="ss-pause">
+        <Card className="grid-cols-1 gap-3 border-amber-200 bg-amber-50 p-4 text-amber-950 [&_small]:text-sm">
           <b>白底精修失败</b>
-          <button disabled={busy} onClick={() => resume("retry_base_refine")}>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => resume("retry_base_refine")}>
             重试精修
-          </button>
+          </Button>
           {profiles.some((p) => p.code === c.platform && p.mainImageBackground !== "pure_white_required") && (
-            <button disabled={busy} onClick={() => resume("skip_base_refine")}>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => resume("skip_base_refine")}>
               用原图继续
-            </button>
+            </Button>
           )}
-        </div>
+        </Card>
       )}
       {run?.status === "waiting_human_input" && (
-        <div className="ss-pause">
+        <Card className="grid-cols-1 gap-3 border-amber-200 bg-amber-50 p-4 text-amber-950 [&_small]:text-sm">
           <strong>补充商品事实后继续</strong>
           <small>
             {[
@@ -392,45 +354,60 @@ export function BatchResults({
                 .flatMap((a) => a.missingFacts.filter((fact) => fact.trim())),
             ].join("；")}
           </small>
-          <textarea
+          <Textarea
             aria-label="补充商品事实"
             value={supplement}
-            onChange={(e) => setSupplement(e.target.value)}
+            onChange={event => {
+              facts.setState({ text: event.target.value });
+              facts.save();
+            }}
           />
-          <button
+          <Button
             disabled={busy || !supplement.trim()}
             onClick={() => resume("submit_missing_facts", { supplementText: supplement })}
           >
             提交补录并继续
-          </button>
+          </Button>
           {[
             ["selling_points", "卖点图", ["feature_benefit", "material_detail"]],
             ["lifestyle", "场景图", ["lifestyle_use"]],
           ].map(
             ([key, label, codes]) =>
               missing.some((a) => (codes as string[]).includes(a.category)) && (
-                <button
+                <Button size="sm" variant="outline"
                   key={String(key)}
                   disabled={busy}
                   onClick={() => resume("submit_missing_facts", { counts: { [String(key)]: 0 } })}
                 >
                   将{label}改为 0 张并继续
-                </button>
+                </Button>
               ),
           )}
-        </div>
+        </Card>
       )}
       {!convergedComplete && run?.errorCode === "PIPELINE_INTERRUPTED" && (
-        <button disabled={busy} onClick={() => resume("resume_after_interrupt")}>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => resume("resume_after_interrupt")}>
           继续中断的批次
-        </button>
+        </Button>
       )}
-      <div className="ss-grid">
+      {structure && <details className="rounded-lg border border-solid border-border bg-card p-3">
+        <summary className="cursor-pointer font-medium">图片结构计划 · 主图 {structure.mainAllocation?.count ?? structure.mainImageCount ?? c.counts.main} 张 · 详情图 {structure.detailImageCount ?? 0} 张</summary>
+        <div className="mt-3 grid gap-2 text-sm">
+          {typeof structure.globalStyleCard?.promptPrefix === "string" &&
+            <p className="break-words text-muted-foreground">{structure.globalStyleCard.promptPrefix}</p>}
+          {[...(structure.mainAllocation ? [structure.mainAllocation] : []), ...structure.categoryAllocations]
+            .filter(item => item.count > 0).map(item => <div key={item.category} className="flex flex-wrap items-baseline gap-2">
+              <Badge variant="secondary">{SUITE_CATEGORY_NAMES[item.category] ?? item.category} · {item.count} 张</Badge>
+              <span className="break-words">{item.reason}</span>
+            </div>)}
+        </div>
+      </details>}
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,220px),1fr))] items-start gap-3">
         {originals && (
-          <figure className="ss-original">
-            <button onClick={() => setPreview({ url: originals.originalPreviewUrl, title: "商品原图" })}>
+          <figure className="relative m-0 grid overflow-hidden rounded-xl border border-solid border-border bg-card [&_figcaption]:absolute [&_figcaption]:top-2 [&_figcaption]:left-2 [&_figcaption]:rounded-md [&_figcaption]:bg-white/90 [&_figcaption]:px-2 [&_figcaption]:py-1 [&_figcaption]:text-xs">
+            <Button variant="ghost" className="aspect-square h-auto w-full rounded-none p-0 [&_img]:size-full [&_img]:object-contain" onClick={() => setPreview({ url: originals.originalPreviewUrl, title: "商品原图" })}>
               <img src={originals.thumbnailPreviewUrl} alt="商品原图" />
-            </button>
+            </Button>
             <figcaption>原图</figcaption>
           </figure>
         )}
@@ -443,17 +420,18 @@ export function BatchResults({
             <article
               key={task}
               data-result-card
-              className={"ss-card" + (picked.includes(task) ? " selected" : "")}
+              className="overflow-hidden rounded-xl border border-solid border-border bg-card shadow-sm data-[selected=true]:border-primary data-[selected=true]:ring-1"
+              data-selected={picked.includes(task)}
             >
-              <div className={"ss-photo" + (!card.previewUrl && running ? " is-pending" : "")}>
+              <div className="relative grid aspect-square place-items-center bg-muted text-muted-foreground [&_input]:absolute [&_input]:top-2 [&_input]:right-2 [&_input]:size-4 [&_input]:accent-primary">
                 {card.previewUrl ? (
                   <>
-                    <button
+                    <Button variant="ghost" className="aspect-square h-auto w-full rounded-none p-0 [&_img]:size-full [&_img]:object-contain"
                       aria-label={"放大 " + card.title}
                       onClick={() => setPreview({ url: card.previewUrl!, title: card.title })}
                     >
                       <img src={card.previewUrl} alt={card.title} />
-                    </button>
+                    </Button>
                     <input
                       type="checkbox"
                       aria-label={"选择 " + card.title}
@@ -464,17 +442,17 @@ export function BatchResults({
                     />
                   </>
                 ) : (
-                  <span className={running ? "ss-skeleton-label" : undefined}>
+                  <span className={running ? "animate-pulse text-sm text-muted-foreground" : undefined}>
                     {running ? placeholderPhaseText(run.currentPhase, index + 1) : "未生成"}
                   </span>
                 )}
-                <strong data-type-badge title={card.title}>
+                <strong className="pointer-events-none absolute top-2 left-2 max-w-[75%] truncate rounded-md bg-white/90 px-2 py-1 text-xs text-foreground shadow-sm" data-type-badge title={card.title}>
                   {type}
                 </strong>
               </div>
               <ResultCardActions
                 card={card}
-                disabled={busy || running || card.taskStatus === "generating" || Boolean(retryJob || editJob)}
+                disabled={busy || running || card.taskStatus === "generating" || card.taskStatus === "refining" || Boolean(retryJob || editJob)}
                 onDownload={card.previewUrl ? () => void act(() => download(card.previewUrl!, card.exportFilename ?? `${card.title}.png`)) : undefined}
                 onEdit={setEditor}
                 resolution={{ suiteId: id, sizes }}
@@ -488,9 +466,9 @@ export function BatchResults({
         {running &&
           !slots.length &&
           Array.from({ length: total }, (_, i) => (
-            <div key={i} className="ss-placeholder is-loading">
-              <span className="ss-skeleton-label">{placeholderPhaseText(run.currentPhase, i + 1)}</span>
-              <small className="ss-placeholder-num">{String(i + 1).padStart(2, "0")}</small>
+            <div key={i} className="relative grid aspect-square place-items-center rounded-xl bg-muted">
+              <span className="animate-pulse text-sm text-muted-foreground">{placeholderPhaseText(run.currentPhase, i + 1)}</span>
+              <small className="absolute top-3 left-3 text-muted-foreground">{String(i + 1).padStart(2, "0")}</small>
             </div>
           ))}
       </div>
@@ -500,7 +478,7 @@ export function BatchResults({
         </small>
       ))}
       {notice && (
-        <p role="status" className="ss-note">
+        <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
           {notice}
         </p>
       )}
@@ -515,7 +493,7 @@ export function BatchResults({
       />
       {preview && (
         <StudioDialog title={preview.title} close={() => setPreview(null)}>
-          <img className="ss-zoom" src={preview.url} alt={preview.title} />
+          <img className="max-h-[75vh] w-full object-contain" src={preview.url} alt={preview.title} />
         </StudioDialog>
       )}
     </section>

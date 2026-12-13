@@ -1,10 +1,11 @@
+import { createWorkbenchStore } from "../../lib/workbench-store";
+import type { DraftScope } from "../../lib/draft-scope";
 import { createTextStorageStore, createWebStorageStore, type StorageLike } from "../../lib/draft-storage";
 import { readProductCardSnapshot } from "@picagent/shared/product-card";
 import { resolveSellingPointLayouts, resolveVisualStyle } from "@picagent/shared/selling-point-layouts";
 import { SUITE_CATEGORY_GROUPS, type SuiteCategoryGroupCode } from "@picagent/shared/suite-categories";
-import type { ApiImage } from "../../api/client";
 import { sanitizeSelectedProductCardSummary } from "../product-card-picker/types";
-import { initialConfig, type Config, type Counts, type StudioState } from "./studio";
+import { initialConfig, type Config, type Counts } from "./studio";
 
 export const LAST_SUITE_STORAGE_KEY = "picagent:suite-studio:last-suite-id";
 export const SUITE_WORKSPACE_STORAGE_KEY = "picagent:suite-studio:workspace-v1";
@@ -17,12 +18,6 @@ export interface SuiteWorkspaceSnapshot {
   configSuiteId: string | null;
   hasLocalConfigEdits: boolean;
   clone: boolean;
-}
-
-export interface SuiteWorkspaceMemoryCache {
-  suiteId: string;
-  state: StudioState | null;
-  images: ApiImage[];
 }
 
 interface PersistedWorkspacePayload {
@@ -174,6 +169,7 @@ function decodeWorkspace(raw: unknown): PersistedWorkspacePayload | null {
 }
 
 export interface SuiteWorkspaceStore {
+  store: ReturnType<typeof createWorkbenchStore<SuiteWorkspaceSnapshot>>;
   getSnapshot(): SuiteWorkspaceSnapshot;
   setActiveSuite(
     suiteId: string | null,
@@ -184,17 +180,11 @@ export interface SuiteWorkspaceStore {
     options?: { suiteId?: string | null; markDirty?: boolean; clone?: boolean },
   ): SuiteWorkspaceSnapshot;
   hydrateFromServer(suiteId: string, config: Config, clone: boolean): SuiteWorkspaceSnapshot;
-  setClone(clone: boolean): SuiteWorkspaceSnapshot;
-  getMemoryCache(suiteId: string): SuiteWorkspaceMemoryCache | null;
-  setMemoryCache(entry: SuiteWorkspaceMemoryCache | null): void;
+  selection: ReturnType<typeof createWorkbenchStore<{ excluded: string[] }>>;
   clear(): SuiteWorkspaceSnapshot;
 }
 
-export function createSuiteWorkspaceStore(storage: StorageLike | null): SuiteWorkspaceStore {
-  return createWorkspaceStore(storage);
-}
-
-function createWorkspaceStore(storage: StorageLike | "sessionStorage" | null): SuiteWorkspaceStore {
+export function createSuiteWorkspaceStore(storage: StorageLike | null, scope: DraftScope = "offline"): SuiteWorkspaceStore {
   const lastSuite = createTextStorageStore({ storage, key: LAST_SUITE_STORAGE_KEY });
   const workspace = createWebStorageStore({ storage, key: SUITE_WORKSPACE_STORAGE_KEY, version: 1, decode: decodeWorkspace });
 
@@ -214,11 +204,14 @@ function createWorkspaceStore(storage: StorageLike | "sessionStorage" | null): S
   }
 
   let lastPersistedId = readNormalizedId(lastSuite.read());
-  let snapshot = loadSnapshot(lastPersistedId);
-  let memoryCache: SuiteWorkspaceMemoryCache | null = null;
+  const store = createWorkbenchStore(scope, "suite-studio", () => loadSnapshot(lastPersistedId));
+  // Only local exclusions belong here. The full image list and batch live in Query.
+  const selection = createWorkbenchStore(scope, "suite-studio", () => ({ excluded: [] as string[] }));
 
   function persist(next: SuiteWorkspaceSnapshot) {
-    snapshot = cloneSnapshot(next);
+    const snapshot = cloneSnapshot(next);
+    if (store.getState().activeSuiteId !== snapshot.activeSuiteId) selection.reset();
+    store.setState(snapshot, true);
     const savedId = snapshot.activeSuiteId ? lastSuite.write(snapshot.activeSuiteId) : lastSuite.remove();
     if (savedId) lastPersistedId = snapshot.activeSuiteId;
 
@@ -245,26 +238,24 @@ function createWorkspaceStore(storage: StorageLike | "sessionStorage" | null): S
   }
 
   return {
+    store, selection,
     getSnapshot() {
       // Reconcile if LAST_SUITE_STORAGE_KEY was externally mutated or cleared in the same tab.
       const stored = lastSuite.readResult();
       const externalLastId = readNormalizedId(stored.value);
       if (stored.status !== "unreadable" && externalLastId !== lastPersistedId) {
         lastPersistedId = externalLastId;
-        snapshot = loadSnapshot(externalLastId);
-        if (memoryCache && memoryCache.suiteId !== snapshot.activeSuiteId) {
-          memoryCache = null;
-        }
+        const snapshot = loadSnapshot(externalLastId);
+        store.setState(snapshot, true);
+        selection.reset();
       }
-      return cloneSnapshot(snapshot);
+      return cloneSnapshot(store.getState());
     },
 
     setActiveSuite(suiteId, options = {}) {
+      const snapshot = store.getState();
       const normalized = readNormalizedId(suiteId);
       const switchingSuite = normalized !== snapshot.activeSuiteId;
-      if (memoryCache && memoryCache.suiteId !== normalized) {
-        memoryCache = null;
-      }
 
       const next: SuiteWorkspaceSnapshot = {
         ...snapshot,
@@ -295,10 +286,11 @@ function createWorkspaceStore(storage: StorageLike | "sessionStorage" | null): S
       }
 
       persist(next);
-      return cloneSnapshot(snapshot);
+      return cloneSnapshot(store.getState());
     },
 
     updateConfig(config, options = {}) {
+      const snapshot = store.getState();
       const sanitized = sanitizeSuiteConfig(config);
       const nextSuiteId =
         options.suiteId !== undefined ? readNormalizedId(options.suiteId) : snapshot.activeSuiteId;
@@ -315,16 +307,13 @@ function createWorkspaceStore(storage: StorageLike | "sessionStorage" | null): S
               ? snapshot.clone
               : false,
       };
-      if (memoryCache && memoryCache.suiteId !== nextSuiteId) {
-        memoryCache = null;
-      }
       persist(next);
-      return cloneSnapshot(snapshot);
+      return cloneSnapshot(store.getState());
     },
 
     hydrateFromServer(suiteId, config, clone) {
       const normalized = readNormalizedId(suiteId);
-      if (!normalized) return cloneSnapshot(snapshot);
+      if (!normalized) return cloneSnapshot(store.getState());
       const next: SuiteWorkspaceSnapshot = {
         activeSuiteId: normalized,
         config: sanitizeSuiteConfig(config),
@@ -333,43 +322,15 @@ function createWorkspaceStore(storage: StorageLike | "sessionStorage" | null): S
         clone: Boolean(clone),
       };
       persist(next);
-      return cloneSnapshot(snapshot);
-    },
-
-    setClone(clone) {
-      const next: SuiteWorkspaceSnapshot = {
-        ...snapshot,
-        clone: Boolean(snapshot.activeSuiteId && clone),
-      };
-      persist(next);
-      return cloneSnapshot(snapshot);
-    },
-
-    getMemoryCache(suiteId) {
-      if (!memoryCache || memoryCache.suiteId !== suiteId) return null;
-      return {
-        suiteId: memoryCache.suiteId,
-        state: memoryCache.state,
-        images: [...memoryCache.images],
-      };
-    },
-
-    setMemoryCache(entry) {
-      memoryCache = entry
-        ? {
-            suiteId: entry.suiteId,
-            state: entry.state,
-            images: [...entry.images],
-          }
-        : null;
+      return cloneSnapshot(store.getState());
     },
 
     clear() {
-      memoryCache = null;
-      snapshot = emptySnapshot();
+      selection.reset();
+      store.setState(emptySnapshot(), true);
       if (lastSuite.remove()) lastPersistedId = null;
       workspace.remove();
-      return cloneSnapshot(snapshot);
+      return cloneSnapshot(store.getState());
     },
   };
 }

@@ -4,6 +4,13 @@ import { ApiHttpError } from "../api/http";
 import type { DraftScope } from "./draft-scope";
 
 export const queryKeys = {
+  history: (scope: DraftScope, origin: string) => ["history", scope, origin] as const,
+  historyPages: (scope: DraftScope, origin: string, keyword: string) => [...queryKeys.history(scope, origin), "pages", keyword] as const,
+  latestSuite: (scope: DraftScope) => [...queryKeys.history(scope, "suite_studio"), "latest"] as const,
+  suite: (scope: DraftScope, id?: string) => ["suite", scope, id] as const,
+  listings: (scope: DraftScope, suiteId: string) => ["listing", scope, suiteId] as const,
+  listing: (scope: DraftScope, suiteId: string, jobId?: string) => [...queryKeys.listings(scope, suiteId), jobId] as const,
+  resultJob: (scope: DraftScope, suiteId: string, kind: string, id: string) => ["result-job", scope, suiteId, kind, id] as const,
   productLists: (scope: DraftScope) => ["products", scope, "list"] as const,
   productList: (scope: DraftScope, filters: ApiProductCardListQuery) => [...queryKeys.productLists(scope), filters] as const,
   product: (scope: DraftScope, id?: string) => ["products", scope, "detail", id] as const,

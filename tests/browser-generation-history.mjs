@@ -327,7 +327,7 @@ test("生成记录抽屉：单批次首屏、4 图拼图、20 条滚动分页、
   assert.equal(await drawer.getByText("复刻隔离批次").count(), 0);
 
   const latestItem = drawer.locator(`[data-history-item="${latestBatch.id}"]`);
-  assert.equal(await latestItem.locator(".gh-collage img").count(), 4, "5 张卡批次应最多展示 4 张缩略图拼图");
+  assert.equal(await latestItem.locator("img").count(), 4, "5 张卡批次应最多展示 4 张缩略图拼图");
   assert.match(await latestItem.innerText(), /Amazon/);
   assert.match(await latestItem.innerText(), /5 张/);
   assert.match(await latestItem.innerText(), /完成/);
@@ -357,11 +357,11 @@ test("生成记录抽屉：单批次首屏、4 图拼图、20 条滚动分页、
   );
 
   // 4. Scroll drawer body to trigger IntersectionObserver and load page 2 (remaining 3 items).
-  await drawer.locator(".gh-body").evaluate((el) => {
+  await drawer.getByRole("region", { name: "历史批次" }).evaluate((el) => {
     el.scrollTop = el.scrollHeight;
   });
   await page.waitForFunction(
-    () => document.querySelectorAll("dialog.gh-drawer [data-history-item]").length === 23,
+    () => document.querySelectorAll("[role=dialog] [data-history-item]").length === 23,
     undefined,
     { timeout: 8000 },
   );
@@ -371,14 +371,14 @@ test("生成记录抽屉：单批次首屏、4 图拼图、20 条滚动分页、
   const searchInput = drawer.getByRole("searchbox", { name: "搜索生成记录" });
   await searchInput.fill("套图历史-01");
   await page.waitForFunction(
-    () => document.querySelectorAll("dialog.gh-drawer [data-history-item]").length === 1,
+    () => document.querySelectorAll("[role=dialog] [data-history-item]").length === 1,
     undefined,
     { timeout: 5000 },
   );
   await drawer.getByText("套图历史-01", { exact: true }).waitFor();
   await drawer.getByRole("button", { name: "清空", exact: true }).click();
   await page.waitForFunction(
-    () => document.querySelectorAll("dialog.gh-drawer [data-history-item]").length === 20,
+    () => document.querySelectorAll("[role=dialog] [data-history-item]").length === 20,
     undefined,
     { timeout: 5000 },
   );

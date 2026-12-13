@@ -605,7 +605,7 @@ export function ReplicaBatchPreview({
         <StudioDialog
           title={`提示词 · ${promptCard.title}`}
           close={() => setPromptCard(null)}
-          className="rp-prompt-dialog"
+          className="ss-dialog rp-prompt-dialog"
         >
           <div className="rp-prompt-meta">
             <span>提示词修订 v{promptCard.promptRevision ?? 1}</span>
@@ -707,7 +707,7 @@ export function ReplicaBatchPreview({
       />
 
       {confirmDeleteBatch && (
-        <StudioDialog title="删除复刻批次" close={() => setConfirmDeleteBatch(false)}>
+        <StudioDialog className="ss-dialog" title="删除复刻批次" close={() => setConfirmDeleteBatch(false)}>
           <p>确定删除批次「{state.suite.name}」吗？删除后将从生成记录中移除。</p>
           <div className="rp-dialog-actions">
             <span />
@@ -729,7 +729,7 @@ export function ReplicaBatchPreview({
       )}
 
       {preview && (
-        <StudioDialog title={preview.title} close={() => setPreview(null)}>
+        <StudioDialog className="ss-dialog" title={preview.title} close={() => setPreview(null)}>
           <img className="ss-zoom" src={preview.url} alt={preview.title} />
         </StudioDialog>
       )}

@@ -11,7 +11,7 @@ import { productCardsApi } from "../api/client";
 import { useModelSettings } from "../context/AppConfigContext";
 import { AppShell } from "../components/AppShell";
 import {
-  GenerationHistoryDrawer,
+  GenerationHistoryButton, GenerationHistoryDrawer,
   type GenerationHistoryFeedItem,
 } from "../components/generation-history/GenerationHistoryDrawer";
 import { toSelectedProductCardSummary } from "../components/product-card-picker/types";
@@ -443,7 +443,7 @@ export function ReplicaStudioPage({
         ? REPLICA_CLONE_LEVEL_LABELS[levelCode as ReplicaCloneLevel]
         : "";
     const text = [sceneLabel, levelLabel].filter(Boolean).join(" · ");
-    return text ? <span className="gh-meta-tag">{text}</span> : null;
+    return text ? <span>{text}</span> : null;
   }, []);
 
   const displayedSuiteId = currentState?.suite.id ?? suiteId;
@@ -497,9 +497,7 @@ export function ReplicaStudioPage({
               <h2>复刻结果</h2>
             </div>
             <div className="ss-results-actions">
-              <button type="button" onClick={() => setHistoryOpen(true)}>
-                生成记录
-              </button>
+              <GenerationHistoryButton onClick={() => setHistoryOpen(true)} />
               {(suiteId || currentState || configDirty) && (
                 <button type="button" disabled={submitting} onClick={handleStartNew}>
                   ＋ 新建复刻
