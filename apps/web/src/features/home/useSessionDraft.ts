@@ -37,6 +37,7 @@ export function useSessionDraft(session: ApiProductOnboardingSession) {
   // IDs, but must never replace a newer edit or re-send the same file on typing.
   const flush = useCallback(async () => {
     window.clearTimeout(timer.current);
+    timer.current = undefined;
     if (inFlight.current) return inFlight.current;
     async function drain() {
       while (pending.current.draftCard || pending.current.supplierImages) {
@@ -57,8 +58,8 @@ export function useSessionDraft(session: ApiProductOnboardingSession) {
   }, [mutateAsync]);
 
   useEffect(() => () => {
-    window.clearTimeout(timer.current);
-    if (pending.current.draftCard || pending.current.supplierImages) void flush().catch(() => {});
+    // Only flush debounced edits. A failed leave attempt already tried the pending patch.
+    if (timer.current !== undefined) void flush().catch(() => {});
   }, [flush]);
 
   function schedule(patch: ApiProductOnboardingDraftPatchPayload) {

@@ -557,6 +557,31 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
   await page.getByLabel("移除文本附件 supplier-spec.txt").waitFor();
   assert.equal(await replyInput.inputValue(), "未发送的补充说明");
 
+  // Failed autosave may retry on explicit leave, but must neither trap the user nor retry again on unmount.
+  const draftUrl = `${baseUrl}/api/product-onboarding/sessions/${extraDraftId}/draft`;
+  let failedPatches = 0;
+  await page.route(draftUrl, route => {
+    assert.equal(route.request().method(), "PATCH");
+    failedPatches++;
+    return route.fulfill({ status: 503, json: { error: { message: "草稿服务暂不可用" } } });
+  });
+  const extraName = page.getByLabel("商品名称", { exact: true });
+  await extraName.fill("保存失败的修改");
+  await page.getByRole("button", { name: "重试保存" }).waitFor();
+  assert.equal(failedPatches, 1);
+  await page.getByRole("button", { name: "返回首页" }).click();
+  await page.waitForURL(`${baseUrl}/`, { timeout: 5000 });
+  await page.getByRole("heading", { name: "新品信息建档" }).waitFor();
+  assert.equal(failedPatches, 2, "卸载时不能重复提交离开时已失败的草稿");
+  await page.unroute(draftUrl);
+
+  // A local validation failure must also allow navigation using the app shell.
+  await page.goto(`${baseUrl}/?session=${extraDraftId}`);
+  await extraName.fill("杯".repeat(121));
+  await page.getByRole("button", { name: "重试保存" }).waitFor();
+  await page.getByLabel("主导航").getByRole("link", { name: "首页" }).click();
+  await page.waitForURL(`${baseUrl}/`, { timeout: 5000 });
+
   await page.goto(`${baseUrl}/`, { waitUntil: "networkidle" });
   const extraDraftsTab = page.locator('[data-home-tab="drafts"]');
   await extraDraftsTab.waitFor({ state: "visible" });

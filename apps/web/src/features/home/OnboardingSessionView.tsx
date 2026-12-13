@@ -218,8 +218,10 @@ function Session({ session }: { session: ApiProductOnboardingSession }) {
   const busy = send.isPending || publish.isPending;
   const error = send.error?.message || reply.error;
   const done = PRODUCT_CARD_REQUIRED_FIELDS.length - draft.missing.length;
-  function leave(href: string) {
-    void draft.flush().then(() => navigate({ href })).catch(() => {});
+  async function leave(href: string) {
+    // Unlike sending or publishing, navigation must still work if saving fails.
+    await draft.flush().catch(() => {});
+    void navigate({ href });
   }
 
   return <AppShell activeNav="home" fullHeight navigate={leave} crumbs={[{ label: "首页", to: "/" }, { label: session.title }]}
