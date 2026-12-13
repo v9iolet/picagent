@@ -1,3 +1,4 @@
+import { injectApi } from "./offline-http.mjs";
 // Run with: pnpm exec tsx --conditions=development --test tests/browser-generation-history.mjs (offline, in-memory only)
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -75,22 +76,16 @@ async function offlineHistoryFixture(t, { interceptApi } = {}) {
               const chunks = [];
               for await (const chunk of req) chunks.push(chunk);
               const buf = Buffer.concat(chunks);
-              const versionPreview = path.match(/^\/api\/suite-tasks\/([^/]+)\/versions\/([^/]+)\/preview$/);
-              const inputPreview = path.match(
-                /^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/preview\/(original|thumbnail)$/,
-              );
               let response;
-              if (versionPreview) {
-                response = await app.previewTaskVersion(versionPreview[1], versionPreview[2]);
-              } else if (inputPreview) {
-                response = await app.preview(inputPreview[1], inputPreview[2], inputPreview[3]);
+              if (path.includes("/preview/") || path.endsWith("/preview")) {
+                response = await injectApi(app, req, buf);
               } else {
                 const body = buf.length ? JSON.parse(buf.toString()) : undefined;
                 calls.push({ method: req.method, path, body });
                 const execute = async () =>
                   path === "/api/model-settings"
                     ? { status: 200, body: { data: { channels: [], preferences: { image: null, vision: null, video: null } } } }
-                    : app.request(req.method, path, { headers: req.headers, body });
+                    : injectApi(app, req, buf);
                 response = interceptApi ? await interceptApi({ method: req.method, path, body, next: execute }) : await execute();
               }
               res.writeHead(

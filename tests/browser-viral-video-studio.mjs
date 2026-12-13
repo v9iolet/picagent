@@ -1,7 +1,7 @@
+import { fulfillApi } from "./offline-http.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { buffer } from "node:stream/consumers";
 import test from "node:test";
 import { chromium } from "playwright";
 import { createServer } from "./offline-vite.mjs";
@@ -81,9 +81,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
     if (url.origin !== origin) return route.abort();
     if (!url.pathname.startsWith("/api/")) return route.continue();
     const service = url.pathname.endsWith("/ai-write") ? writer : app;
-    const res = await service.request(req.method(), url.pathname + url.search, { body: req.postDataJSON(), headers: req.headers() });
-    if (res.stream) return route.fulfill({ status: res.status, headers: res.headers, body: await buffer(res.stream) });
-    await route.fulfill({ status: res.status, headers: res.headers, ...(res.raw ? { body: res.raw } : { json: res.body }) });
+    return fulfillApi(service, route);
   });
   const btn = name => page.getByRole("button", { name, exact: true });
   const videoPath = "/create/viral-video";

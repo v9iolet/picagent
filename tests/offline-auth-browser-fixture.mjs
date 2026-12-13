@@ -1,3 +1,4 @@
+import { forwardApi } from "./offline-http.mjs";
 import { chromium } from "playwright";
 import { createServer } from "./offline-vite.mjs";
 import { createSuiteStudioApp } from "@picagent/api/app";
@@ -32,13 +33,8 @@ export async function fixture(t, deps = {}, cacheDir = "node_modules/.vite-brows
           const url = new URL(req.url, "http://localhost");
           if (!url.pathname.startsWith("/api/")) return next();
           try {
-            const chunks = [];
-            for await (const chunk of req) chunks.push(chunk);
-            const bytes = Buffer.concat(chunks);
-            const result = await api.requestHttp(req.method, url, req.headers, async () => bytes);
+            const result = await forwardApi(api, req, res);
             calls.push({ method: req.method, path: url.pathname, query: url.search, status: result.status });
-            res.writeHead(result.status, { "content-type": "application/json", ...result.headers });
-            res.end(result.raw ?? JSON.stringify(result.body));
           } catch (error) { next(error); }
         });
       },

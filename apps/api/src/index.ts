@@ -1,19 +1,12 @@
 import { enforceWorkspaceContext } from "@picagent/core/auth/request-actor";
-import { writeResponse } from "./http/write-response.js";
 import { PostgresViralVideoRepository } from "@picagent/core/repositories/postgres-viral-video-repository";
 import { PostgresListingRepository } from "@picagent/core/repositories/postgres-listing-copy-repository";
-import http from "node:http";
-import { workspacePath } from "@picagent/core/workspace-path";
 import { Pool } from "pg";
 import { VibeApiVideoProvider } from "@picagent/core/providers/vibeapi-video-provider";
-import { createSuiteStudioApp } from "./app.js";
+import { createFastifyApp } from "./app.js";
 import { initializeServerAuth } from "@picagent/core/auth/startup";
-import { isAuthPathname } from "./routes/auth-routes.js";
-import { isApiPathname } from "./http/router.js";
 import { loadServerConfig } from "@picagent/core/config";
 import { runMigrations } from "@picagent/core/migrations";
-import { readBoundedRequestBody } from "./request-body-limit.js";
-import { createStaticAssetHandler } from "./http/static-assets.js";
 import { GptImageProvider } from "@picagent/core/providers/gpt-image-provider";
 import { ModelSettings, PostgresModelSettingsRepository } from "@picagent/core/model-settings";
 import { defaultImageOptions } from "@picagent/shared/model-settings";
@@ -98,7 +91,7 @@ const imageEditorApi = createImageEditorApi(new ImageEditorService(
   promptRepository,
   async (versionId) => (await imageEditorRepository.getSourceVersion(versionId))?.productInputs ?? null,
 ));
-const app = createSuiteStudioApp({
+const app = createFastifyApp({
   authService,
   repository: new PostgresSuiteRepository(pool),
   storage,
@@ -124,51 +117,14 @@ const app = createSuiteStudioApp({
 });
 enforceWorkspaceContext();
 await app.resumeInFlightViralVideoTasks();
-const serveStatic = createStaticAssetHandler(workspacePath("apps/web/dist"));
+await app.listen({ port: config.port, host: process.env.HOST?.trim() || "127.0.0.1" });
+console.log("PicAgent suite API connected to PostgreSQL and MinIO");
 
-async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
-  const requestUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-  const method = req.method ?? "GET";
-  const headers = req.headers as Record<string, string>;
-  const apiRequest = isApiPathname(requestUrl.pathname);
-  if (isAuthPathname(requestUrl.pathname) || requestUrl.pathname.startsWith("/api/admin/")) res.setHeader("cache-control", "no-store");
-  if (apiRequest) {
-    const result = await app.requestHttp(method, requestUrl, headers, () => readBoundedRequestBody(req, res, requestUrl.pathname), {
-      remoteAddress: req.socket.remoteAddress,
-      encrypted: Boolean((req.socket as { encrypted?: boolean }).encrypted),
-    });
-    if (result) {
-      req.resume();
-      await writeResponse(res, result);
-    }
-    return;
-  }
-  const body = await readBoundedRequestBody(req, res, requestUrl.pathname);
-  if (body === null) return;
-  if (method === "GET") {
-    const asset = await serveStatic(req.url ?? "/");
-    if (asset) {
-      res.statusCode = 200;
-      res.setHeader("content-type", asset.contentType);
-      res.setHeader("cache-control", asset.cacheControl);
-      res.end(asset.bytes);
-      return;
-    }
-  }
-  await writeResponse(res, { status: 404, body: { error: { code: "NOT_FOUND", message: "请求不存在" }, requestId: "" } });
+async function shutdown() {
+  await app.close();
+  await app.dispose();
+  await shutdownObservability();
+  await pool.end();
 }
-
-const server = http.createServer((req, res) => {
-  void handleRequest(req, res).catch((error) => {
-    console.error("Unhandled API request error", error instanceof Error ? error.message : error);
-    if (res.headersSent || res.destroyed) { res.destroy(); return; }
-    res.statusCode = 500;
-    res.setHeader("content-type", "application/json; charset=utf-8");
-    res.end(JSON.stringify({ error: { code: "INTERNAL_ERROR", message: "服务暂时不可用，请重试" }, requestId: "" }));
-  });
-});
-
-server.listen(config.port, process.env.HOST?.trim() || "127.0.0.1", () => console.log("PicAgent suite API connected to PostgreSQL and MinIO"));
-async function shutdown() { server.close(); await app.dispose(); await shutdownObservability(); await pool.end(); }
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);

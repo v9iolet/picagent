@@ -1,3 +1,4 @@
+import { injectApi } from "./offline-http.mjs";
 // Run with: pnpm exec tsx --conditions=development --test tests/browser-product-image-guide.mjs (offline, no DB or external API calls).
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -96,15 +97,11 @@ async function startOfflineStudio(t) {
             const path = req.url ?? "/";
             if (!path.startsWith("/api/")) return next();
             try {
-              const chunks = [];
-              for await (const chunk of req) chunks.push(chunk);
-              const payload = Buffer.concat(chunks);
               let result;
               if (path === "/api/model-settings") {
                 result = { status: 200, body: { data: settings } };
               } else {
-                const body = payload.length ? JSON.parse(payload.toString()) : undefined;
-                result = await api.request(req.method, path, { headers: req.headers, body });
+                result = await injectApi(api, req);
               }
               res.writeHead(result.status, result.raw ? result.headers : { "Content-Type": "application/json" });
               res.end(result.raw ?? JSON.stringify(result.body));

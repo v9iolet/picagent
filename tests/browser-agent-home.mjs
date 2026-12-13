@@ -1,3 +1,4 @@
+import { forwardApi } from "./offline-http.mjs";
 // Run with: pnpm exec tsx --conditions=development --test tests/browser-agent-home.mjs (offline, no DB or external API calls).
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -71,31 +72,8 @@ async function startOfflineHomeApp(t, llmHandler) {
             const reqPath = req.url ?? "/";
             if (!reqPath.startsWith("/api/")) return next();
             try {
-              const chunks = [];
-              for await (const chunk of req) {
-                chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-              }
-              const raw = Buffer.concat(chunks);
-              let body;
-              if (raw.length > 0) {
-                try {
-                  body = JSON.parse(raw.toString("utf8"));
-                } catch {
-                  body = undefined;
-                }
-              }
               apiCalls.push({ method: req.method ?? "GET", path: reqPath });
-              const result = await api.request(req.method ?? "GET", reqPath, {
-                headers: req.headers,
-                body,
-              });
-              res.writeHead(
-                result.status,
-                result.raw
-                  ? result.headers
-                  : { "content-type": "application/json; charset=utf-8" },
-              );
-              res.end(result.raw ?? JSON.stringify(result.body));
+              await forwardApi(api, req, res);
             } catch (error) {
               res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
               res.end(

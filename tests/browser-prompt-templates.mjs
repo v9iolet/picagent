@@ -1,3 +1,4 @@
+import { forwardApi } from "./offline-http.mjs";
 // Run with: pnpm exec tsx --conditions=development --test tests/browser-prompt-templates.mjs (no DB, credentials, or external requests).
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
@@ -126,22 +127,7 @@ test("PromptTemplatesPage shows only active templates with usedBy tags by defaul
         configureServer(server) {
           server.middlewares.use(async (req, res, next) => {
             if (!req.url?.startsWith("/api/")) return next();
-            const chunks = [];
-            for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-            const raw = Buffer.concat(chunks);
-            let parsed;
-            try {
-              parsed = raw.length ? JSON.parse(raw.toString("utf8")) : undefined;
-            } catch {
-              parsed = undefined;
-            }
-            const response = await app.request(req.method ?? "GET", req.url, {
-              headers: req.headers,
-              body: parsed,
-            });
-            res.statusCode = response.status;
-            res.setHeader("content-type", "application/json; charset=utf-8");
-            res.end(JSON.stringify(response.body));
+            await forwardApi(app, req, res);
           });
         },
       },

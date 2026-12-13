@@ -1,3 +1,4 @@
+import { injectApi } from "./offline-http.mjs";
 // Run with: pnpm exec tsx --conditions=development --test tests/browser-library-delete.mjs (offline, no DB or external API calls).
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -228,21 +229,14 @@ async function offlineAssetsApp(t, { extraImages = 0 } = {}) {
       name: "offline-library-delete-api",
       configureServer(server) {
         server.middlewares.use(async (req, res, next) => {
-          const method = req.method;
           const reqPath = req.url ?? "/";
           if (!reqPath.startsWith("/api/")) return next();
           try {
-            const chunks = [];
-            for await (const chunk of req) chunks.push(chunk);
-            const payload = Buffer.concat(chunks);
             let result;
             if (reqPath === "/api/model-settings") {
               result = { status: 200, body: { data: settings } };
             } else {
-              result = await api.request(method, reqPath, {
-                headers: req.headers,
-                body: payload.length ? JSON.parse(payload.toString()) : undefined,
-              });
+              result = await injectApi(api, req);
             }
             res.writeHead(result.status, result.raw ? result.headers : { "Content-Type": "application/json" });
             res.end(result.raw ?? JSON.stringify(result.body));
