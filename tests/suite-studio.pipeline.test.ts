@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
+import { ModelSettings, type ModelSettingsState } from "@picagent/core/model-settings";
+import { GptImageProvider } from "@picagent/core/providers/gpt-image-provider";
 import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { createSuiteStudioApp } from "@picagent/api/app";
@@ -30,6 +32,7 @@ const twoCards = { ...oneCard, counts: { ...oneCard.counts, selling_points: 1 } 
 
 
 async function pipelineFixture(options: {
+  modelSettings?: ModelSettings;
   missingFacts?: boolean;
   maxMissingFacts?: boolean;
   providerFails?: boolean;
@@ -51,7 +54,7 @@ async function pipelineFixture(options: {
   for (const name of [
     options.structureTemplate ?? "general-structure-plan-groups.md",
     ...(options.publishCategoryTemplate === false ? [] : ["general-category-prompt-groups.md"]),
-    "general-base-refine.md",
+    "general-base-refine.md", "general-listing-copy.md",
   ]) {
     const record = parseNormalizedPromptMarkdown(await readFile(new URL(`../prompt/normalized/${name}`, import.meta.url), "utf8"), name);
     if (options.legacyVisualInputs === "both" || (options.legacyVisualInputs === "structure" && record.stage === "structure_plan")) {
@@ -78,8 +81,9 @@ async function pipelineFixture(options: {
   const categoryPromptRepository = new MemoryCategoryPromptRepository();
   const taskRepository = new MemoryTaskRepository();
   const supplements: string[] = [];
-  let categoryCalls = 0;
-  const createApp = (authService?: AuthService) => createSuiteStudioApp({
+  let categoryCalls = 0, listingCalls = 0;
+  const createApp = (authService?: AuthService, modelSettings = options.modelSettings) => createSuiteStudioApp({
+    modelSettings,
     authService, repository, storage, pipelineRepository: pipeline, promptRepository: prompts,
     planRepository, categoryPromptRepository, taskRepository,
     imageGenerationConcurrency: options.imageGenerationConcurrency,
@@ -95,6 +99,7 @@ async function pipelineFixture(options: {
       find: async (value) => ({
         code: value, name: value, marketScope: value === "eBay" ? "overseas" : "domestic",
         mainImageBackground: value === "Amazon" ? "pure_white_required" : "white_preferred",
+        listingCopyRules: { titleMaxLength: 80, maxBulletPoints: 5, supportsSearchTerms: false, forbiddenWords: [] },
         mainImageStrategy: "", galleryStrategy: "", textStrategy: "", modelStrategy: "", sourceNote: "", sortOrder: 1,
       }),
       listEnabled: async () => [],
@@ -102,6 +107,10 @@ async function pipelineFixture(options: {
     llmClient: {
       provider: "fake", model: "fake", isFake: true,
       async generatePlan(input) {
+        if (input.flow === "listing-copy") {
+          listingCalls++;
+          return { schemaVersion: "listing-copy-v1", title: "杯子", description: "", bulletPoints: [], missingFacts: [] };
+        }
         options.beforePlan?.(input);
         const supplement = String(input.dynamicInput.human_supplement ?? "");
         supplements.push(supplement);
@@ -136,7 +145,7 @@ async function pipelineFixture(options: {
   });
   return {
     app: createApp(), newApp: createApp, repository, pipeline, suite, inputId: imageIds[0], imageIds, taskRepository, categoryPromptRepository, planRepository, prompts, storage,
-    supplements, planCallCount: () => supplements.length, categoryPromptCallCount: () => categoryCalls,
+    listingCalls: () => listingCalls, supplements, planCallCount: () => supplements.length, categoryPromptCallCount: () => categoryCalls,
     providerCallCount: () => providerCalls, setProviderFails: (value: boolean) => { providerFails = value; },
   };
 }
@@ -751,6 +760,53 @@ test("image_generating restart completes a partial batch by rendering only the m
   assert.deepEqual(batches[0].taskIds, [second.id]);
 });
 
+for (const status of ["failed", "partial_failed"]) {
+  test(`retry_failed 从 ${status} 原位补图，复用规划、提示词和文案，使用新渠道`, async t => {
+    const settings: ModelSettingsState = {
+      channels: ["old", "new"].map(id => ({
+        id, name: id, protocol: "openai-compatible", apiKey: "test", baseUrl: "https://offline.invalid",
+        models: [{ id, capabilities: ["image"] }],
+      })),
+      preferences: { vision: null, video: null, image: { channelId: "old", modelId: "old" } },
+    };
+    const models: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const bytes = await sharp({ create: { width: 16, height: 16, channels: 3, background: "white" } }).png().toBuffer();
+    t.mock.method(GptImageProvider.prototype, "edit", async ({ model }: { model: string }) => {
+      models.push(model);
+      if (model === "old" && (status === "failed" || models.length > 1)) throw Error("IMAGE_PROVIDER_FAILED");
+      if (model === "new") await gate.promise;
+      return { bytes, mimeType: "image/png" };
+    });
+    const f = await pipelineFixture({ modelSettings: new ModelSettings({ async read() { return settings; }, async update() { throw Error(); } }) });
+    t.after(() => f.app.dispose());
+    const id = f.suite.id;
+    assert.equal((await start(f.app, id, "initial", { ...twoCards, listingCopy: true })).status, 202);
+    const failed = await waitPipeline(f.app, id, [status]);
+    assert.equal(failed.currentPhase, "done");
+    const calls = () => [f.planCallCount(), f.categoryPromptCallCount(), f.listingCalls()];
+    assert.deepEqual(calls(), [1, 2, 1]);
+    const missing = status === "failed" ? 2 : 1;
+    const cards = async () => ((await f.app.request("GET", `/api/suites/${id}/studio-state`)).body as any).data.cards;
+    const oldCards = await cards();
+    settings.preferences.image = { channelId: "new", modelId: "new" };
+    const retry = (key = "retry") => resume(f.app, id, "retry_failed", key);
+    const responses = await Promise.all([retry(), retry()]);
+    for (const r of responses) assert.equal(r.status, 202, JSON.stringify(r.body));
+    assert.equal((responses[0].body as any).data.pipeline.currentPhase, "image_generating");
+    expectError(await retry("other"), 409, "PIPELINE_ACTION_NOT_ALLOWED");
+    gate.resolve();
+    const completed = await waitPipeline(f.app, id, ["completed"]);
+    assert.equal(completed.id, failed.id);
+    assert.equal(completed.resumeCount, 1);
+    assert.equal((await retry()).status, 202);
+    assert.deepEqual(calls(), [1, 2, 1]);
+    assert.deepEqual(models, ["old", "old", ...Array(missing).fill("new")]);
+    assert.equal(oldCards.filter((c: any) => c.errorCode === "TASK_IMAGE_PROVIDER_FAILED" && c.errorMessage === "套图图片生成失败").length, missing);
+    assert.ok((await cards()).every((c: any) => c.previewUrl && c.errorCode === null && c.errorMessage === null));
+  });
+}
+
 test("current task versions distinguish partial from complete image failure and preserve attempt errors", async () => {
   for (const expected of ["partial_failed", "failed"]) {
     const fixture = await pipelineFixture({ beforeImage: async (call) => {
@@ -1168,5 +1224,75 @@ test("selling-point categories lift main-image text ban on eBay and provider.edi
     assert.match(String(attempts[0].promptSnapshot.finalPrompt), /系统安全约束：/);
     assert.ok(typeof attempts[0].promptSnapshot.providerPrompt === "string");
     assert.doesNotMatch(String(attempts[0].promptSnapshot.providerPrompt), /系统安全约束：/);
+  }
+});
+
+test("retry_failed 从规划或品类提示词失败处恢复，复用已确认结构", async t => {
+  for (const phase of ["structure_planning", "category_prompting"]) {
+    let fail = true, plans = 0;
+    const f = await pipelineFixture({
+      beforePlan() {
+        plans++;
+        if (fail && phase === "structure_planning") throw Error("LLM_TIMEOUT");
+      },
+      async beforeCategory() { if (fail) throw Error("LLM_TIMEOUT"); },
+    });
+    t.after(() => f.app.dispose());
+    const id = f.suite.id;
+    await start(f.app, id, "plan");
+    const failed = await waitPipeline(f.app, id, ["failed"]);
+    assert.equal(failed.currentPhase, phase);
+    const previousPlans = plans;
+    fail = false;
+    const r = await resume(f.app, id, "retry_failed", "recover");
+    assert.equal(r.status, 202);
+    assert.equal((r.body as any).data.pipeline.currentPhase, phase);
+    const completed = await waitPipeline(f.app, id, ["completed"]);
+    assert.equal(plans - previousPlans, phase === "category_prompting" ? 0 : 1);
+    if (phase === "category_prompting") assert.equal(completed.structureSnapshotId, failed.structureSnapshotId);
+  }
+});
+
+test("retry_failed 校验所属账号和断点所需模型，归档后不重建任务", async t => {
+  const { service, reader, admin } = await createRoleSessions();
+  const session = await service.authenticateHeaders(reader);
+  assert.ok(session.authenticated);
+  const f = await runWithOwnerUserId(session.user.id, () => pipelineFixture({ providerFails: true }));
+  const app = f.newApp(service);
+  const empty = new ModelSettings({ async read() {
+    return { channels: [], preferences: { image: null, vision: null, video: null } };
+  }, async update() { throw Error(); } });
+  const unconfigured = f.newApp(service, empty);
+  t.after(() => Promise.all([app.dispose(), unconfigured.dispose(), f.app.dispose()]));
+  const id = f.suite.id;
+  await app.request("POST", "/api/suites/one-click-generate", {
+    headers: { ...reader, "Idempotency-Key": "initial" }, body: { suiteId: id, config: oneCard },
+  });
+  const failed = await waitPipeline(app, id, ["failed"], reader);
+  const retry = (headers = reader) => unconfigured.request("POST", `/api/suites/${id}/one-click-generate/resume`, {
+    headers: { ...headers, "Idempotency-Key": "retry" }, body: { action: "retry_failed" },
+  });
+  expectError(await retry(admin), 404, "INVALID_SUITE_ID");
+  expectError(await retry(), 503, "IMAGE_MODEL_NOT_CONFIGURED");
+  await f.taskRepository.updateTask(failed.taskIds[0], { status: "archived" });
+  expectError(await retry(), 409, "NO_TASKS_TO_GENERATE");
+  await f.pipeline.updateRun(failed.id, { taskIds: [] });
+  expectError(await retry(), 503, "VISION_MODEL_NOT_CONFIGURED");
+  await f.pipeline.updateRun(failed.id, { structureSnapshotId: null, currentPhase: "base_refining" });
+  expectError(await retry(), 503, "IMAGE_MODEL_NOT_CONFIGURED");
+});
+
+test("单张重试逐步将整批失败推进到部分失败和已完成", async t => {
+  const f = await pipelineFixture({ providerFails: true });
+  t.after(() => f.app.dispose());
+  await start(f.app, f.suite.id, "initial", twoCards);
+  const run = await waitPipeline(f.app, f.suite.id, ["failed"]);
+  f.setProviderFails(false);
+  for (const [index, status] of ["partial_failed", "completed"].entries()) {
+    const r = await f.app.request("POST", `/api/suite-tasks/${run.taskIds[index]}/generation`, {
+      headers: { "Idempotency-Key": "single-" + index }, body: {},
+    });
+    assert.equal(r.status, 202);
+    await eventually(async () => (await f.pipeline.getRun(run.id))?.status === status);
   }
 });

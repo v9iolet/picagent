@@ -1,3 +1,5 @@
+import { createRoleSessions } from "./role-sessions-fixture.js";
+import type { ViralVersion } from "@picagent/core/repositories/viral-video-repository";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -567,4 +569,88 @@ test("版本同步拒绝只有空白字符的上游任务 ID", async t => {
   const response = await f.app.request("POST", path + "/" + suiteId + "/versions/" + v.id + "/sync");
   assert.equal(response.status, 409);
   assert.equal(f.queries.length, 1);
+});
+
+test("批次重试失败视频只为可重试卡创建新渠道 v2，跳过成功、在途与提交结果未知的任务", async t => {
+  const f = await fixture(4);
+  t.after(() => f.app.dispose());
+  const submit = f.deps.videoProvider.submitTask;
+  f.deps.videoProvider.submitTask = async request => {
+    if (request.prompt.endsWith("0")) return submit(request);
+    if (request.prompt.endsWith("1")) throw new VideoProviderError("VIDEO_SUBMISSION_UNKNOWN", "结果未知");
+    throw new Error("离线提交失败");
+  };
+  const { suiteId } = data<{ suiteId: string }>(await f.post(), 201);
+  await f.until(suiteId, "partial_failed");
+  const url = path + "/" + suiteId + "/retry-failed";
+  const retry = () => f.app.request("POST", url);
+  const { service, reader } = await createRoleSessions();
+  const foreign = createSuiteStudioApp({ ...f.deps, authService: service });
+  t.after(() => foreign.dispose());
+  assert.equal((await foreign.request("POST", url, { headers: reader })).status, 404);
+  f.settings.preferences.video = null;
+  assert.equal((await retry()).status, 503);
+  f.settings.preferences.video = { channelId: "local", modelId: "seedance" };
+  assert.equal((await retry()).status, 400);
+  f.settings.channels.push({ ...f.settings.channels[0], id: "new", name: "新渠道" });
+  f.settings.preferences.video = { channelId: "new", modelId: "minimax-h3" };
+  f.deps.videoProvider.submitTask = submit;
+  f.controls.pending = true;
+  const result = data<{ retriedCount: number; skippedUnknownCount: number; versions: ViralVersion[] }>(await retry(), 202);
+  assert.deepEqual([result.retriedCount, result.skippedUnknownCount, result.versions.length], [2, 1, 2]);
+  assert.ok(result.versions.every(v => v.versionNo === 2 && v.status === "pending" && v.channelSnapshot?.channelId === "new"));
+  assert.equal((await retry()).status, 409);
+  f.controls.pending = false;
+  await f.until(suiteId, "partial_failed");
+  for (const task of await f.repo.listTasks(suiteId)) {
+    const versions = await f.repo.listVersions(task.id);
+    const [first, second] = versions;
+    if (first.status === "completed" || first.errorCode === "VIDEO_SUBMISSION_UNKNOWN") assert.equal(versions.length, 1);
+    else {
+      assert.equal(second.status, "completed");
+      for (const key of ["videoPrompt", "inputSnapshot", "promptTemplateSnapshot", "durationSeconds", "aspectRatio", "resolution"] as const)
+        assert.deepEqual(second[key], first[key]);
+    }
+  }
+  assert.equal(f.scripts.length, 1);
+  assert.deepEqual(f.submits.map(req => req.channel.source.channelId), ["local", "new", "new"]);
+  const unknown = await retry();
+  assert.equal(unknown.status, 409);
+  assert.equal((unknown.body as any).error.code, "VIDEO_SUBMISSION_UNKNOWN");
+});
+
+test("批次重试失败视频拒绝编剧阶段和已完成批次", async t => {
+  const f = await fixture();
+  t.after(() => f.app.dispose());
+  f.controls.invalidPlan = true;
+  const { suiteId } = data<{ suiteId: string }>(await f.post(), 201);
+  const url = path + "/" + suiteId;
+  for (const status of ["failed", "completed"]) {
+    await f.until(suiteId, status);
+    const response = await f.app.request("POST", url + "/retry-failed");
+    assert.equal(response.status, 409);
+    assert.equal((response.body as any).error.code, "INVALID_VIDEO_RETRY");
+    if (status === "failed") {
+      f.controls.invalidPlan = false;
+      assert.equal((await f.app.request("POST", url + "/retry-script")).status, 202);
+    }
+  }
+});
+
+test("整个批次提交结果未知时，一键重试返回 409 且不重复提交", async t => {
+  const f = await fixture(2);
+  t.after(() => f.app.dispose());
+  let submissions = 0;
+  f.deps.videoProvider.submitTask = async () => {
+    submissions++;
+    throw new VideoProviderError("VIDEO_SUBMISSION_UNKNOWN", "提交结果未知");
+  };
+  const { suiteId } = data<{ suiteId: string }>(await f.post(), 201);
+  await f.until(suiteId, "failed");
+  const response = await f.app.request("POST", path + "/" + suiteId + "/retry-failed");
+  assert.equal(response.status, 409);
+  assert.ok("error" in response.body);
+  assert.equal(response.body.error.code, "VIDEO_SUBMISSION_UNKNOWN");
+  assert.equal(submissions, 2);
+  for (const task of await f.repo.listTasks(suiteId)) assert.equal((await f.repo.listVersions(task.id)).length, 1);
 });

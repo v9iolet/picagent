@@ -158,6 +158,43 @@ export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices
     await pipeline.sync(reopened);
     return ok(reopened, 202);
   })));
+  async function startNextVersion(prev: ViralVersion, channel: Awaited<ReturnType<typeof videoChannel>>, videoPrompt: string) {
+    const next: ViralVersion = {
+      id: randomUUID(), suiteId: prev.suiteId, taskId: prev.taskId, versionNo: prev.versionNo + 1, status: "pending",
+      modelId: channel.model, channelSnapshot: { ...channel.source },
+      videoPrompt, inputSnapshot: prev.inputSnapshot, promptTemplateSnapshot: prev.promptTemplateSnapshot,
+      durationSeconds: prev.durationSeconds, aspectRatio: prev.aspectRatio, resolution: prev.resolution,
+    };
+    if (!await repo.beginNextVersion(next, runs)) return null;
+    await pipeline.enqueue(next);
+    return next;
+  }
+
+  app.post(item + "/retry-failed", respond(guarded(async ({ params: p }) => {
+    const { batch, run } = await load(p.suiteId);
+    if (run.currentPhase === "viral_scripting") return fail("INVALID_VIDEO_RETRY", 409, "请先完成编剧规划");
+    const channel = await videoChannel(s, batch);
+    const retried: ViralVersion[] = [];
+    let skippedUnknownCount = 0;
+    for (const task of await repo.listTasks(p.suiteId)) {
+      const rows = await repo.listVersions(task.id);
+      const prev = rows.at(-1);
+      if (prev?.status !== "failed" || rows.some(v => v.status === "pending" || v.status === "running")) continue;
+      if (prev.errorCode === "VIDEO_SUBMISSION_UNKNOWN") {
+        skippedUnknownCount++;
+        continue;
+      }
+      const next = await startNextVersion(prev, channel, prev.videoPrompt);
+      if (next) retried.push(next);
+    }
+    if (!retried.length) {
+      return skippedUnknownCount
+        ? fail("VIDEO_SUBMISSION_UNKNOWN", 409, "存在提交结果未知的任务，请先核对上游后再单条处理")
+        : fail("INVALID_VIDEO_RETRY", 409, "当前批次没有可重试的失败视频");
+    }
+    return ok({ retriedCount: retried.length, skippedUnknownCount, versions: retried }, 202);
+  })));
+
   for (const action of ["retry", "regenerate"]) {
     app.post(card + "/" + action, action === "retry" ? {} : input(schemas.videoRegenerateSchema, "INVALID_VIDEO_PROMPT"), respond(guarded(async ({ params: p, body }) => {
       const { batch } = await load(p.suiteId);
@@ -169,12 +206,8 @@ export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices
       const text = action === "retry" ? prev.videoPrompt : asRecord(body).videoPrompt;
       if (typeof text !== "string" || !text.trim() || [...text].length > 4000) return fail("INVALID_VIDEO_PROMPT", 400);
       const channel = await videoChannel(s, batch);
-      const next: ViralVersion = { id: randomUUID(), suiteId: p.suiteId, taskId: p.taskId, versionNo: prev.versionNo + 1, status: "pending",
-        modelId: channel.model, channelSnapshot: { ...channel.source },
-        videoPrompt: text.trim(), inputSnapshot: prev.inputSnapshot, promptTemplateSnapshot: prev.promptTemplateSnapshot,
-        durationSeconds: prev.durationSeconds, aspectRatio: prev.aspectRatio, resolution: prev.resolution };
-      if (!await repo.beginNextVersion(next, runs)) return fail("INVALID_VIDEO_RETRY", 409);
-      await pipeline.enqueue(next);
+      const next = await startNextVersion(prev, channel, text.trim());
+      if (!next) return fail("INVALID_VIDEO_RETRY", 409);
       return ok(next, 202);
     })));
   }

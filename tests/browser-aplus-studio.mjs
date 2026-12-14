@@ -29,7 +29,7 @@ import { makeAplusEditorSourceResolver } from "./aplus-editor-fixture.js";
 
 const ocrBounds = { x: 0.16, y: 0.12, width: 0.25, height: 0.1 };
 
-async function startOfflineAplus(t, { planningGate, imageGate } = {}) {
+async function startOfflineAplus(t, { planningGate, imageGate, shouldFailImage } = {}) {
   const prompts = new MemoryPromptRepository();
   const names = ["aplus-plan", "aplus-image", "aplus-ai-write", ...APLUS_MODULES.map(({ code }) => `aplus-module-${code}`)];
   const versions = await prompts.importRecords(await Promise.all(names.map(async (name) => {
@@ -101,6 +101,7 @@ async function startOfflineAplus(t, { planningGate, imageGate } = {}) {
       supportsMultipleImages: true,
       async edit(request) {
         imageCalls.push(request);
+        if (shouldFailImage?.()) throw new Error("IMAGE_PROVIDER_FAILED");
         if (imageCalls.length > 1) await imageGate;
         return { bytes: request.prompt.includes('"moduleCode": "usage_scene"') ? usage : hero, mimeType: "image/png" };
       },
@@ -612,3 +613,33 @@ test("A+ 卖点输入随选卡切换，帮写支持编辑与撤销，移除商�
 
 test("A+ 访客提交跳转登录，认领本地文字与原图后等待手动提交", t =>
   checkGuestDraft(t, "aplus", "商品卖点与生成要求", "上传商品原图", "生成策划方案"));
+
+test("A+ 从失败生成记录单张重试，再继续出图", async t => {
+  let failing = true;
+  const { baseUrl, imageCalls, card } = await startOfflineAplus(t, { shouldFailImage: () => failing });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(12000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  await page.goto(baseUrl + "create/aplus?productCardId=" + card.id);
+  await page.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
+  await button("生成策划方案").click();
+  await button("确认出图").click();
+  await button("继续出图").waitFor();
+  const count = imageCalls.length;
+  assert.ok(count > 1);
+  await button("＋ 新建").click();
+  await button("生成记录").click();
+  const record = page.locator("[data-history-item]");
+  await record.getByText("失败", { exact: true }).click();
+  failing = false;
+  await button("重试").first().click();
+  await page.getByText("图片已更新", { exact: true }).waitFor();
+  assert.equal(await button("重试").count(), count - 1);
+  await button("继续出图").click();
+  await page.getByText(`已完成 · ${count} 张`, { exact: true }).waitFor();
+  assert.equal(imageCalls.length, count * 2);
+  await button("生成记录").click();
+  await record.getByText("完成", { exact: true }).waitFor();
+});

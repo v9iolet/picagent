@@ -45,7 +45,7 @@ import {
 } from "./suite-views.js";
 
 interface SuitePipelineDependencies {
-  missingCreationModel?(): Promise<AppResponse | null>;
+  missingCreationModel?(imageOnly?: boolean): Promise<AppResponse | null>;
   repository: SuiteRepository;
   storage: StorageAdapter;
   platformRepository?: PlatformRepository;
@@ -162,11 +162,23 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
   jobs.pipeline("suite-after-base", (run, last) =>
     run.structureSnapshotId ? enqueueCategories(run) : executePipeline(run, last, true));
 
+  async function activeRunTasks(run: SuitePipelineRun) {
+    const ids = new Set(run.taskIds);
+    const tasks = await deps.taskRepository?.listTasks(run.suiteId) ?? [];
+    return tasks.filter(task => ids.has(task.id) && task.status !== "archived");
+  }
+
   async function executePipeline(run: SuitePipelineRun, last: boolean, refined = false) {
     const { suiteId, config } = run;
     try {
       const resumePhase = run.currentPhase;
       const executionKey = `${run.idempotencyKey}:r${run.resumeCount ?? 0}`;
+      if (resumePhase === "image_generating" && run.taskIds?.length) {
+        const tasks = await activeRunTasks(run);
+        if (!tasks.length) throw new PipelineError("NO_TASKS_TO_GENERATE");
+        await deps.generateImages(run, tasks, executionKey + ":images");
+        return;
+      }
       const images = await deps.repository.getInputImages(suiteId);
       const platform =
         typeof config.platform === "string" && deps.platformRepository
@@ -561,14 +573,28 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
       run.lastResumeKey === idempotencyKey || run.resumeKeys?.includes(idempotencyKey);
     if (usedKey(current)) return ok({ suiteId: suite.id, pipeline: current }, 202);
     let config = current.config;
+    let phase: SuitePipelineRun["currentPhase"] = "base_refining";
     if (action === "retry_base_refine" || action === "skip_base_refine") {
       if (current.status !== "waiting_base_refine_decision") return fail("PIPELINE_ACTION_NOT_ALLOWED", 409);
     } else if (action === "submit_missing_facts") {
+      phase = "structure_planning";
       if (current.status !== "waiting_human_input") return fail("PIPELINE_ACTION_NOT_ALLOWED", 409);
     } else if (action === "resume_after_interrupt") {
+      phase = current.currentPhase;
       if (current.status !== "failed" || current.errorCode !== "PIPELINE_INTERRUPTED")
         return fail("PIPELINE_ACTION_NOT_ALLOWED", 409);
-    }
+    } else if (action === "retry_failed") {
+      if (suite.origin !== "suite_studio") return fail("INVALID_SUITE_ORIGIN", 400);
+      if (current.status !== "failed" && current.status !== "partial_failed")
+        return fail("PIPELINE_ACTION_NOT_ALLOWED", 409);
+      if (current.taskIds?.length) {
+        if (!(await activeRunTasks(current)).length) return fail("NO_TASKS_TO_GENERATE", 409);
+        phase = "image_generating";
+      } else if (current.structureSnapshotId) phase = "category_prompting";
+      else if (current.currentPhase !== "base_refining") phase = "structure_planning";
+      const missing = await deps.missingCreationModel?.(phase === "image_generating" || phase === "base_refining");
+      if (missing) return missing;
+    } else return fail("INVALID_PIPELINE_ACTION", 400);
     if (action === "skip_base_refine") {
       const platform =
         typeof config.platform === "string" && deps.platformRepository
@@ -601,14 +627,6 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
         }
       config = normalizeVisualConfig({ ...config, sellingPoints: mergedSellingPoints, counts: nextCounts });
     }
-    if (!["retry_base_refine", "skip_base_refine", "submit_missing_facts", "resume_after_interrupt"].includes(action))
-      return fail("INVALID_PIPELINE_ACTION", 400);
-    const phase =
-      action === "resume_after_interrupt"
-        ? current.currentPhase
-        : action === "submit_missing_facts"
-          ? "structure_planning"
-          : "base_refining";
     const updated = await pipelineRepository.resumeRun(current, idempotencyKey, phase, config);
     if (!updated) {
       const latest = await pipelineRepository.getRun(current.id);
@@ -718,7 +736,15 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
               errorMessage: latestAttempt?.status === "failed" ? latestAttempt.errorMessage : null,
             };
           }).sort((a, b) => (a.sortOrder ?? a.slotIndex) - (b.sortOrder ?? b.slotIndex))
-        : resolvedCards.map((card) => ({ ...card, taskStatus: taskAggregateById.get(card.parentTaskId)!.status }));
+        : resolvedCards.map((card) => {
+            const task = taskAggregateById.get(card.parentTaskId)!;
+            const latest = task.attempts.at(-1);
+            return {
+              ...card, taskStatus: task.status,
+              errorCode: latest?.status === "failed" ? latest.errorCode : null,
+              errorMessage: latest?.status === "failed" ? latest.errorMessage : null,
+            };
+          });
     let pipeline = latestPipeline;
     if (
       pipeline &&

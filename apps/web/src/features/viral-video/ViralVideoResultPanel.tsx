@@ -1,6 +1,7 @@
+import { useHistoryOnCompletion } from "../../components/generation-history/useHistoryOnCompletion";
 import { ModelSettingsMessage } from "../../pages/shared";
 import { useState, type ReactNode } from "react";
-import { viralVideoApi, type ViralTask } from "../../api/viral-video";
+import { inFlight, viralVideoApi, type ViralTask } from "../../api/viral-video";
 import { suiteApi } from "../../api/suites";
 import { GenerationHistoryButton, GenerationHistoryDrawer } from "../../components/generation-history/GenerationHistoryDrawer";
 import { StudioProgressBar } from "../../components/suite-studio/StudioProgressBar";
@@ -41,6 +42,7 @@ export function ViralVideoResultPanel({
   const query = useVideoBatch(scope, suiteId);
   const batch = query.data;
   const running = !!videoInterval(batch);
+  useHistoryOnCompletion("viral_video", suiteId, running);
   const readError = query.error?.message;
   const [history, setHistory] = useState(false);
   const [title, setTitle] = useState<string | null>(null);
@@ -80,6 +82,11 @@ export function ViralVideoResultPanel({
   const task = batch?.tasks.find((t) => t.id === preview?.id);
   const script = batch?.run.currentPhase === "viral_scripting";
   const failed = batch?.run.status === "failed" || batch?.run.status === "partial_failed";
+  const failedVersions = batch?.tasks.flatMap(({ versions }) => {
+    const latest = versions[versions.length - 1];
+    return latest?.status === "failed" && !versions.some(inFlight) ? [latest] : [];
+  }) ?? [];
+  const retryableFailedCount = failedVersions.filter(v => v.errorCode !== "VIDEO_SUBMISSION_UNKNOWN").length;
   const headline = running
     ? script
       ? "正在编排爆款分镜脚本…"
@@ -191,7 +198,7 @@ export function ViralVideoResultPanel({
           {!batch && !readError && (suiteId ? <p>正在读取批次…</p> : (
             <Card role="region" className="mx-auto mt-8 max-w-md justify-items-center gap-1 px-4 text-sm [&_h2]:text-base" aria-label="视频生成指引">
               <h2>提交后可在这里查看批次进度。</h2>
-              <ol>
+              <ol className="list-decimal pl-5">
                 <li>上传商品原图</li>
                 <li>选择创作类型或填写脚本</li>
                 <li>确认参数，点击生成视频</li>
@@ -236,6 +243,18 @@ export function ViralVideoResultPanel({
                     重试编剧规划
                   </Button>
                 </p>
+              )}
+              {!script && failedVersions.length > 0 && (
+                <div className="my-2 flex flex-wrap items-center gap-2">
+                  {retryableFailedCount > 0 && (
+                    <Button type="button" disabled={busy} onClick={() => mutate(() => viralVideoApi.retryFailed(batch.suiteId))}>
+                      一键重试失败视频（{retryableFailedCount} 条）
+                    </Button>
+                  )}
+                  {failedVersions.length > retryableFailedCount && (
+                    <p role="status" className="text-sm text-amber-900">提交结果未知的视频不会自动重试，请先核对上游后再单条处理。</p>
+                  )}
+                </div>
               )}
               {!!batch.totalCount && (
                 <small>

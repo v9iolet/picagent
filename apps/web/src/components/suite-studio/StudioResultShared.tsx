@@ -39,6 +39,12 @@ export function useResultJob(
     retry: false,
     gcTime: 0,
   });
+  const refreshStarted = useEffectEvent(() => {
+    void refresh(suiteId).catch(cause => notify(message(cause)));
+  });
+  useEffect(() => {
+    if (job && kind === "retry") refreshStarted();
+  }, [job, kind, suiteId]);
   const finish = useEffectEvent(async (signal: AbortSignal) => {
     try {
       if (error) throw error;

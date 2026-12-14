@@ -618,10 +618,12 @@ test("partial_failed 批次单卡点击失败重试成功后，批次徽标立�
   const batch = page.getByRole("region", { name: "生成批次" });
   await batch.locator('[data-status="partial_failed"]').waitFor();
   assert.equal(await batch.locator('[data-status="partial_failed"]').textContent(), "部分失败");
-  await batch.getByText("套图图片生成失败", { exact: true }).waitFor();
+  assert.equal(await batch.getByText("套图图片生成失败", { exact: true }).count(), 2);
   assert.equal(await batch.locator("[data-result-card] img").count(), 1);
 
-  const failedCard = batch.locator("[data-result-card]").filter({ hasText: "未生成" });
+  const failedCard = batch.locator("[data-result-card]").filter({ hasNot: page.locator("img") });
+  await failedCard.getByText("生成失败", { exact: true }).waitFor();
+  await failedCard.getByText("套图图片生成失败", { exact: true }).waitFor();
   assert.equal(await failedCard.getByRole("button", { name: "下载", exact: true }).isDisabled(), true);
   await failedCard.getByRole("button", { name: "重绘", exact: true }).click();
   await page.getByRole("dialog", { name: "重绘图片" }).getByRole("button", { name: "确认重绘" }).click();

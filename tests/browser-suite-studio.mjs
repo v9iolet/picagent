@@ -19,7 +19,7 @@ import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/
 import { createImageEditorApi } from "@picagent/api/image-editor-api";
 import { readZipEntries } from "@picagent/core/zip";
 
-async function offlineStudio(structureTemplate = "general-structure-plan-groups.md") {
+async function offlineStudio(structureTemplate = "general-structure-plan-groups.md", shouldFail = () => false) {
   const sample = await readFile("apps/web/public/assets/gan65-product.jpg");
   const prompts = new MemoryPromptRepository();
   for (const name of [
@@ -98,6 +98,7 @@ async function offlineStudio(structureTemplate = "general-structure-plan-groups.
     },
     provider: {
       async edit() {
+        if (await shouldFail()) throw new Error("IMAGE_PROVIDER_FAILED");
         await new Promise((resolve) => setTimeout(resolve, 180));
         return { bytes: sample, mimeType: "image/jpeg" };
       },
@@ -641,6 +642,7 @@ test("旧版结构计划模板失败时显示中文发布指引", async (t) => {
   const guidance = batch.getByText("请先在模板库发布最新版结构计划模板，再生成套图。", { exact: true });
   await failed.waitFor();
   await guidance.waitFor();
+  await batch.getByRole("button", { name: "从失败阶段重试" }).waitFor();
   assert.doesNotMatch(await batch.innerText(), /PLAN_TEMPLATE_OUTDATED/);
 
   const suiteId = new URL(page.url()).pathname.split("/").pop();
@@ -683,4 +685,60 @@ test("零张欠配：卖点图和场景图都显示缺失事实并允许置零�
   for (const group of ['卖点图','场景图']) {
     assert.equal(await batch.getByRole('button',{name:`将${group}改为 0 张并继续`}).isVisible(),true);
   }
+});
+
+test("从生成记录恢复套图，单张直接重试后只补齐剩余卡片", async t => {
+  let failing = true;
+  const gate = Promise.withResolvers();
+  let pauseBatch = false;
+  const fixture = await offlineStudio(undefined, async () => {
+    if (pauseBatch) await gate.promise;
+    return failing;
+  });
+  t.after(() => gate.resolve());
+  t.after(fixture.close);
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  await page.goto(fixture.url + "create/suite");
+  await page.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
+  await page.waitForURL(/\/create\/suite\/[^/]+$/);
+  const id = new URL(page.url()).pathname.split("/").at(-1);
+  await button("自定义配置").click();
+  await button("一键生成套图（7张）").click();
+  await button("一键重试未完成图片（7 张）").waitFor();
+  await button("＋ 新建套图").click();
+  await button("生成记录").click();
+  const record = page.locator(`[data-history-item="${id}"]`);
+  await record.getByText("失败", { exact: true }).click();
+  const card = page.locator("[data-result-card]").first();
+  await card.getByText("生成失败", { exact: true }).waitFor();
+  await card.getByText("套图图片生成失败", { exact: true }).waitFor();
+  await card.getByRole("button", { name: "重绘", exact: true }).waitFor();
+  const retry = card.getByRole("button", { name: "重试", exact: true });
+  await page.route("**/api/suite-tasks/*/generation", route => route.fulfill({
+    status: 503, json: { error: { code: "IMAGE_MODEL_NOT_CONFIGURED", message: "尚未配置默认生图模型" } },
+  }), { times: 1 });
+  await retry.click();
+  await card.getByRole("link", { name: "前往配置模型渠道" }).waitFor();
+  failing = false;
+  await retry.click();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  await button("一键重试未完成图片（6 张）").waitFor();
+  await button("生成记录").click();
+  await record.getByText("部分失败", { exact: true }).click();
+  pauseBatch = true;
+  await button("一键重试未完成图片（6 张）").click();
+  await page.locator('[data-status="running"]').waitFor();
+  await button("生成记录").click();
+  await record.getByText("运行中", { exact: true }).waitFor();
+  gate.resolve();
+  await record.getByText("完成", { exact: true }).click();
+  await page.locator('[data-status="completed"]').waitFor();
+  assert.equal(await page.locator("[data-result-card] img").count(), 7);
+  assert.deepEqual(fixture.calls.find(c => c.path.endsWith("/resume")).body, { action: "retry_failed" });
+  await button("生成记录").click();
+  await record.getByText("完成", { exact: true }).waitFor();
 });

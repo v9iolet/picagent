@@ -459,7 +459,12 @@ export function createTaskGeneration(deps: StudioDependencies, {
     const histories = await Promise.all(tasks.map(task => deps.taskRepository!.listTaskVersions(task.id)));
     const missing = histories.filter(history => !history.versions.some(version => version.isCurrent));
     if (missing.some(history => !history.attempts.length || history.attempts.some(a => a.status === "running"))) return;
-    if (run.status !== "running" && (missing.length || !["partial_failed", "failed"].includes(run.status))) return;
+    if (run.status !== "running") {
+      if (missing.length && run.errorCode === "PIPELINE_INTERRUPTED") return;
+      const recovered = run.status === "failed" && missing.length < tasks.length;
+      const completed = run.status === "partial_failed" && !missing.length;
+      if (!recovered && !completed) return;
+    }
     const failure = missing.map(h => h.attempts.filter(a => a.status === "failed").at(-1)).find(Boolean);
     const completedAt = new Date().toISOString();
     await pipelineRepository.updateRun(run.id, {

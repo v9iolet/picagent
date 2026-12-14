@@ -1,3 +1,4 @@
+import { useHistoryOnCompletion } from "../../components/generation-history/useHistoryOnCompletion";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useDraftScope } from "../../context/DraftBoundary";
 import { queryKeys } from "../../lib/query";
@@ -157,6 +158,7 @@ export function ReplicaBatchPreview({
   const [confirmDeleteBatch, setConfirmDeleteBatch] = useState(false);
 
   const [retryJob, setRetryJob] = useState("");
+  useHistoryOnCompletion("replica", id, running || !!retryJob);
   const [retryingTaskId, setRetryingTaskId] = useState<string | null>(null);
   const [editJob, setEditJob] = useState("");
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
@@ -387,7 +389,7 @@ export function ReplicaBatchPreview({
       {canResume && (
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3 rounded-lg bg-amber-50 p-3 text-amber-900" role="alert">
           <span><ModelSettingsMessage code={run?.errorCode ?? undefined} message={run?.errorMessage || "复刻批次未完成，可继续执行。"} /></span>
-          <Button variant="outline" type="button" disabled={busy} onClick={() => resume.mutate()}>
+          <Button variant="outline" type="button" disabled={busy || !!retryJob || !!editJob} onClick={() => resume.mutate()}>
             {resumeLabel}
           </Button>
         </div>

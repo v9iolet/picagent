@@ -90,7 +90,7 @@ export interface StudioState {
   pipeline: Pipeline | null;
   listingCopy: ApiListingSummary | null;
   inputImages: ApiImage[];
-  cards: Array<ResolvedDeliverySlot & { taskStatus?: ApiTaskStatus }>;
+  cards: Array<ResolvedDeliverySlot & { taskStatus?: ApiTaskStatus; errorCode: string | null; errorMessage: string | null }>;
   planning: {
     snapshot: ApiPlanSnapshot | null;
     notGeneratedReasons: { category: string; reasons: string[] }[];
