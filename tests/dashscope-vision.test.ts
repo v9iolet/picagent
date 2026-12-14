@@ -68,3 +68,21 @@ test("A+ AI 帮写向视觉模型请求纯文本，原样返回内容供接口�
     ],
   })));
 });
+
+test("both reference placeholders number attachments in vision order while input_images keeps the ID list", () => {
+  const visionImages = [
+    { id: "front", sourceKind: "original" as const, sourceVersionId: null, mimeType: "image/jpeg", bytes: Buffer.from("front") },
+    { id: "back", sourceKind: "base" as const, sourceVersionId: "base-2", mimeType: "image/png", bytes: Buffer.from("back") },
+  ];
+  const content = buildPlanUserContent({
+    templateVersionId: "template", templateBody: "", dynamicInput: {}, humanInput: {}, chunks: [],
+    inputImageIds: ["back", "front"], baseVersionIds: ["base-2"], visionImages,
+    userPromptTemplate: "{{input_images}}\n{{visual_references}}\n{{reference_images}}",
+  });
+  assert.equal(content[0].type, "text");
+  const refs = visionImages.map(({ bytes, ...image }, i) => ({ index: i + 1, ...image }));
+  assert.deepEqual(content[0].text.split("\n").map(line => JSON.parse(line)), [["back", "front"], refs, refs]);
+  assert.deepEqual(content.slice(1), visionImages.map(image => ({
+    type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.bytes.toString("base64")}` },
+  })));
+});

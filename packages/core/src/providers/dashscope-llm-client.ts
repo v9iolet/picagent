@@ -102,7 +102,7 @@ export function buildPlanUserContent(input: PlanLlmInput): VisionContent[] {
     selectedChunks: input.chunks.map((chunk) => ({ id: chunk.id, version: chunk.version, title: chunk.title, content: chunk.content, fieldValues: chunk.fieldValues })),
     inputImages: input.inputImageIds,
     baseImages: input.baseVersionIds,
-    visualReferences: (input.visionImages ?? []).map((image) => ({ id: image.id, sourceKind: image.sourceKind, sourceVersionId: image.sourceVersionId, mimeType: image.mimeType })),
+    visualReferences: (input.visionImages ?? []).map((image, index) => ({ index: index + 1, id: image.id, sourceKind: image.sourceKind, sourceVersionId: image.sourceVersionId, mimeType: image.mimeType })),
   };
   const renderedUserPrompt = input.userPrompt ?? (input.userPromptTemplate?.trim() || "{{dynamic_input}}\n{{selected_chunks}}\n{{input_images}}\n{{base_images}}\n{{visual_references}}")
     .replaceAll("{{dynamic_input}}", JSON.stringify(input.dynamicInput))
@@ -110,7 +110,8 @@ export function buildPlanUserContent(input: PlanLlmInput): VisionContent[] {
     .replaceAll("{{selected_chunks}}", JSON.stringify(user.selectedChunks))
     .replaceAll("{{input_images}}", JSON.stringify(input.inputImageIds))
     .replaceAll("{{base_images}}", JSON.stringify(input.baseVersionIds))
-    .replaceAll("{{visual_references}}", JSON.stringify(user.visualReferences));
+    .replaceAll("{{visual_references}}", JSON.stringify(user.visualReferences))
+    .replaceAll("{{reference_images}}", JSON.stringify(user.visualReferences));
   const platformRules = input.platformProfile ? [
     "平台适配规则（来自平台维护表，优先于泛化平台假设）：",
     `- 平台：${input.platformProfile.name}`,

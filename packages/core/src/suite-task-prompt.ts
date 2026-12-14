@@ -35,8 +35,39 @@ function summarizeHumanSupplement(raw: string, textContent: CategoryPromptItem["
   return compact.length > maxChars ? `${compact.slice(0, maxChars - 1)}…` : compact;
 }
 
+export const MAX_SUITE_REFERENCE_IMAGES = 3;
+const SUITE_ROLE_LABEL = "参考图角色说明：";
+
+export function buildSuiteMultiImageRolePrefix(imageCount: number): string {
+  if (imageCount <= 1) return "";
+  const details = imageCount === 2 ? "第2张图" : `第2–${imageCount}张图`;
+  return `${SUITE_ROLE_LABEL}第1张图为商品主展示视角与主体基准，${details}仅作同一商品的背面/侧面/接口/线材等结构补充参考；整张图只生成一件该商品，不得复制辅助图的拍摄朝向或背景。`;
+}
+
+export function stripSuiteMultiImageRolePrefix(prompt: string): string {
+  const whiteLine = `${PURE_WHITE_MAIN_IMAGE_REQUIREMENTS}\n`;
+  const offset = prompt.startsWith(whiteLine) ? whiteLine.length : 0;
+  if (!prompt.startsWith(SUITE_ROLE_LABEL, offset)) return prompt;
+  const end = prompt.indexOf("\n", offset);
+  return prompt.slice(0, offset) + (end === -1 ? "" : prompt.slice(end + 1));
+}
+
 /** Extracts a concise, positive image-generation prompt from a frozen audit finalPrompt. */
 export function buildProviderImagePrompt(
+  finalPrompt: string,
+  options?: { categoryCode?: string | null; pureWhiteMain?: boolean; referenceImageCount?: number },
+): string {
+  const body = providerPromptBody(finalPrompt, options);
+  const count = options?.referenceImageCount ?? 1;
+  if (!body || count <= 1 || body.includes(SUITE_ROLE_LABEL)) return body;
+  const prefix = buildSuiteMultiImageRolePrefix(count);
+  if (body.startsWith(PURE_WHITE_MAIN_IMAGE_REQUIREMENTS)) {
+    return [PURE_WHITE_MAIN_IMAGE_REQUIREMENTS, prefix, body.slice(PURE_WHITE_MAIN_IMAGE_REQUIREMENTS.length).trimStart()].filter(Boolean).join("\n");
+  }
+  return `${prefix}\n${body}`;
+}
+
+function providerPromptBody(
   finalPrompt: string,
   options?: { categoryCode?: string | null; pureWhiteMain?: boolean },
 ): string {

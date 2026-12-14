@@ -377,7 +377,17 @@ export interface StructurePlanV1 {
   globalStyleCard: Record<string, unknown>;
   canProceed: boolean;
 }
+export interface ProductTopologyImageRole {
+  imageId: string;
+  view: string;
+  isHeroCandidate: boolean;
+}
+export interface ProductTopology {
+  imageRoles: ProductTopologyImageRole[];
+  structuralAnchors: string[];
+}
 export interface StructurePlanV2 {
+  productTopology?: ProductTopology;
   status: "READY_FOR_REVIEW" | "NEEDS_HUMAN_INPUT";
   mainAllocation: MainStructureAllocation;
   detailImageCount: number;

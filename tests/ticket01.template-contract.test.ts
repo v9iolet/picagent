@@ -61,6 +61,19 @@ test("grouped planning versions publish through the existing lifecycle and prese
     const oldRecord = parseNormalizedPromptMarkdown(await readFile(oldPath, "utf8"), oldPath);
     const newRecord = parseNormalizedPromptMarkdown(await readFile(newPath, "utf8"), newPath);
     validatePromptTemplateContract(newRecord);
+    if (stage === "structure-plan") {
+      assert.deepEqual(newRecord.outputSchema.required, oldRecord.outputSchema.required);
+      assert.equal(newRecord.outputSchema.additionalProperties, false);
+      assert.ok("productTopology" in (newRecord.outputSchema.properties as object));
+      assert.match(newRecord.userPromptTemplate ?? "", /{{visual_references}}/);
+      assert.match(newRecord.body, /商品视角识别与物理拓扑锚点/);
+    } else {
+      const field = newRecord.inputSchema.find(({ key }) => key === "product_topology");
+      assert.equal(field?.required, false);
+      assert.equal(field?.type, "textarea");
+      assert.match(newRecord.body, /单根完整物理路径/);
+      assert.match(newRecord.body, /禁止绘制.*细引线/);
+    }
     assert.equal(newRecord.code, oldRecord.code);
     assert.notEqual(newRecord.templateVersionId, oldRecord.templateVersionId);
     for (const key of ["aspect_ratio", "main_image_background", "target_market_country", "visual_style", "selling_point_layouts", ...(stage === "structure-plan" ? ["category_groups"] : [])]) {

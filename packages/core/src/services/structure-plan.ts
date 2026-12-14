@@ -1,4 +1,5 @@
 import { planSnapshotView, isStructurePlanV2 } from "../suite-views.js";
+import { MAX_SUITE_REFERENCE_IMAGES } from "../suite-task-prompt.js";
 import { asRecord } from "../api-response.js";
 import { PURE_WHITE_MAIN_IMAGE_REQUIREMENTS } from "@picagent/shared/platform-main-background";
 import {
@@ -17,9 +18,11 @@ import type {
   CategoryPromptRequest,
   CategoryPromptRepository,
   LlmClient,
+  MainStructureAllocation,
   PlanAttempt,
   PlanSnapshot,
   PlatformProfile,
+  ProductTopology,
   StructureAllocation,
   StructurePlanV2,
 } from "../types.js";
@@ -121,6 +124,58 @@ function normalizeStructureAllocation(value: unknown, main = false): StructureAl
   };
 }
 
+function normalizeProductTopology(value: unknown): ProductTopology | undefined {
+  const raw = asRecord(value);
+  const imageRoles: ProductTopology["imageRoles"] = [];
+  const seen = new Set<string>();
+  for (const item of Array.isArray(raw.imageRoles) ? raw.imageRoles : []) {
+    const { imageId, view, isHeroCandidate } = asRecord(item);
+    if (typeof imageId !== "string" || !imageId.trim() || seen.has(imageId.trim()) ||
+        typeof view !== "string" || !view.trim() || typeof isHeroCandidate !== "boolean") continue;
+    seen.add(imageId.trim());
+    imageRoles.push({ imageId: imageId.trim(), view: view.trim(), isHeroCandidate });
+  }
+  const anchors = new Set<string>();
+  for (const item of Array.isArray(raw.structuralAnchors) ? raw.structuralAnchors : []) {
+    if (typeof item === "string" && item.trim()) anchors.add(item.trim().slice(0, 200));
+    if (anchors.size === 8) break;
+  }
+  return imageRoles.length || anchors.size ? { imageRoles, structuralAnchors: [...anchors] } : undefined;
+}
+
+export function sanitizeProductTopology(topology: ProductTopology | undefined, validImageIds: string[]): ProductTopology | undefined {
+  if (!topology) return undefined;
+  const imageRoles = topology.imageRoles.filter(({ imageId }) => validImageIds.includes(imageId));
+  return imageRoles.length || topology.structuralAnchors.length ? { ...topology, imageRoles } : undefined;
+}
+
+const HERO_FIRST_CATEGORIES = new Set([
+  "main", "lifestyle_use", "compatibility_application", "feature_benefit", "size_scale", "variant_bundle",
+]);
+
+// Apply only to model drafts. A confirmed plan owns its reference order.
+export function enforceHeroFirstAllocations(structure: StructurePlanV2, inputImageIds: string[]): StructurePlanV2 {
+  if (!structure.productTopology) return structure;
+  const { productTopology, ...plan } = structure;
+  const topology = sanitizeProductTopology(productTopology, inputImageIds);
+  if (!topology) return plan;
+  const heroes = topology.imageRoles.filter(role => role.isHeroCandidate === true).map(role => role.imageId);
+  if (!heroes.length) return { ...plan, productTopology: topology };
+  const details = new Set(topology.imageRoles.filter(role => role.isHeroCandidate === false).map(role => role.imageId));
+  function prioritize<T extends MainStructureAllocation | StructureAllocation>(allocation: T): T {
+    const { category, count, sourceImageIds } = allocation;
+    if (count <= 0 || !HERO_FIRST_CATEGORIES.has(category) || !details.has(sourceImageIds[0])) return allocation;
+    const hero = sourceImageIds.find(id => heroes.includes(id)) ?? heroes[0];
+    return { ...allocation, sourceImageIds: [...new Set([hero, ...sourceImageIds])].slice(0, MAX_SUITE_REFERENCE_IMAGES) };
+  }
+  return {
+    ...plan,
+    productTopology: topology,
+    mainAllocation: prioritize(plan.mainAllocation),
+    categoryAllocations: plan.categoryAllocations.map(prioritize),
+  };
+}
+
 export function normalizeStructureOutput(value: unknown): StructureOutput | null {
   const parsed = parseJsonLike(value);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
@@ -130,9 +185,11 @@ export function normalizeStructureOutput(value: unknown): StructureOutput | null
   const rawAllocations = Array.isArray(source.categoryAllocations) ? source.categoryAllocations : null;
   const categoryAllocations = rawAllocations?.map((item) => normalizeStructureAllocation(item)) ?? null;
   const globalStyleCard = source.globalStyleCard;
+  const productTopology = normalizeProductTopology(source.productTopology);
   if (source.schemaVersion !== "suite-structure-plan-v2" || (status !== "READY_FOR_REVIEW" && status !== "NEEDS_HUMAN_INPUT") || !mainAllocation || !Number.isInteger(source.detailImageCount) || !categoryAllocations || categoryAllocations.some((item) => !item) || !globalStyleCard || typeof globalStyleCard !== "object" || Array.isArray(globalStyleCard) || typeof (globalStyleCard as Record<string, unknown>).promptPrefix !== "string") return null;
   return {
     schemaVersion: "suite-structure-plan-v2",
+    ...(productTopology && { productTopology }),
     status,
     mainAllocation: { category: "main", count: mainAllocation.count, reason: mainAllocation.reason, sourceImageIds: mainAllocation.sourceImageIds, factRefs: mainAllocation.factRefs, missingFacts: mainAllocation.missingFacts },
     detailImageCount: Number(source.detailImageCount),
@@ -303,6 +360,11 @@ export function createPlanServices(deps: StudioDependencies, categoryPromptRepos
     }
   };
 
+  function categoryImageIds(snapshot: PlanSnapshot, allocation: Record<string, unknown> | null) {
+    const ids = allocation && Array.isArray(allocation.sourceImageIds) ? allocation.sourceImageIds.map(String) : snapshot.inputImageIds;
+    return [...new Set(ids)];
+  }
+
   const categoryPlanInput = (
     snapshot: PlanSnapshot,
     categoryCode: string,
@@ -312,13 +374,17 @@ export function createPlanServices(deps: StudioDependencies, categoryPromptRepos
   ) => {
     const styleCard = snapshot.structure?.globalStyleCard ?? {};
     const factRefs = allocation && Array.isArray(allocation.factRefs) ? allocation.factRefs.map(String) : [];
-    const sourceImageIds = allocation && Array.isArray(allocation.sourceImageIds) ? allocation.sourceImageIds.map(String) : snapshot.inputImageIds;
+    const sourceImageIds = categoryImageIds(snapshot, allocation);
     const categoryName = DETAIL_CATEGORY_NAMES[categoryCode] ?? categoryCode;
     const universalInput: Record<string, unknown> = {};
     for (const key of ["platform", "output_language", "product_name", "product_category", "brand", "target_market_country", "aspect_ratio", "main_image_background", "platform_text_rule", "text_strategy", "emphasis_requirements", "design_constraints"]) {
       if (snapshot.dynamicInput[key] !== undefined) universalInput[key] = snapshot.dynamicInput[key];
     }
     const allowed = new Set(template.inputSchema.map(({ key }) => key));
+    if (allowed.has("product_topology") && isStructurePlanV2(snapshot.structure)) {
+      const topology = normalizeProductTopology(snapshot.structure.productTopology);
+      if (topology) universalInput.product_topology = JSON.stringify(topology);
+    }
     const visualStyle = snapshot.dynamicInput.visual_style ?? snapshot.requestSummary.visualStyle;
     if (allowed.has("visual_style") && typeof visualStyle === "string" && visualStyle.trim()) {
       universalInput.visual_style = visualStyle;
@@ -369,12 +435,13 @@ export function createPlanServices(deps: StudioDependencies, categoryPromptRepos
   };
 
   const loadCategoryVisionImages = async (suiteId: string, snapshot: PlanSnapshot, allocation: Record<string, unknown> | null) => {
-    const requestedIds = allocation && Array.isArray(allocation.sourceImageIds) ? allocation.sourceImageIds.map(String) : snapshot.inputImageIds;
+    const requestedIds = categoryImageIds(snapshot, allocation);
     const images = await deps.repository.getInputImages(suiteId);
-    const selected = images.filter((image) => requestedIds.includes(image.id));
-    if (!selected.length) throw new Error("PLAN_INPUT_IMAGE_NOT_FOUND");
+    const imageById = new Map(images.map(image => [image.id, image]));
     const visionImages: NonNullable<CategoryPromptLlmInput["visionImages"]> = [];
-    for (const image of selected) {
+    for (const id of requestedIds) {
+      const image = imageById.get(id);
+      if (!image) continue;
       let sourceKind: "base" | "original" = "original";
       let sourceVersionId: string | null = null;
       let sourceObjectKey = image.originalObjectKey;
@@ -391,6 +458,7 @@ export function createPlanServices(deps: StudioDependencies, categoryPromptRepos
       if (!source) throw new Error("PLAN_INPUT_IMAGE_NOT_FOUND");
       visionImages.push({ id: image.id, sourceKind, sourceVersionId, mimeType: source.contentType, bytes: source.bytes });
     }
+    if (!visionImages.length) throw new Error("PLAN_INPUT_IMAGE_NOT_FOUND");
     return visionImages;
   };
 

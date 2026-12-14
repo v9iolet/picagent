@@ -8,11 +8,11 @@ import { MemoryPromptRepository } from "@picagent/core/repositories/memory-promp
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
-import type { PlanSnapshot } from "@picagent/core/types";
+import type { PlanSnapshot, ProductTopology } from "@picagent/core/types";
 
 const image = Buffer.from("fake-image");
 
-async function fixture(outputFor: (category: string, count: number) => unknown, options: { confirmed?: boolean; emphasisRequirements?: string; comparison?: boolean; dynamicInput?: Record<string, unknown>; templatePath?: string } = {}) {
+async function fixture(outputFor: (category: string, count: number) => unknown, options: { topology?: ProductTopology; confirmed?: boolean; emphasisRequirements?: string; comparison?: boolean; dynamicInput?: Record<string, unknown>; templatePath?: string } = {}) {
   const repository = new MemorySuiteRepository();
   const storage = new MemoryStorage();
   const prompts = new MemoryPromptRepository();
@@ -33,6 +33,15 @@ async function fixture(outputFor: (category: string, count: number) => unknown, 
   if (options.comparison && snapshot.structure && "mainAllocation" in snapshot.structure) {
     snapshot.structure.categoryAllocations.push({ category: "comparison", requirement: "optional", count: 1, reason: "同款规格对比", sourceImageIds: ["img-1"], factRefs: ["human_supplement"], missingFacts: [] });
     snapshot.structure.detailImageCount += 1;
+  }
+  if (options.topology && snapshot.structure && "mainAllocation" in snapshot.structure) {
+    const [first] = await repository.getInputImages(suite.id);
+    const originalObjectKey = `input/${suite.id}/img-2`;
+    await repository.createInputImage({ ...first, ordinal: 2, id: "img-2", sha256: "b".repeat(64), originalObjectKey });
+    await storage.put({ key: originalObjectKey, bytes: Buffer.from("front"), contentType: "image/jpeg" });
+    snapshot.inputImageIds.push("img-2");
+    snapshot.structure.mainAllocation.sourceImageIds = ["img-2", "img-1", "img-2"];
+    snapshot.structure.productTopology = options.topology;
   }
   await plans.appendRevision(snapshot);
   const categoryRequests = new MemoryCategoryPromptRepository();
@@ -155,6 +164,7 @@ test("comparison prompts receive self-comparison guardrails, aspect ratio and pl
   assert.equal(terminal.requests.find((request: any) => request.categoryCode === "comparison").status, "succeeded");
   const comparison = fixtureData.inputs.find((input) => input.categoryCode === "comparison")!;
   assert.equal(comparison.dynamicInput.category_name, "对比图");
+  assert.equal("product_topology" in comparison.dynamicInput, false);
   assert.match(comparison.templateBody, /只做有事实依据的自身对比/);
   assert.match(comparison.templateBody, /每一条最终 prompt.*不出现竞品品牌、竞品商品/);
   assert.match(comparison.templateBody, /不用最好、第一等无依据比较/);
@@ -162,5 +172,27 @@ test("comparison prompts receive self-comparison guardrails, aspect ratio and pl
     assert.equal(input.dynamicInput.aspect_ratio, "3:4");
     assert.equal(input.dynamicInput.main_image_background, "pure_white_required");
     assert.equal(input.dynamicInput.target_market_country, "美国");
+  }
+});
+
+test("类别视觉图按确认顺序去重，只有声明 product_topology 的模板收到拓扑", async () => {
+  const topology = {
+    imageRoles: [{ imageId: "img-2", view: "正面", isHeroCandidate: true }],
+    structuralAnchors: ["开关位于侧面"],
+  };
+  for (const grouped of [true, false]) {
+    const templatePath = `prompt/normalized/general-category-prompt${grouped ? "-groups" : ""}.md`;
+    const { app, suite, snapshot, inputs } = await fixture(output, { topology, templatePath });
+    const response = await app.request("POST", `/api/suites/${suite.id}/category-prompts`, {
+      headers: { "idempotency-key": "ordered" }, body: { planSnapshotId: snapshot.id },
+    });
+    assert.equal(response.status, 202);
+    await waitForStatus(app, suite.id, "succeeded");
+    const main = inputs.find(input => input.categoryCode === "main")!;
+    assert.deepEqual(main.inputImageIds, ["img-2", "img-1"]);
+    assert.deepEqual(main.dynamicInput.reference_image_ids, main.inputImageIds);
+    assert.deepEqual(main.visionImages?.map(({ id, bytes }) => [id, bytes.toString()]), [["img-2", "front"], ["img-1", "fake-image"]]);
+    if (grouped) assert.deepEqual(JSON.parse(String(main.dynamicInput.product_topology)), topology);
+    else assert.equal("product_topology" in main.dynamicInput, false);
   }
 });

@@ -10,7 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { processGeneratedImage } from "../image.js";
 import { buildReplicaRolePrefix, resolveReplicaCloneLevel } from "../replica/replica-pipeline.js";
-import { buildProviderImagePrompt } from "../suite-task-prompt.js";
+import { buildProviderImagePrompt, MAX_SUITE_REFERENCE_IMAGES, stripSuiteMultiImageRolePrefix } from "../suite-task-prompt.js";
 import { applyStyleOverrideToPrompt } from "@picagent/shared/workbench-delivery";
 import { declareImageEditInputs, imageEditProductInputs } from "../image-editor.js";
 import type {
@@ -105,7 +105,8 @@ export function createTaskGeneration(deps: StudioDependencies, {
         ];
         const frozenPrompt = String(version.promptSnapshot.finalPrompt ?? version.promptSnapshot.prompt ?? "");
         const finalPrompt = declareImageEditInputs(frozenPrompt + editSource.promptSuffix, attachedInputs);
-        const providerPrompt = declareImageEditInputs(String(version.promptSnapshot.providerPrompt ?? frozenPrompt) + editSource.promptSuffix, attachedInputs);
+        const originalProviderPrompt = stripSuiteMultiImageRolePrefix(String(version.promptSnapshot.providerPrompt ?? frozenPrompt));
+        const providerPrompt = declareImageEditInputs(originalProviderPrompt + editSource.promptSuffix, attachedInputs);
         const stored = await deps.storage.get(version.objectKey);
         if (!stored) throw new Error("TASK_INVALID_SOURCE");
         const { width, height } = await sharp(stored.bytes).metadata();
@@ -219,17 +220,41 @@ export function createTaskGeneration(deps: StudioDependencies, {
           sourceBaseVersionId = typeof reference.snapshot.baseVersionId === "string" ? reference.snapshot.baseVersionId : null;
         } else if (!inputImages.length) {
           if (!task.sourceInputImageId) throw new Error("TASK_INVALID_SOURCE");
-          const image = await deps.repository.getInputImage(suiteId, task.sourceInputImageId);
-          if (!image) throw new Error("TASK_INVALID_SOURCE");
-          sourceKind = "original"; sourceObjectKey = image.originalObjectKey; sourceInputImageId = image.id;
-          sourceMimeType = image.mimeType;
-          if (!useOriginalImages && image.currentBaseVersionId) {
-            const base = await deps.repository.getBaseImageVersion(suiteId, image.id, image.currentBaseVersionId);
-            if (base) {
-              sourceKind = "base";
-              sourceObjectKey = base.objectKey;
-              sourceBaseVersionId = base.id;
-              sourceMimeType = base.mimeType;
+          const multiImage = !task.sourceLibraryReferenceId && task.originKind !== "reverse_import" && provider?.supportsMultipleImages !== false;
+          const ids = multiImage
+            ? [...new Set([task.sourceInputImageId, ...(task.referenceImageIds ?? [])])].slice(0, MAX_SUITE_REFERENCE_IMAGES)
+            : [task.sourceInputImageId];
+          const products: Array<{ objectKey: string; mimeType: string }> = [];
+          for (const [position, id] of ids.entries()) {
+            const image = await deps.repository.getInputImage(suiteId, id);
+            if (!image) {
+              if (position === 0) throw new Error("TASK_INVALID_SOURCE");
+              continue;
+            }
+            const base = !useOriginalImages && image.currentBaseVersionId
+              ? await deps.repository.getBaseImageVersion(suiteId, image.id, image.currentBaseVersionId)
+              : null;
+            const objectKey = base?.objectKey ?? image.originalObjectKey;
+            const mimeType = base?.mimeType ?? image.mimeType;
+            if (position === 0) {
+              sourceKind = base ? "base" : "original";
+              sourceObjectKey = objectKey;
+              sourceBaseVersionId = base?.id ?? null;
+              sourceInputImageId = image.id;
+              sourceMimeType = mimeType;
+            } else {
+              const stored = deps.storage.stat ? await deps.storage.stat(objectKey) : await deps.storage.get(objectKey);
+              if (!stored) continue;
+            }
+            products.push({ objectKey, mimeType });
+          }
+          if (products.length > 1) {
+            for (const [i, product] of products.entries()) {
+              inputImages.push({
+                ...product,
+                role: i === 0 ? "product_primary" : "product_detail",
+                filename: `product-${i + 1}.${extensionForImageMime(product.mimeType)}`,
+              });
             }
           }
         }
@@ -286,7 +311,10 @@ export function createTaskGeneration(deps: StudioDependencies, {
       }
 
       const inputSnapshot = inputImages.map((item) => ({ role: item.role, filename: item.filename, mimeType: item.mimeType, resourceId: item.resourceId ?? null, resourceVersionId: item.resourceVersionId ?? null, libraryReferenceId: item.libraryReferenceId ?? null, objectKey: item.objectKey }));
-      const shouldApplyStyleOverride = Boolean(activeStyleOverride) && task.originKind !== "reverse_import" && !isReplicaTask && !isAplusTask;
+      const isSuiteTask = task.originKind !== "reverse_import" && !isReplicaTask && !isAplusTask;
+      const shouldApplyStyleOverride = Boolean(activeStyleOverride) && isSuiteTask;
+      const multiProduct = isSuiteTask && inputImages.length > 1 &&
+        inputImages.every(({ role }) => role === "product_primary" || role === "product_detail");
       const replicaRolePrefix = isReplicaTask ? buildReplicaRolePrefix(replicaProductCount, replicaCloneLevel) : null;
       const finalPrompt = isReplicaTask
         ? (task.promptDraft.startsWith(replicaRolePrefix!) ? task.promptDraft : `${replicaRolePrefix}\n${task.promptDraft}`)
@@ -299,6 +327,7 @@ export function createTaskGeneration(deps: StudioDependencies, {
       const providerPrompt = buildProviderImagePrompt(finalPrompt, {
         categoryCode: isReplicaTask ? null : (task.categoryCode ?? null),
         pureWhiteMain,
+        ...(multiProduct && { referenceImageCount: inputImages.length }),
       });
       const effectiveGlobalStyleCard = shouldApplyStyleOverride
         ? { ...(task.globalStyleCard ?? {}), promptPrefix: activeStyleOverride, overridden: true }

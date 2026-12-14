@@ -12,7 +12,7 @@ import { studioJob, submit, type StudioJobs } from "../queue/studio-jobs.js";
 import type { StudioDependencies } from "../app-dependencies.js";
 import type { CategoryPromptLlmInput, CategoryPromptRequest, CategoryPromptRepository, PlanAttempt, PlanVisionImage, PlanSnapshot, LlmClient } from "../types.js";
 import {
-  createPlanServices, summarizeOutput, designerFactsText, normalizeStructureOutput, validateStructureOutput,
+  createPlanServices, summarizeOutput, designerFactsText, normalizeStructureOutput, validateStructureOutput, enforceHeroFirstAllocations,
   parseCategoryGroups, normalizeCategoryPromptOutput, llmSource, platformForPlanning, samePlanItems,
 } from "./structure-plan.js";
 
@@ -126,7 +126,9 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
       let validationError: string | null = null; try { validationError = validateStructureOutput(output, { ...dynamicInput, selected_detail_categories: JSON.parse(String(dynamicInput.selected_detail_categories)), category_requirements: JSON.parse(String(dynamicInput.category_requirements)) }, attempt.inputImageIds, [...chunks.map((chunk) => chunk.id), ...supplementRef]); } catch { validationError = "input_json"; }
       if (validationError) { await deps.planRepository!.failAttempt(attempt.id, "STRUCTURE_PLAN_INVALID", errorMessages.STRUCTURE_PLAN_INVALID, summarizeOutput(raw, { validationError })); return; }
       const latest = await deps.planRepository!.getLatestSnapshot(suiteId);
-      const snapshot: PlanSnapshot = { id: randomUUID(), suiteId, revisionNumber: (latest?.revisionNumber ?? 0) + 1, revisionKind: "llm", parentSnapshotId: latest?.id ?? null, templateVersionId, dynamicInput, humanInput, chunks: chunks.map((chunk) => ({ sourceChunkId: chunk.id, sourceVersion: chunk.version, title: chunk.title, content: chunk.content, fieldValues: chunk.fieldValues, sourceKind: chunk.sourceKind, sourceAssetPaths: chunk.sourceAssetPaths, contentSha256: chunk.contentSha256 })), inputImageIds: attempt.inputImageIds, baseVersionIds: attempt.baseVersionIds, provider: attempt.provider, requestSummary: { phase: "structure_plan", templateVersionId, ...(useOriginalImages && { useOriginalImages }) }, rawOutputSummary: summarizeOutput(raw), schemaVersion: output.schemaVersion, items: [], phase: "structure_plan", confirmationStatus: "draft", confirmationMode: "human", confirmedAt: null, structure: { status: output.status, mainAllocation: output.mainAllocation, detailImageCount: output.detailImageCount, categoryAllocations: output.categoryAllocations, globalStyleCard: output.globalStyleCard }, createdAt: new Date().toISOString() };
+      const { schemaVersion, ...draft } = output;
+      const structure = enforceHeroFirstAllocations(draft, attempt.inputImageIds);
+      const snapshot: PlanSnapshot = { id: randomUUID(), suiteId, revisionNumber: (latest?.revisionNumber ?? 0) + 1, revisionKind: "llm", parentSnapshotId: latest?.id ?? null, templateVersionId, dynamicInput, humanInput, chunks: chunks.map((chunk) => ({ sourceChunkId: chunk.id, sourceVersion: chunk.version, title: chunk.title, content: chunk.content, fieldValues: chunk.fieldValues, sourceKind: chunk.sourceKind, sourceAssetPaths: chunk.sourceAssetPaths, contentSha256: chunk.contentSha256 })), inputImageIds: attempt.inputImageIds, baseVersionIds: attempt.baseVersionIds, provider: attempt.provider, requestSummary: { phase: "structure_plan", templateVersionId, ...(useOriginalImages && { useOriginalImages }) }, rawOutputSummary: summarizeOutput(raw), schemaVersion, items: [], phase: "structure_plan", confirmationStatus: "draft", confirmationMode: "human", confirmedAt: null, structure, createdAt: new Date().toISOString() };
       await deps.planRepository!.completeAttempt(attempt.id, snapshot);
     } catch (error) {
       if (!last && isTransientError(error)) throw error;
