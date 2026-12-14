@@ -177,6 +177,13 @@ test("comparison prompts receive self-comparison guardrails, aspect ratio and pl
 
 test("类别视觉图按确认顺序去重，只有声明 product_topology 的模板收到拓扑", async () => {
   const topology = {
+    imageRoles: [
+      { imageId: "img-2", view: "正面", isHeroCandidate: true },
+      { imageId: "ghost-img", view: "无效图", isHeroCandidate: true },
+    ],
+    structuralAnchors: ["开关位于侧面"],
+  };
+  const expectedTopology = {
     imageRoles: [{ imageId: "img-2", view: "正面", isHeroCandidate: true }],
     structuralAnchors: ["开关位于侧面"],
   };
@@ -192,7 +199,7 @@ test("类别视觉图按确认顺序去重，只有声明 product_topology 的�
     assert.deepEqual(main.inputImageIds, ["img-2", "img-1"]);
     assert.deepEqual(main.dynamicInput.reference_image_ids, main.inputImageIds);
     assert.deepEqual(main.visionImages?.map(({ id, bytes }) => [id, bytes.toString()]), [["img-2", "front"], ["img-1", "fake-image"]]);
-    if (grouped) assert.deepEqual(JSON.parse(String(main.dynamicInput.product_topology)), topology);
+    if (grouped) assert.deepEqual(JSON.parse(String(main.dynamicInput.product_topology)), expectedTopology);
     else assert.equal("product_topology" in main.dynamicInput, false);
   }
 });

@@ -382,7 +382,10 @@ export function createPlanServices(deps: StudioDependencies, categoryPromptRepos
     }
     const allowed = new Set(template.inputSchema.map(({ key }) => key));
     if (allowed.has("product_topology") && isStructurePlanV2(snapshot.structure)) {
-      const topology = normalizeProductTopology(snapshot.structure.productTopology);
+      const topology = sanitizeProductTopology(
+        normalizeProductTopology(snapshot.structure.productTopology),
+        snapshot.inputImageIds,
+      );
       if (topology) universalInput.product_topology = JSON.stringify(topology);
     }
     const visualStyle = snapshot.dynamicInput.visual_style ?? snapshot.requestSummary.visualStyle;
