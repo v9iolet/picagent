@@ -2,7 +2,7 @@ import dns from "node:dns/promises";
 import { isIP } from "node:net";
 import { Agent, type Dispatcher } from "undici";
 import { allowPrivateModelBaseUrl } from "../config.js";
-import { isPublicAddress } from "./public-url-network.js";
+import { canConnect, isPublicAddress, type LocalNetwork } from "./public-url-network.js";
 
 export class PrivateModelUrlError extends Error {
   readonly code = "PRIVATE_MODEL_CHANNEL_URL_FORBIDDEN";
@@ -11,20 +11,34 @@ export class PrivateModelUrlError extends Error {
 }
 
 const lookupAll = (host: string) => dns.lookup(host, { all: true });
+const normalizeHost = (host: string) => host.replace(/\.+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
+const localHostname = /(^|\.)(localhost|local|internal)$/;
 
-export function createModelChannelNetwork(options: { allowPrivateBaseUrl?: boolean; lookup?: typeof lookupAll } = {}) {
+export function createModelChannelNetwork(options: {
+  allowPrivateBaseUrl?: boolean;
+  lookup?: typeof lookupAll;
+  network?: LocalNetwork;
+} = {}) {
   const resolve = options.lookup ?? lookupAll;
   function checkHost(url: URL, allowPrivate: boolean) {
     if (!["https:", "http:"].includes(url.protocol)) throw new TypeError("模型渠道接口地址仅支持 HTTP(S)");
-    const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
-    if (!allowPrivate && (/(^|\.)(localhost|local|internal)$/.test(host) || (isIP(host) && !isPublicAddress(host)))) {
+    const host = normalizeHost(url.hostname);
+    if (!allowPrivate && (localHostname.test(host) || (isIP(host) && !isPublicAddress(host)))) {
       throw new PrivateModelUrlError();
     }
     return host;
   }
   async function addresses(host: string) {
-    const answers = await resolve(host);
-    if (!answers.length || answers.some(row => !isPublicAddress(row.address))) throw new PrivateModelUrlError();
+    const normalizedHost = normalizeHost(host);
+    if (localHostname.test(normalizedHost)) throw new PrivateModelUrlError();
+    const answers = await resolve(normalizedHost);
+    let allowed: boolean;
+    try {
+      allowed = canConnect(normalizedHost, answers, options.network);
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) throw new PrivateModelUrlError();
     return answers;
   }
   const dispatcher = new Agent({ connect: { lookup(host, opts, callback) {
