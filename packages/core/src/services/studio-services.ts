@@ -85,9 +85,10 @@ export function createStudioServices(deps: StudioDependencies, role: "api" | "wo
     jobs,
     resolveImage, pipelineRepository, replicaRepository, reverseRepository, clearReplicaCardFinalLocks,
   });
-  async function missingCreationModel() {
+  async function missingCreationModel(imageOnly = false) {
     if (getCurrentActor().kind !== "user" || !deps.modelSettings) return null;
     for (const capability of ["vision", "image"] as const) {
+      if (imageOnly && capability === "vision") continue;
       if (!await deps.modelSettings.resolve(capability)) return fail(capability === "vision" ? "VISION_MODEL_NOT_CONFIGURED" : "IMAGE_MODEL_NOT_CONFIGURED", 503);
     }
     return null;

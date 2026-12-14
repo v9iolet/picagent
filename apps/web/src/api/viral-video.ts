@@ -56,6 +56,9 @@ export const viralVideoApi = {
   health: (signal: AbortSignal) => getJson<{ publicMediaStorageEnabled: boolean }>("/api/health", { signal }),
   state: (id: string, signal: AbortSignal) =>
     getJson<ViralBatchState>("/api/viral-video/" + encodeURIComponent(id), { signal }),
+  retryFailed: (id: string) => postJson<{ retriedCount: number; skippedUnknownCount: number; versions: ViralVersion[] }>(
+    batchPath(id) + "/retry-failed", {},
+  ),
   retryScript: (id: string) => postJson(batchPath(id) + "/retry-script", {}),
   sync: (id: string, task: string) => postJson(taskPath(id, task) + "/sync", {}),
   retry: (id: string, task: string) => postJson(taskPath(id, task) + "/retry", {}),

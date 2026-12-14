@@ -1,3 +1,4 @@
+import { useHistoryOnCompletion } from "../generation-history/useHistoryOnCompletion";
 import { useStore } from "zustand";
 import { createWorkbenchStore } from "../../lib/workbench-store";
 import { useMutation } from "@tanstack/react-query";
@@ -204,6 +205,9 @@ export function BatchResults({
     slots.length > 0 &&
     ready.length === slots.length &&
     (run?.status === "partial_failed" || run?.status === "failed");
+  const pendingFailedCount = slots.length - ready.length;
+  const canRetry = !convergedComplete && !running && (run?.status === "failed" || run?.status === "partial_failed")
+    && run.errorCode !== "PIPELINE_INTERRUPTED";
   const effectiveStatus = convergedComplete ? "completed" : run?.status;
   const effectiveRun = convergedComplete && run
     ? { ...run, status: "completed" as const, errorCode: null, errorMessage: null }
@@ -234,6 +238,7 @@ export function BatchResults({
   const [editor, setEditor] = useState<ResultCardEditor | null>(null);
   const [editJob, setEditJob] = useState("");
   const [retryJob, setRetryJob] = useState("");
+  useHistoryOnCompletion("suite_studio", id, running || !!retryJob);
   const [showListingCopy, setShowListingCopy] = useState(false);
   const action = useMutation({
     mutationFn: (run: () => Promise<void>) => run(),
@@ -330,7 +335,14 @@ export function BatchResults({
       {progressModel && (
         <StudioProgressBar {...progressModel} progressLabel="套图生成进度" stepsLabel="生成阶段进度" />
       )}
-      {errorMessage && !running && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900"><ModelSettingsMessage message={errorMessage} code={run?.errorCode ?? undefined} /></p>}
+      {!running && (errorMessage || canRetry) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+          {errorMessage && <span><ModelSettingsMessage message={errorMessage} code={run?.errorCode ?? undefined} /></span>}
+          {canRetry && <Button size="sm" type="button" disabled={busy || !!retryJob || !!editJob} onClick={() => resume("retry_failed")}>
+            {pendingFailedCount ? `一键重试未完成图片（${pendingFailedCount} 张）` : "从失败阶段重试"}
+          </Button>}
+        </div>
+      )}
       {run?.status === "waiting_base_refine_decision" && (
         <Card className="grid-cols-1 gap-3 border-amber-200 bg-amber-50 p-4 text-amber-950 [&_small]:text-sm">
           <b>白底精修失败</b>
@@ -441,6 +453,11 @@ export function BatchResults({
                       }
                     />
                   </>
+                ) : !running && card.taskStatus === "failed" ? (
+                  <div className="grid gap-1 break-words px-3 text-center text-sm text-destructive">
+                    <strong>生成失败</strong>
+                    {card.errorMessage && <span><ModelSettingsMessage message={card.errorMessage} code={card.errorCode ?? undefined} /></span>}
+                  </div>
                 ) : (
                   <span className={running ? "animate-pulse text-sm text-muted-foreground" : undefined}>
                     {running ? placeholderPhaseText(run.currentPhase, index + 1) : "未生成"}
@@ -479,7 +496,7 @@ export function BatchResults({
       ))}
       {notice && (
         <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
-          {notice}
+          <ModelSettingsMessage message={notice} />
         </p>
       )}
       {showListingCopy && <ListingCopyDrawer state={s} profiles={profiles} close={() => setShowListingCopy(false)} />}

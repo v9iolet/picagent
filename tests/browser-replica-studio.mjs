@@ -1413,3 +1413,27 @@ test("爆品图复刻：旧草稿中的资源库产品图刷新后自动忽略�
 
 test("复刻访客提交跳转登录，认领本地文字与参考图后等待手动提交", t =>
   checkGuestDraft(t, "replica", "统一复刻要求", "上传参考图", "一键复刻（1张）"));
+
+test("复刻从失败生成记录单张重试，再继续生成", async t => {
+  let failing = true;
+  const { url, page } = await offlineReplicaStudio(t, { shouldFailImage: () => failing });
+  const button = name => page.getByRole("button", { name, exact: true });
+  await page.goto(url + "create/replica");
+  await page.getByLabel("上传参考图", { exact: true }).setInputFiles([
+    "apps/web/public/assets/gan65-product.jpg", "apps/web/public/assets/tokyo-desk-v3.jpg",
+  ]);
+  await button("一键复刻（2张）").click();
+  await button("继续生成").waitFor();
+  await button("＋ 新建复刻").click();
+  await button("生成记录").click();
+  const record = page.locator("[data-history-item]");
+  await record.getByText("失败", { exact: true }).click();
+  failing = false;
+  await button("重试").first().click();
+  await page.getByText("图片已更新", { exact: true }).waitFor();
+  assert.equal(await button("重试").count(), 1);
+  await button("继续生成").click();
+  await page.locator('[data-status="completed"]').waitFor();
+  await button("生成记录").click();
+  await record.getByText("完成", { exact: true }).waitFor();
+});

@@ -152,6 +152,7 @@ get /api/viral-video/{suiteId}/creator-thumbnail
 get /api/viral-video/{suiteId}/product-images/{imageId}/{kind}
 get /api/viral-video/{suiteId}/tasks/{taskId}/versions/{versionId}/video
 post /api/viral-video/{suiteId}/retry-script
+post /api/viral-video/{suiteId}/retry-failed
 post /api/viral-video/{suiteId}/tasks/{taskId}/sync
 post /api/viral-video/{suiteId}/tasks/{taskId}/retry
 post /api/viral-video/{suiteId}/tasks/{taskId}/regenerate

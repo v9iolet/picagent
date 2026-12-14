@@ -1,3 +1,4 @@
+import { useHistoryOnCompletion } from "../components/generation-history/useHistoryOnCompletion";
 import { useNavigate } from "@tanstack/react-router";
 import { useGuestPreview } from "../components/GuestPreviewEmptyState";
 import { usePendingOriginals, type OriginalPreview } from "../hooks/usePendingOriginals";
@@ -192,6 +193,7 @@ function AplusWorkspace({
   }, [workspace, routeKey, suiteId, binding, cardId, card.data, card.error, card.isFetching]);
 
   const running = state?.pipeline?.status === "running";
+  useHistoryOnCompletion("aplus", suiteId, running || !!draft.job);
   const { images } = draft;
   const config = !draft.config.platform && fallbackProfile ? configForPlatform(draft.config, fallbackProfile) : draft.config;
   const profile = profiles.find(({ code }) => code === config.platform);
@@ -496,7 +498,7 @@ function AplusWorkspace({
               {planningFailed && stale ? (
                 <small>配置已变更，请重新规划。</small>
               ) : (
-                <Button variant="outline" type="button" disabled={busy} onClick={() => resume.mutate()}>{planningFailed ? "重试规划" : "继续出图"}</Button>
+                <Button variant="outline" type="button" disabled={busy || !!draft.job} onClick={() => resume.mutate()}>{planningFailed ? "重试规划" : "继续出图"}</Button>
               )}
             </div>
           )}
