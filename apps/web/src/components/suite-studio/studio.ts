@@ -1,3 +1,4 @@
+import type { VisualQcSummary } from "@picagent/shared/visual-qc";
 import type { ListingConfig } from "@picagent/shared/listing-config";
 import { readProductCardSnapshot, type ProductCardSnapshot } from "@picagent/shared/product-card";
 import {
@@ -35,6 +36,7 @@ export type Config = ListingConfig & {
   visualStyle: string;
   sellingPointLayouts: string[];
   listingCopy: boolean;
+  visualQc: boolean;
   productCardId: string | null;
   productCardSummary: SelectedProductCardSummary | null;
   productCardSnapshot: ProductCardSnapshot | null;
@@ -56,6 +58,7 @@ export const initialConfig: Config = {
   visualStyle: "auto",
   sellingPointLayouts: [],
   listingCopy: false,
+  visualQc: true,
   productCardId: null,
   productCardSummary: null,
   productCardSnapshot: null,
@@ -90,7 +93,7 @@ export interface StudioState {
   pipeline: Pipeline | null;
   listingCopy: ApiListingSummary | null;
   inputImages: ApiImage[];
-  cards: Array<ResolvedDeliverySlot & { taskStatus?: ApiTaskStatus; errorCode: string | null; errorMessage: string | null }>;
+  cards: Array<ResolvedDeliverySlot & { visualQc?: VisualQcSummary | null; taskStatus?: ApiTaskStatus; errorCode: string | null; errorMessage: string | null }>;
   planning: {
     snapshot: ApiPlanSnapshot | null;
     notGeneratedReasons: { category: string; reasons: string[] }[];
@@ -163,6 +166,7 @@ export function fromRun(run: Pipeline | null): Config {
   return {
     ...initialConfig,
     ...config,
+    visualQc: config.visualQc !== false,
     counts,
     visualStyle: resolveVisualStyle(config.visualStyle).id,
     sellingPointLayouts: config.mode === "smart"

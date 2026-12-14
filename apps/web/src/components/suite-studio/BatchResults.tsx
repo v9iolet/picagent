@@ -467,6 +467,19 @@ export function BatchResults({
                   {type}
                 </strong>
               </div>
+              {card.visualQc?.status === "repaired" && (
+                <Badge variant="secondary" className="mx-2 mt-2" title={card.visualQc.repairDirective ?? undefined}>
+                  已自动纠偏
+                </Badge>
+              )}
+              {card.visualQc?.status === "warning" && (
+                <div className="flex items-center gap-1 bg-amber-50 px-2 py-1 text-xs text-amber-900">
+                  <span className="truncate" title={card.visualQc.finalIssues.map(issue => issue.description).join("；")}>
+                    {card.visualQc.finalIssues.find(issue => issue.severity === "severe")?.description ?? "商品细节待核对"}
+                  </span>
+                  <span className="shrink-0">可点「重绘」调整</span>
+                </div>
+              )}
               <ResultCardActions
                 card={card}
                 disabled={busy || running || card.taskStatus === "generating" || card.taskStatus === "refining" || Boolean(retryJob || editJob)}

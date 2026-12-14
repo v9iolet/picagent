@@ -143,7 +143,8 @@ function normalizeProductTopology(value: unknown): ProductTopology | undefined {
   return imageRoles.length || anchors.size ? { imageRoles, structuralAnchors: [...anchors] } : undefined;
 }
 
-export function sanitizeProductTopology(topology: ProductTopology | undefined, validImageIds: string[]): ProductTopology | undefined {
+export function sanitizeProductTopology(value: unknown, validImageIds: string[]): ProductTopology | undefined {
+  const topology = normalizeProductTopology(value);
   if (!topology) return undefined;
   const imageRoles = topology.imageRoles.filter(({ imageId }) => validImageIds.includes(imageId));
   return imageRoles.length || topology.structuralAnchors.length ? { ...topology, imageRoles } : undefined;
@@ -153,20 +154,29 @@ const HERO_FIRST_CATEGORIES = new Set([
   "main", "lifestyle_use", "compatibility_application", "feature_benefit", "size_scale", "variant_bundle",
 ]);
 
+export function prioritizeHeroFirstReferenceIds(
+  category: string, imageIds: string[], topology: ProductTopology | undefined, allowedImageIds: string[],
+): string[] {
+  const ids = [...new Set(imageIds.filter(id => allowedImageIds.includes(id)))];
+  if (!HERO_FIRST_CATEGORIES.has(category) || !ids.length) return ids;
+  const roles = new Map(topology?.imageRoles.map(role => [role.imageId, role.isHeroCandidate]));
+  if (roles.get(ids[0]) === false) {
+    const hero = ids.find(id => roles.get(id)) ?? allowedImageIds.find(id => roles.get(id));
+    if (hero) return [hero, ...ids.filter(id => id !== hero)].slice(0, MAX_SUITE_REFERENCE_IMAGES);
+  }
+  return ids;
+}
+
 // Apply only to model drafts. A confirmed plan owns its reference order.
 export function enforceHeroFirstAllocations(structure: StructurePlanV2, inputImageIds: string[]): StructurePlanV2 {
   if (!structure.productTopology) return structure;
   const { productTopology, ...plan } = structure;
   const topology = sanitizeProductTopology(productTopology, inputImageIds);
   if (!topology) return plan;
-  const heroes = topology.imageRoles.filter(role => role.isHeroCandidate === true).map(role => role.imageId);
-  if (!heroes.length) return { ...plan, productTopology: topology };
-  const details = new Set(topology.imageRoles.filter(role => role.isHeroCandidate === false).map(role => role.imageId));
   function prioritize<T extends MainStructureAllocation | StructureAllocation>(allocation: T): T {
     const { category, count, sourceImageIds } = allocation;
-    if (count <= 0 || !HERO_FIRST_CATEGORIES.has(category) || !details.has(sourceImageIds[0])) return allocation;
-    const hero = sourceImageIds.find(id => heroes.includes(id)) ?? heroes[0];
-    return { ...allocation, sourceImageIds: [...new Set([hero, ...sourceImageIds])].slice(0, MAX_SUITE_REFERENCE_IMAGES) };
+    if (count <= 0 || !HERO_FIRST_CATEGORIES.has(category)) return allocation;
+    return { ...allocation, sourceImageIds: prioritizeHeroFirstReferenceIds(category, sourceImageIds, topology, inputImageIds) };
   }
   return {
     ...plan,
@@ -383,7 +393,7 @@ export function createPlanServices(deps: StudioDependencies, categoryPromptRepos
     const allowed = new Set(template.inputSchema.map(({ key }) => key));
     if (allowed.has("product_topology") && isStructurePlanV2(snapshot.structure)) {
       const topology = sanitizeProductTopology(
-        normalizeProductTopology(snapshot.structure.productTopology),
+        snapshot.structure.productTopology,
         snapshot.inputImageIds,
       );
       if (topology) universalInput.product_topology = JSON.stringify(topology);

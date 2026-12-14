@@ -4,6 +4,10 @@ import ipaddr from "ipaddr.js";
 
 loadDotenv({ path: workspacePath(".env"), override: false });
 
+export function isVisualQcEnabled(): boolean {
+  return process.env.VISUAL_QC_ENABLED?.trim() !== "false";
+}
+
 function required(name: string): string {
   const value = process.env[name]?.trim();
   if (!value) throw new Error(`Missing required configuration: ${name}`);

@@ -159,3 +159,8 @@ test("image editor fills the viewport without clipping its fixed action footer",
   }
   assert.match(editor, /<footer className="sticky bottom-0/);
 });
+
+test("套图质检结果在预览下方、卡片操作上方展示", async () => {
+  const source = await readFile("apps/web/src/components/suite-studio/BatchResults.tsx", "utf8");
+  assert.match(source, /data-type-badge[\s\S]*?已自动纠偏[\s\S]*?可点「重绘」调整[\s\S]*?<ResultCardActions/);
+});

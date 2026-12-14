@@ -23,7 +23,7 @@ import pg from "pg";
 import { PostgresPipelineRepository } from "@picagent/core/repositories/postgres-pipeline-repository";
 import { readZipEntries } from "@picagent/core/zip";
 import type { AppResponse, SuiteStudioApp } from "@picagent/api/app";
-import type { CategoryPromptLlmInput, ImageEditRequest, PlanLlmInput, SuitePipelineRun } from "@picagent/core/types";
+import type { VisualQcLlmInput, CategoryPromptLlmInput, ImageEditRequest, PlanLlmInput, SuitePipelineRun } from "@picagent/core/types";
 
 const originalFact = "轻量化铝合金机身";
 const addedFact = "支持 IP67 防水";
@@ -36,6 +36,7 @@ async function pipelineFixture(options: {
   missingFacts?: boolean;
   maxMissingFacts?: boolean;
   providerFails?: boolean;
+  inspectGeneratedImage?: (input: VisualQcLlmInput) => Promise<unknown>;
   beforeImage?: (call: number) => Promise<void>;
   providerEdit?: (call: number, defaultResult: { bytes: Buffer; mimeType: string }) => Promise<{ bytes: Buffer; mimeType: string }>;
   imageGenerationConcurrency?: number;
@@ -110,6 +111,7 @@ async function pipelineFixture(options: {
     },
     llmClient: {
       provider: "fake", model: "fake", isFake: true,
+      inspectGeneratedImage: options.inspectGeneratedImage,
       async generatePlan(input) {
         if (input.flow === "listing-copy") {
           listingCalls++;
@@ -1436,3 +1438,100 @@ test("中间辅助图丢失时，后续有效图片按实际顺序重新编号",
   const refs = attempt.contextSnapshot.inputImages as { objectKey: string }[];
   assert.equal(refs[1].objectKey, `suites/${f.suite.id}/inputs/${f.imageIds[2]}/original`);
 });
+
+const cableQc = {
+  schemaVersion: "visual-qc-v1", verdict: "repair", repairDirective: "只保留原出线口的一根线",
+  issues: [{ kind: "extra_cable", severity: "severe", description: "多出第二根线" }],
+};
+
+test("视觉质检只用原始多角度输入纠偏，版本与任务同时记入快照，人工重绘清空质检", async t => {
+  const inspections: VisualQcLlmInput[] = [];
+  const faulty = await sharp({ create: { width: 20, height: 20, channels: 3, background: "red" } }).png().toBuffer();
+  const f = await pipelineFixture({
+    imageCount: 2, multiReference: true,
+    async providerEdit(call, result) { return call === 1 ? { ...result, bytes: faulty } : result; },
+    async inspectGeneratedImage(input) {
+      inspections.push(input);
+      return inspections.length === 1 ? cableQc : { schemaVersion: "visual-qc-v1", verdict: "pass", issues: [] };
+    },
+  });
+  t.after(() => f.app.dispose());
+  await start(f.app, f.suite.id, "qc", { ...oneCard, visualQc: true });
+  const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
+  const [taskId] = run.taskIds;
+  const state = async () => (await f.app.request("GET", `/api/suites/${f.suite.id}/studio-state`)).body.data;
+  const { attempts: [attempt], versions: [version] } = await f.taskRepository.listTaskVersions(taskId);
+  assert.equal(f.imageRequests.length, 2);
+  assert.equal(inspections.length, 2);
+  assert.deepEqual(inspections[0].productTopology?.structuralAnchors, ["接口在背面"]);
+  assert.equal(inspections[0].categoryCode, "main");
+  assert.equal(inspections[0].referenceImages.length, 2);
+  assert.equal(inspections[0].generatedImage.mimeType, "image/jpeg");
+  assert.deepEqual(f.imageRequests[1].images, f.imageRequests[0].images);
+  assert.ok(f.imageRequests[1].images?.every(image => !image.bytes.equals(faulty)));
+  assert.match(f.imageRequests[1].prompt, /【拓扑纠偏修正】/);
+  assert.equal(version.width, 16);
+  assert.equal(attempt.contextSnapshot.visualQcEnabled, true);
+  assert.deepEqual(attempt.contextSnapshot, version.contextSnapshot);
+  assert.deepEqual(attempt.promptSnapshot, version.promptSnapshot);
+  assert.equal(version.promptSnapshot.providerPrompt, f.imageRequests[0].prompt);
+  assert.equal(version.promptSnapshot.repairedProviderPrompt, f.imageRequests[1].prompt);
+  const card = (await state()).cards[0];
+  assert.equal(card.visualQc.status, "repaired");
+  assert.deepEqual(card.visualQc, version.contextSnapshot.visualQc);
+  const redraw = await f.app.request("POST", `/api/suite-tasks/${taskId}/generation`, {
+    headers: { "idempotency-key": "qc-edit" }, body: { editSourceVersionId: version.id, additionalPrompt: "增加亮度" },
+  });
+  assert.equal(redraw.status, 202);
+  await eventually(async () => (await f.taskRepository.getBatch(redraw.body.data.batchId))?.status === "completed");
+  const [current] = (await f.taskRepository.listTaskVersions(taskId)).versions;
+  assert.equal(current.contextSnapshot.visualQcEnabled, false);
+  assert.equal(current.promptSnapshot.repairedProviderPrompt, undefined);
+  assert.equal((await state()).cards[0].visualQc, null);
+  assert.equal(inspections.length, 2);
+  assert.equal(f.imageRequests.length, 3);
+});
+
+for (const disabled of ["config", "env"]) {
+  test(`关闭视觉质检（${disabled}）时不请求视觉模型`, async t => {
+    const old = process.env.VISUAL_QC_ENABLED;
+    t.after(() => {
+      if (old === undefined) delete process.env.VISUAL_QC_ENABLED;
+      else process.env.VISUAL_QC_ENABLED = old;
+    });
+    process.env.VISUAL_QC_ENABLED = disabled === "env" ? " false " : "true";
+    let checks = 0;
+    const f = await pipelineFixture({ async inspectGeneratedImage() { checks++; return cableQc; } });
+    t.after(() => f.app.dispose());
+    await start(f.app, f.suite.id, "disabled", { ...oneCard, visualQc: disabled !== "config" });
+    const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
+    const [attempt] = (await f.taskRepository.listTaskVersions(run.taskIds[0])).attempts;
+    assert.equal(attempt.contextSnapshot.visualQcEnabled, false);
+    assert.equal(checks, 0);
+    assert.equal(f.providerCallCount(), 1);
+  });
+}
+
+for (const failure of ["timeout", "invalid-image"]) {
+  test(`纠偏重绘异常（${failure}）时完成套图并保留首图`, async t => {
+    const f = await pipelineFixture({
+      async inspectGeneratedImage() { return cableQc; },
+      async providerEdit(call, image) {
+        if (call === 1) return image;
+        if (failure === "timeout") throw new Error("IMAGE_TIMEOUT");
+        return { ...image, bytes: Buffer.from("broken") };
+      },
+    });
+    t.after(() => f.app.dispose());
+    await start(f.app, f.suite.id, "fallback");
+    const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
+    const { attempts: [attempt], versions: [version] } = await f.taskRepository.listTaskVersions(run.taskIds[0]);
+    assert.equal(f.providerCallCount(), 2);
+    assert.equal(attempt.status, "succeeded");
+    assert.equal(version.width, 16);
+    assert.equal(version.promptSnapshot.repairedProviderPrompt, undefined);
+    const state = await f.app.request("GET", `/api/suites/${f.suite.id}/studio-state`);
+    assert.equal(state.body.data.cards[0].visualQc.status, "warning");
+    assert.deepEqual(state.body.data.cards[0].visualQc.finalIssues, cableQc.issues);
+  });
+}

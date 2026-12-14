@@ -210,6 +210,8 @@ export class PostgresTaskRepository implements TaskRepository {
         [input.attemptId],
       );
       if (!attempt || attempt.status !== "running") throw new Error("INVALID_TASK_ATTEMPT");
+      const promptSnapshot = JSON.stringify({ ...attempt.promptSnapshot, ...input.promptSnapshotPatch });
+      const contextSnapshot = JSON.stringify({ ...attempt.contextSnapshot, ...input.contextSnapshotPatch });
       const { rows: [next] } = await client.query<{ n: number }>(
         "SELECT COALESCE(MAX(version_number),0)+1 AS n FROM suite_workbench.task_image_versions WHERE task_id=$1",
         [input.taskId],
@@ -225,13 +227,14 @@ export class PostgresTaskRepository implements TaskRepository {
         [
           randomUUID(), input.taskId, input.slotId, input.attemptId, next.n, input.objectKey,
           JSON.stringify(input.processObjectKeys), input.sha256, input.width, input.height,
-          input.mimeType, JSON.stringify(attempt.promptSnapshot), JSON.stringify(attempt.contextSnapshot),
+          input.mimeType, promptSnapshot, contextSnapshot,
           input.completedAt, input.generatedSize ?? null, input.deliverySize ?? null, input.deliveryObjectKey ?? null,
         ],
       );
       const { rows: [completedAttempt] } = await client.query<TaskGenerationAttempt>(
-        `UPDATE suite_workbench.task_generation_attempts SET status='succeeded',finished_at=$2 WHERE id=$1 RETURNING ${attemptCols}`,
-        [input.attemptId, input.completedAt],
+        `UPDATE suite_workbench.task_generation_attempts SET status='succeeded',finished_at=$2,
+           prompt_snapshot_json=$3,context_snapshot_json=$4 WHERE id=$1 RETURNING ${attemptCols}`,
+        [input.attemptId, input.completedAt, promptSnapshot, contextSnapshot],
       );
       const { rows: [slot] } = await client.query<{ batchId: string }>(
         `UPDATE suite_workbench.task_result_slots SET status='succeeded',selected_version_id=$2,completed_at=$3 WHERE id=$1

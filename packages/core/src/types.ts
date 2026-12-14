@@ -328,7 +328,15 @@ export interface ProductOnboardingLlmInput {
   txtAttachments: Array<{ filename: string; byteLength: number; charCount: number; content: string }>;
   supplierImages: ProductOnboardingLlmImage[];
 }
+export interface VisualQcLlmInput {
+  requestId?: string;
+  categoryCode: string | null;
+  productTopology?: ProductTopology;
+  referenceImages: ImageEditResult[];
+  generatedImage: ImageEditResult;
+}
 export interface LlmClient {
+  inspectGeneratedImage?(input: VisualQcLlmInput): Promise<unknown>;
   channel?: ModelChannelSnapshot;
   provider: string; model: string; isFake: boolean;
   generatePlan(input: PlanLlmInput): Promise<unknown>;
@@ -551,6 +559,8 @@ export interface TaskImageVersion extends AplusImageVersionMetadata {
   isCurrent: boolean; isFinal: boolean; createdAt: string; previewUrl: string;
 }
 export interface CompleteTaskAttemptInput extends AplusImageVersionMetadata {
+  contextSnapshotPatch?: Record<string, unknown>;
+  promptSnapshotPatch?: Record<string, unknown>;
   attemptId: string;
   slotId: string;
   taskId: string;

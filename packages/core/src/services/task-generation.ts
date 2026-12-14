@@ -8,6 +8,10 @@ import { IMAGE_QUALITIES, resolveClosestImageSize, resolveImageSize, type ImageQ
 import { PURE_WHITE_MAIN_IMAGE_REQUIREMENTS } from "@picagent/shared/platform-main-background";
 import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
+import { isVisualQcEnabled } from "../config.js";
+import { isStructurePlanV2 } from "../suite-views.js";
+import { sanitizeProductTopology } from "./structure-plan.js";
+import { runVisualQcWithRepair } from "./visual-qc.js";
 import { processGeneratedImage } from "../image.js";
 import { buildReplicaRolePrefix, resolveReplicaCloneLevel } from "../replica/replica-pipeline.js";
 import { buildProviderImagePrompt, MAX_SUITE_REFERENCE_IMAGES, stripSuiteMultiImageRolePrefix } from "../suite-task-prompt.js";
@@ -15,6 +19,7 @@ import { applyStyleOverrideToPrompt } from "@picagent/shared/workbench-delivery"
 import { declareImageEditInputs, imageEditProductInputs } from "../image-editor.js";
 import type {
   ImageProvider,
+  ProductTopology,
   PlanSnapshot,
   SuiteTask,
   TaskGenerationAttempt,
@@ -48,6 +53,7 @@ function taskVersionProductInputs(version: TaskImageVersion, versions: TaskImage
 
 interface TaskGenerationServices {
   jobs: StudioJobs;
+  resolveVision: ReturnType<typeof createModelResolvers>["resolveVision"];
   resolveImage: ReturnType<typeof createModelResolvers>["resolveImage"];
   clearReplicaCardFinalLocks(task: SuiteTask): Promise<void>;
   pipelineRepository: PipelineRepository;
@@ -56,7 +62,7 @@ interface TaskGenerationServices {
 }
 
 export function createTaskGeneration(deps: StudioDependencies, {
-  jobs, resolveImage, clearReplicaCardFinalLocks, pipelineRepository, reverseRepository, replicaRepository,
+  jobs, resolveImage, resolveVision, clearReplicaCardFinalLocks, pipelineRepository, reverseRepository, replicaRepository,
 }: TaskGenerationServices) {
   const createTaskBatch = async (suiteId: string, tasks: SuiteTask[], kind: "batch" | "single" | "retry", idempotencyKey: string, failedAttempt?: TaskGenerationAttempt, sourceVersionIds: Record<string, string> = {}, editSource?: { version: TaskImageVersion; versions: TaskImageVersion[]; promptSuffix: string }, singleTaskPrompt?: string) => {
     if (!deps.taskRepository) throw new Error("TASK_REPOSITORY_NOT_CONFIGURED");
@@ -68,9 +74,11 @@ export function createTaskGeneration(deps: StudioDependencies, {
     const { provider, model, channel, imageOptions } = await resolveImage();
     if (deps.modelSettings && !provider) throw new Error("TASK_IMAGE_PROVIDER_NOT_CONFIGURED");
     const now = new Date().toISOString();
-    const [suiteForStyle, latestPlanSnapshot] = await Promise.all([
+    const checkSuiteImages = isVisualQcEnabled() && !failedAttempt && !editSource && tasks.some(task => task.originKind === "suite_plan");
+    const [suiteForStyle, latestPlanSnapshot, pipeline] = await Promise.all([
       deps.repository.getSuite(suiteId),
       deps.planRepository ? deps.planRepository.getLatestSnapshot(suiteId) : Promise.resolve(null),
+      checkSuiteImages ? pipelineRepository.getLatestRun(suiteId) : null,
     ]);
     const activeStyleOverride = suiteForStyle?.styleOverride?.trim() || null;
     const planTemplateVersionId = latestPlanSnapshot?.templateVersionId ?? null;
@@ -98,6 +106,8 @@ export function createTaskGeneration(deps: StudioDependencies, {
       }
       if (editSource?.version.taskId === task.id) {
         const { version, versions } = editSource;
+        const { visualQc: _previousQc, ...sourceContext } = version.contextSnapshot;
+        const { repairedProviderPrompt: _previousRepair, ...sourcePrompt } = version.promptSnapshot;
         const attachedInputs = taskVersionProductInputs(version, versions);
         const inputImages = [
           { objectKey: version.objectKey, role: "source", filename: `source.${extensionForImageMime(version.mimeType)}` },
@@ -117,10 +127,10 @@ export function createTaskGeneration(deps: StudioDependencies, {
             size: aplusRequestSize ?? resolveClosestImageSize(width, height, imageOptions), quality: imageOptions.quality ?? "high",
             ...aplusSizeFields,
           },
-          promptSnapshot: { ...version.promptSnapshot, finalPrompt, providerPrompt, inputImages },
+          promptSnapshot: { ...sourcePrompt, finalPrompt, providerPrompt, inputImages },
           promptSha256: createHash("sha256").update(finalPrompt).digest("hex"),
           contextSnapshot: {
-            ...version.contextSnapshot, channel, model, suiteTaskId: task.id, sourceRevision: task.sourceRevision ?? 0,
+            ...sourceContext, visualQcEnabled: false, channel, model, suiteTaskId: task.id, sourceRevision: task.sourceRevision ?? 0,
             tool: "regenerate", sourceVersionId: version.id, inputImages, attachedInputs,
           },
           sourceKind: "original", sourceObjectKey: version.objectKey, sourceInputImageId: null,
@@ -137,6 +147,10 @@ export function createTaskGeneration(deps: StudioDependencies, {
       const materialRefs = Array.isArray(generationParams.productMaterialRefs) ? generationParams.productMaterialRefs.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object").slice(0, 3) : [];
       const inputImages: Array<{ mimeType: string; filename: string; role: string; objectKey: string; resourceId?: string; resourceVersionId?: string; libraryReferenceId?: string }> = [];
       const currentTaskVersionId = sourceVersionIds[task.id];
+      const suiteGeneration = task.originKind === "suite_plan" && !currentTaskVersionId;
+      const visualQcEnabled = suiteGeneration && checkSuiteImages && generationParams.visualQc !== false && pipeline?.config.visualQc !== false;
+      const productTopology = suiteGeneration && taskPlan && isStructurePlanV2(taskPlan.structure)
+        ? sanitizeProductTopology(taskPlan.structure.productTopology, taskPlan.inputImageIds) : undefined;
       const isReplicaTask = task.originKind === "replica";
       const aplusPromptMeta = isAplusTask ? asRecord(generationParams.aplusPromptSnapshot) : null;
       const replicaPromptMeta = isReplicaTask ? asRecord(generationParams.replicaPromptSnapshot) : null;
@@ -385,7 +399,8 @@ export function createTaskGeneration(deps: StudioDependencies, {
           templateVersionId: effectiveTemplateVersionId, reversePlanId: task.reversePlanId ?? null,
           reverseReferenceId: task.reverseReferenceId ?? null, replicaReferenceId: task.replicaReferenceId ?? null,
           sourceRevision: task.sourceRevision ?? 0, imageType: task.imageType, categoryCode: task.categoryCode ?? null,
-          globalStyleCard: effectiveGlobalStyleCard, styleOverride,
+          globalStyleCard: effectiveGlobalStyleCard, styleOverride, visualQcEnabled,
+          ...(productTopology && { productTopology }),
           inputImages: inputImages.map(({ objectKey, mimeType, filename, role }) => ({ objectKey, mimeType, filename, role })),
         },
         sourceKind, sourceObjectKey, sourceInputImageId, sourceBaseVersionId, sourceLibraryReferenceId, sourceResourceVersionId,
@@ -463,7 +478,21 @@ export function createTaskGeneration(deps: StudioDependencies, {
       const generated = await provider.edit(editRequest);
       generatedImage = true;
       if ((await deps.taskRepository.getAttempt(attempt.id))?.status !== "running") return;
-      const processed = await processGeneratedImage(generated.bytes);
+      const context = attempt.contextSnapshot;
+      const qc = context.visualQcEnabled === true ? await runVisualQcWithRepair({
+        resolveVision, referenceImages: images, generatedImage: generated, basePrompt: editRequest.prompt,
+        categoryCode: typeof context.categoryCode === "string" ? context.categoryCode : null,
+        productTopology: context.productTopology as ProductTopology | undefined,
+        redraw: prompt => provider.edit({ ...editRequest, requestId: `${attempt.id}-repair`, prompt }),
+      }) : null;
+      if (qc && (await deps.taskRepository.getAttempt(attempt.id))?.status !== "running") return;
+      const processed = await processGeneratedImage((qc?.selected ?? generated).bytes).catch(error => {
+        // An unusable redraw must not invalidate the original image.
+        if (!qc?.repairedProviderPrompt) throw error;
+        qc.repairedProviderPrompt = undefined;
+        qc.visualQc = { ...qc.visualQc, status: "warning", repaired: false, finalIssues: qc.visualQc.initialIssues, skippedReason: "invalid_redraw" };
+        return processGeneratedImage(generated.bytes);
+      });
       const objectKey = `suites/${task.suiteId}/tasks/${task.id}/versions/${randomUUID()}/final.png`;
       await deps.storage.put({ key: objectKey, bytes: processed.bytes, contentType: processed.mimeType });
       if (task.originKind === "replica") {
@@ -472,7 +501,13 @@ export function createTaskGeneration(deps: StudioDependencies, {
       const delivery = task.originKind === "aplus" && task.sizePreset
         ? await storeAplusDelivery(deps.storage, task.sizePreset, processed, objectKey)
         : {};
-      await deps.taskRepository.completeAttempt({ attemptId: attempt.id, slotId: attempt.slotId, taskId: task.id, objectKey, processObjectKeys: [], sha256: processed.sha256, width: processed.width, height: processed.height, mimeType: processed.mimeType, completedAt: new Date().toISOString(), ...delivery });
+      await deps.taskRepository.completeAttempt({
+        attemptId: attempt.id, slotId: attempt.slotId, taskId: task.id, objectKey, processObjectKeys: [],
+        sha256: processed.sha256, width: processed.width, height: processed.height, mimeType: processed.mimeType,
+        completedAt: new Date().toISOString(), ...delivery,
+        contextSnapshotPatch: qc ? { visualQc: qc.visualQc } : undefined,
+        promptSnapshotPatch: qc?.repairedProviderPrompt ? { repairedProviderPrompt: qc.repairedProviderPrompt } : undefined,
+      });
     } catch (error) {
       if (!generatedImage && retryImageRequest(error, last)) throw error;
       const code = classifyTaskImageError(error);

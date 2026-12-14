@@ -14,7 +14,7 @@ export const suiteNameSchema = z.object({ name: nonEmptyStringSchema });
 export const suiteCreateSchema = suiteNameSchema.extend({ origin: suiteOriginSchema.extract(["suite_studio", "canvas"]).optional() });
 export const suiteConfigSchema = z.looseObject({
   platform: text.nullish(), targetMarket: text.nullish(), outputLanguage: text.nullish(), sellingPoints: text.nullish(),
-  productCardId: text.nullish(), listingCopy: z.boolean().optional(), mode: text.optional(), counts: fields.optional(),
+  productCardId: text.nullish(), listingCopy: z.boolean().optional(), visualQc: z.boolean().optional(), mode: text.optional(), counts: fields.optional(),
   aspectRatio: text.optional(), size: text.optional(), visualStyle: text.optional(), refineBaseImages: z.boolean().optional(),
 });
 export const suitePipelineSchema = z.looseObject({

@@ -203,3 +203,24 @@ test("类别视觉图按确认顺序去重，只有声明 product_topology 的�
     else assert.equal("product_topology" in main.dynamicInput, false);
   }
 });
+
+test("第二阶段修正倒序主图，场景图不引入未分配的正面图，细节图保留原顺序", async t => {
+  const topology = {
+    imageRoles: [
+      { imageId: "img-1", view: "背面", isHeroCandidate: false },
+      { imageId: "img-2", view: "正面", isHeroCandidate: true },
+    ], structuralAnchors: [],
+  };
+  const { app, suite, snapshot } = await fixture((category, count) => {
+    const result = output(category, count);
+    if (category === "main") result.items[0].referenceImageIds.push("img-2");
+    return result;
+  }, { topology });
+  t.after(() => app.dispose());
+  const response = await app.request("POST", `/api/suites/${suite.id}/category-prompts`, {
+    headers: { "idempotency-key": "hero-first" }, body: { planSnapshotId: snapshot.id },
+  });
+  assert.equal(response.status, 202);
+  const { requests } = await waitForStatus(app, suite.id, "succeeded");
+  assert.deepEqual(requests.map(request => request.items[0].referenceImageIds), [["img-2", "img-1"], ["img-1"], ["img-1"]]);
+});

@@ -83,7 +83,7 @@ export function createStudioServices(deps: StudioDependencies, role: "api" | "wo
   const planGeneration = createPlanGeneration(deps, jobs, categoryPromptRepository, resolveVision, planning);
   const { createTaskBatch, generateImages } = createTaskGeneration(deps, {
     jobs,
-    resolveImage, pipelineRepository, replicaRepository, reverseRepository, clearReplicaCardFinalLocks,
+    resolveImage, resolveVision, pipelineRepository, replicaRepository, reverseRepository, clearReplicaCardFinalLocks,
   });
   async function missingCreationModel(imageOnly = false) {
     if (getCurrentActor().kind !== "user" || !deps.modelSettings) return null;

@@ -4293,3 +4293,37 @@ test("BullMQ checks the exact script and submit jobs before settling stale video
     assert.equal((await fresh.version()).status, "pending");
   });
 });
+
+test("PG completeAttempt merges visual QC patches into both persisted snapshots", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const tasks = new PostgresTaskRepository(pool);
+    const { id: suiteId } = await new PostgresSuiteRepository(pool).createSuite("视觉质检");
+    const { task } = await tasks.createCustomTask({
+      suiteId, planSnapshotId: null, imageType: "main", title: "主图", purpose: "展示", promptDraft: "原提示词",
+      sourceInputImageId: null, generationParams: {},
+    });
+    const taskId = task.id, batchId = randomUUID(), slotId = randomUUID(), attemptId = randomUUID();
+    await tasks.beginBatch({
+      batch: { id: batchId, suiteId, kind: "single", requestedCount: 1, taskIds: [taskId], status: "running", idempotencyKey: "visual-qc", createdAt: timestamp, startedAt: timestamp, finishedAt: null },
+      slots: [{ id: slotId, batchId, taskId, slotOrdinal: 1, retryOfSlotId: null, status: "generating", selectedVersionId: null, createdAt: timestamp, completedAt: null }],
+      attempts: [{
+        id: attemptId, slotId, attemptNo: 1, provider: "fake", model: "fake", endpoint: "/v1/images/edits",
+        requestSummary: {}, promptSnapshot: { providerPrompt: "原提示词" }, promptSha256: "a".repeat(64),
+        contextSnapshot: { visualQcEnabled: true }, sourceKind: "original", sourceObjectKey: "product.png",
+        sourceInputImageId: null, sourceBaseVersionId: null, status: "running", errorCode: null, errorMessage: null,
+        externalRequestId: null, startedAt: timestamp, finishedAt: null,
+      }],
+    });
+    const visualQc = { status: "repaired", attemptsChecked: 2 };
+    await tasks.completeAttempt({
+      attemptId, slotId, taskId, completedAt: timestamp, processObjectKeys: [], sha256: "b".repeat(64),
+      objectKey: "generated.png", mimeType: "image/png", width: 512, height: 512,
+      contextSnapshotPatch: { visualQc }, promptSnapshotPatch: { repairedProviderPrompt: "纠偏提示词" },
+    });
+    const { attempts: [attempt], versions: [version] } = await tasks.listTaskVersions(taskId);
+    for (const item of [attempt, version]) {
+      assert.deepEqual(item.contextSnapshot, { visualQcEnabled: true, visualQc });
+      assert.deepEqual(item.promptSnapshot, { providerPrompt: "原提示词", repairedProviderPrompt: "纠偏提示词" });
+    }
+  });
+});

@@ -7,7 +7,7 @@ import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 import { structurePlanDynamicInput } from "@picagent/web/features/plan/plan-input.ts";
-import { enforceHeroFirstAllocations, normalizeStructureOutput, sanitizeProductTopology } from "@picagent/core/services/structure-plan";
+import { enforceHeroFirstAllocations, prioritizeHeroFirstReferenceIds, normalizeStructureOutput, sanitizeProductTopology } from "@picagent/core/services/structure-plan";
 import type { PlanSnapshot } from "@picagent/core/types";
 import { DEFAULT_SUITE_CATEGORY_GROUPS, SMART_SUITE_STRUCTURE_PRESET } from "@picagent/shared/suite-categories";
 
@@ -427,4 +427,16 @@ test("结构规划保存草案时修正纯背面主图，人工确认时保留�
   assert.equal(confirmed.status, 200);
   assert.deepEqual((confirmed.body as any).data.structure.mainAllocation, mainAllocation);
   assert.deepEqual((confirmed.body as any).data.structure.productTopology, topology);
+});
+
+test("单卡主图位仅在允许范围内前置，优先卡内主视角且纠序后最多三张", () => {
+  const roles = { ...topology, imageRoles: [...topology.imageRoles, { ...front, imageId: "side" }] };
+  const allowed = ["img-1", "side", "img-2", "macro"];
+  const refs = ["img-1", "img-1", "macro", "img-2", "unknown"];
+  assert.deepEqual(prioritizeHeroFirstReferenceIds("main", refs, roles, allowed), ["img-2", "img-1", "macro"]);
+  assert.deepEqual(prioritizeHeroFirstReferenceIds("feature_benefit", ["img-1"], roles, allowed), ["side", "img-1"]);
+  assert.deepEqual(prioritizeHeroFirstReferenceIds("main", refs, roles, ["img-1"]), ["img-1"]);
+  assert.deepEqual(prioritizeHeroFirstReferenceIds("material_detail", refs, roles, allowed), ["img-1", "macro", "img-2"]);
+  assert.deepEqual(prioritizeHeroFirstReferenceIds("main", ["macro", "img-2"], roles, allowed), ["macro", "img-2"]);
+  assert.deepEqual(prioritizeHeroFirstReferenceIds("main", [], roles, allowed), []);
 });

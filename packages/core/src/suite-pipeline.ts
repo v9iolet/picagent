@@ -16,6 +16,7 @@ import { errorMessages, fail } from "./api-errors.js";
 import { ok, asRecord, dataOf, now, type AppResponse } from "./api-response.js";
 import type { ListingRepository } from "./listing-copy.js";
 import { aplusPlanningView, publicAplusRun, readAplusRunConfig } from "./aplus/aplus-plan.js";
+import { readVisualQcSummary } from "@picagent/shared/visual-qc";
 import { resolvePublishedProductCardSnapshot } from "./product-cards-api.js";
 import { buildReplicaReferencePreviewUrl } from "./replica/replica-pipeline.js";
 import type {
@@ -739,8 +740,11 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
         : resolvedCards.map((card) => {
             const task = taskAggregateById.get(card.parentTaskId)!;
             const latest = task.attempts.at(-1);
+            const version = suite.origin === "suite_studio" && !card.isEditedDerived
+              ? task.versions.find(version => version.id === card.versionId) : undefined;
             return {
               ...card, taskStatus: task.status,
+              visualQc: readVisualQcSummary(version?.contextSnapshot.visualQc),
               errorCode: latest?.status === "failed" ? latest.errorCode : null,
               errorMessage: latest?.status === "failed" ? latest.errorMessage : null,
             };

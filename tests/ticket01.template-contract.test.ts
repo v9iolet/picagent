@@ -72,6 +72,9 @@ test("grouped planning versions publish through the existing lifecycle and prese
       assert.equal(field?.required, false);
       assert.equal(field?.type, "textarea");
       assert.match(newRecord.body, /单根完整物理路径/);
+      assert.match(newRecord.body, /出线口与受电口同端紧邻.*禁止.*同向并排竖放/);
+      assert.match(newRecord.body, /原收纳位保持空槽、不再保留挂绳环/);
+      assert.match(newRecord.body, /异位拼贴.*齐平.*机身顶部.*方头/);
       assert.match(newRecord.body, /禁止绘制.*细引线/);
     }
     assert.equal(newRecord.code, oldRecord.code);

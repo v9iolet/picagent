@@ -180,11 +180,12 @@ export class MemoryTaskRepository implements TaskRepository {
       width: input.width, height: input.height, mimeType: input.mimeType,
       generatedSize: input.generatedSize ?? null, deliverySize: input.deliverySize ?? null,
       deliveryObjectKey: input.deliveryObjectKey ?? null,
-      promptSnapshot: attempt.promptSnapshot, contextSnapshot: attempt.contextSnapshot,
+      promptSnapshot: { ...attempt.promptSnapshot, ...input.promptSnapshotPatch },
+      contextSnapshot: { ...attempt.contextSnapshot, ...input.contextSnapshotPatch },
       isCurrent: true, isFinal: false, createdAt: input.completedAt,
       previewUrl: `/api/suite-tasks/${task.id}/versions/${id}/preview`,
     };
-    const completedAttempt: TaskGenerationAttempt = { ...attempt, status: "succeeded", finishedAt: input.completedAt };
+    const completedAttempt: TaskGenerationAttempt = { ...attempt, promptSnapshot: version.promptSnapshot, contextSnapshot: version.contextSnapshot, status: "succeeded", finishedAt: input.completedAt };
     this.versions.set(id, version);
     this.attempts.set(attempt.id, completedAttempt);
     this.slots.set(slot.id, { ...slot, status: "succeeded", selectedVersionId: id, completedAt: input.completedAt });

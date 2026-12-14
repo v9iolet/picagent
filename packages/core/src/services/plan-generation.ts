@@ -13,6 +13,7 @@ import type { StudioDependencies } from "../app-dependencies.js";
 import type { CategoryPromptLlmInput, CategoryPromptRequest, CategoryPromptRepository, PlanAttempt, PlanVisionImage, PlanSnapshot, LlmClient } from "../types.js";
 import {
   createPlanServices, summarizeOutput, designerFactsText, normalizeStructureOutput, validateStructureOutput, enforceHeroFirstAllocations,
+  prioritizeHeroFirstReferenceIds, sanitizeProductTopology,
   parseCategoryGroups, normalizeCategoryPromptOutput, llmSource, platformForPlanning, samePlanItems,
 } from "./structure-plan.js";
 
@@ -233,6 +234,12 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
       const stableIds = new Set<string>();
       const invalid = output.items.some((item) => stableIds.has(item.stableId) || (stableIds.add(item.stableId), item.category !== entry.categoryCode || item.referenceImageIds.some((id) => !allowedReferenceImageIds.includes(id)) || item.factRefs.some((ref) => !approvedFactRefs.includes(ref))));
       if (invalid) { await categoryPromptRepository.failRequest(request.id, "CATEGORY_PROMPT_INVALID", errorMessages.CATEGORY_PROMPT_INVALID, summary); return; }
+      if (isStructurePlanV2(snapshot.structure) && snapshot.structure.productTopology) {
+        const topology = sanitizeProductTopology(snapshot.structure.productTopology, snapshot.inputImageIds);
+        for (const item of output.items) {
+          item.referenceImageIds = prioritizeHeroFirstReferenceIds(item.category, item.referenceImageIds, topology, allowedReferenceImageIds);
+        }
+      }
       await categoryPromptRepository.completeRequest(request.id, output.items, summary);
     } catch (error) {
       if (!last && isTransientError(error)) throw error;

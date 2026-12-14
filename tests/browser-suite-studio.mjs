@@ -19,7 +19,7 @@ import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/
 import { createImageEditorApi } from "@picagent/api/image-editor-api";
 import { readZipEntries } from "@picagent/core/zip";
 
-async function offlineStudio(structureTemplate = "general-structure-plan-groups.md", shouldFail = () => false) {
+async function offlineStudio(structureTemplate = "general-structure-plan-groups.md", shouldFail = () => false, inspectGeneratedImage) {
   const sample = await readFile("apps/web/public/assets/gan65-product.jpg");
   const prompts = new MemoryPromptRepository();
   for (const name of [
@@ -107,6 +107,7 @@ async function offlineStudio(structureTemplate = "general-structure-plan-groups.
       provider: "fake",
       model: "offline",
       isFake: true,
+      inspectGeneratedImage,
       async translateTexts({ items }) {
         const translations = ["Foldable plug", "Portable", "Limited offer", "Model number"];
         return items.map(({ id, text }, index) => ({ id, originalText: text, translatedText: translations[index] }));
@@ -310,7 +311,17 @@ test("视频规格能力按模型填充，支持保存修改与取消视频能�
 });
 
 test("商品套图：空态、静默草稿、平台联动、七张实图、选中 ZIP 与全屏交付入口", async (t) => {
-  const fixture = await offlineStudio();
+  let mainChecks = 0;
+  const fixture = await offlineStudio(undefined, undefined, async ({ categoryCode }) => {
+    if ((categoryCode === "main" && ++mainChecks === 1) || categoryCode === "comparison") {
+      return {
+        schemaVersion: "visual-qc-v1", verdict: "repair",
+        issues: [{ kind: "wrong_port", severity: "severe", description: "接口错位" }],
+        repairDirective: "保持原接口位置",
+      };
+    }
+    return { schemaVersion: "visual-qc-v1", verdict: "pass", issues: [] };
+  });
   t.after(fixture.close);
   const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
   t.after(() => browser.close());
@@ -365,6 +376,11 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   for (const language of ["日语", "德语", "泰语"]) assert.ok(languages.some(option => option.includes(language)));
   const platform = page.getByLabel("平台", { exact: true });
   const platformTip = page.getByRole("button", { name: "主图背景规范说明" });
+  const qc = page.getByRole("checkbox", { name: "生图后视觉质检（异常自动纠偏 1 次）" });
+  assert.equal(await qc.isChecked(), true);
+  await qc.uncheck();
+  assert.equal(await qc.isChecked(), false);
+  await qc.check();
   const refine = page.getByRole("checkbox", { name: "白底精修", exact: true });
   const overseasHint = page.getByText("国际站主图将按纯白背景规范生成，数量以主图配置为准。", { exact: true });
   await platform.selectOption({ label: "Amazon" });
@@ -420,6 +436,20 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   const cards = batch.locator("[data-result-card]");
   assert.equal(await cards.count(), 7);
   assert.equal(await cards.locator("img").count(), 7);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  assert.equal(await cards.getByText("已自动纠偏", { exact: true }).getAttribute("title"), "保持原接口位置");
+  const warning = cards.filter({ hasText: "接口错位" });
+  await warning.getByText("可点「重绘」调整", { exact: true }).waitFor();
+  assert.ok(await warning.getByRole("button", { name: "重绘", exact: true }).isEnabled());
+  assert.ok(await warning.getByRole("button", { name: "下载", exact: true }).isEnabled());
+  assert.ok(await cards.evaluateAll(elements => elements.every(card => card.scrollWidth <= card.clientWidth)));
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await warning.getByRole("checkbox").check();
+  await warning.getByRole("checkbox").uncheck();
+  await warning.getByRole("button", { name: /^放大/ }).click();
+  await page.getByRole("dialog", { name: "规格对比" }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1500, height: 940 });
   const badges = await cards.evaluateAll((elements) => elements.map((card) => {
     const badge = card.querySelector("[data-type-badge]");
     return [badge?.textContent, badge?.title];
