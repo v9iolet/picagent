@@ -151,7 +151,7 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
           schemaVersion: PRODUCT_ONBOARDING_SCHEMA_VERSION,
           reply: "请补充该新品的基础信息与规格参数。",
           draftCard: {
-            name: "临时测试草稿商品",
+            name: "OutdoorInsulatedTravelBottle".repeat(4),
             sellingPoints: [],
             specifications: "",
             materialsCraft: "",
@@ -303,6 +303,7 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
     await page.locator('[data-message-role="assistant"]').first().innerText(),
     /材质与工艺细节[\s\S]*适用人群与使用场景[\s\S]*包装清单/,
   );
+  assert.equal(await page.locator('[data-message-role="assistant"] ol').evaluate(list => getComputedStyle(list).listStyleType), "decimal");
 
   // Verify right flat ProductCardEditorForm: auto-filled fields, no nested boxes, on-demand char counter & collapsed optional section
   const cardPane = page.getByRole("region", { name: "商品信息卡面板" });
@@ -582,6 +583,7 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
   await page.getByLabel("主导航").getByRole("link", { name: "首页" }).click();
   await page.waitForURL(`${baseUrl}/`, { timeout: 5000 });
 
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`${baseUrl}/`, { waitUntil: "networkidle" });
   const extraDraftsTab = page.locator('[data-home-tab="drafts"]');
   await extraDraftsTab.waitFor({ state: "visible" });
@@ -589,6 +591,11 @@ test("HomePage Agent onboarding: v2 landing, unified + menu upload, InfoTip, on-
 
   const extraDraftCard = page.locator(`[data-draft-session-id="${extraDraftId}"]`);
   await extraDraftCard.waitFor({ state: "visible" });
+  assert.ok(await extraDraftCard.evaluate(card => {
+    const title = card.querySelector("strong");
+    return title.scrollWidth > title.clientWidth && getComputedStyle(title).textOverflow === "ellipsis"
+      && title.getBoundingClientRect().right <= card.getBoundingClientRect().right + 1;
+  }), "无空格的草稿标题应在卡片内省略");
   await extraDraftCard.getByRole("button", { name: /删除草稿/ }).click();
   const confirmModal = page.getByRole("alertdialog", { name: "删除未完成建档草稿" });
   await confirmModal.waitFor({ state: "visible" });

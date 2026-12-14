@@ -124,9 +124,9 @@ function HistoryPages({ origin, onSelect, onClose, currentSuiteId, renderMeta }:
                   {thumbs.length ? thumbs.map((src, index) =>
                     <img key={index} className="size-full min-h-0 object-cover" src={src} loading="lazy" alt="" />) : "无图"}
                 </span>
-                <span className="grid min-w-0 flex-1 gap-2">
-                  <span className="flex items-center justify-between gap-2">
-                    <strong className="truncate">{item.suite.name}</strong>
+                <span className="grid min-w-0 flex-1 grid-cols-1 gap-2">
+                  <span className="flex min-w-0 items-center justify-between gap-2">
+                    <strong className="min-w-0 truncate">{item.suite.name}</strong>
                     <Badge className="shrink-0" data-status={status.tone} variant={status.tone === "failed" ? "destructive" :
                       status.tone === "completed" ? "success" : status.tone === "paused" ? "warning" : "secondary"}>{status.label}</Badge>
                   </span>

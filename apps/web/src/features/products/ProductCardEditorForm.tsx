@@ -29,10 +29,11 @@ const hints = {
   certificationsProhibitions: "质检认证及文案禁用词",
 };
 
-function Counter({ name, value, max }: { name: string; value: string; max: number }) {
+function Counter({ name, value, max, inline }: { name: string; value: string; max: number; inline?: boolean }) {
   const length = productCardCharLength(value.trim());
-  return <span data-char-counter={name} className={cn("ml-auto text-xs tabular-nums",
-    length > max ? "text-destructive" : "invisible text-muted-foreground group-focus-within:visible")}>{length}/{max}</span>;
+  const idle = inline ? "hidden group-focus-within:inline" : "invisible group-focus-within:visible";
+  return <span data-char-counter={name} className={cn("ml-auto shrink-0 text-xs tabular-nums",
+    length > max ? "text-destructive" : ["text-muted-foreground", idle])}>{length}/{max}</span>;
 }
 
 function ErrorText({ id, message }: { id: string; message?: string }) {
@@ -111,9 +112,9 @@ export function ProductCardEditorForm({
         return <div key={index} className="group grid min-w-0 gap-1">
           <div className="flex items-center gap-1">
             <Input id={id} aria-label={`核心卖点 ${index + 1}`} aria-invalid={!!message} aria-describedby={message ? id + "-error" : undefined}
-              placeholder={`填写第 ${index + 1} 条核心卖点`} className={inputStyle} disabled={locked}
+              placeholder={`填写第 ${index + 1} 条核心卖点`} className={cn(inputStyle, "flex-1")} disabled={locked}
               value={point} onChange={event => updatePoints(points.map((value, i) => i === index ? event.target.value : value))} />
-            <Counter name={"sellingPoints." + index} value={point} max={limits.sellingPoints.itemMax} />
+            <Counter inline name={"sellingPoints." + index} value={point} max={limits.sellingPoints.itemMax} />
             {!readOnly && <Button type="button" variant="ghost" size="icon" className="shrink-0" disabled={locked}
               aria-label={`删除第 ${index + 1} 条卖点`} onClick={() => updatePoints(points.filter((_, i) => i !== index))}><X /></Button>}
           </div>

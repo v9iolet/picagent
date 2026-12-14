@@ -59,10 +59,10 @@ function PickerBody({ selectedCardId, onClose, onConfirm }: ProductCardPickerMod
           {list.error ? <p role="alert">{list.error.message}</p> : list.isPending ? <p role="status">正在加载商品信息卡…</p> :
             !items.length ? <p>{keyword ? "未找到匹配的在用商品卡" : "暂无在用商品信息卡，可先在首页建档。"}</p> :
               items.map(item => <Button type="button" variant="outline" key={item.id} data-picker-card-id={item.id}
-                className="h-auto min-w-0 justify-start gap-3 p-2 text-left aria-pressed:border-primary aria-pressed:bg-muted"
+                className="h-auto w-full min-w-0 max-w-full justify-start gap-3 overflow-hidden p-2 text-left aria-pressed:border-primary aria-pressed:bg-muted"
                 aria-pressed={item.id === id} onClick={() => select(item.id)}>
                 <ProductCardThumb className="size-12" src={item.coverThumbnailUrl} alt={item.name} />
-                <span className="grid min-w-0 gap-1">
+                <span className="grid min-w-0 flex-1 grid-cols-1 gap-1">
                   <strong className="truncate" title={item.name}>{item.name}</strong>
                   <span className="truncate text-xs text-muted-foreground">{item.sellingPoints[0]}</span>
                 </span>
@@ -79,7 +79,7 @@ function PickerBody({ selectedCardId, onClose, onConfirm }: ProductCardPickerMod
       </ScrollArea>
     </div>
     <footer className="flex items-center gap-2">
-      <span className="mr-auto truncate">{card ? "已选：" + card.name : "请选择一张在用商品信息卡"}</span>
+      <span className="mr-auto min-w-0 truncate">{card ? "已选：" + card.name : "请选择一张在用商品信息卡"}</span>
       <Button type="button" variant="outline" className="shrink-0" onClick={onClose}>取消</Button>
       <Button type="button" className="shrink-0" disabled={!card || detail.isFetching || !!detail.error}
         onClick={() => { if (card) { onConfirm(card); onClose(); } }}>确认选择</Button>

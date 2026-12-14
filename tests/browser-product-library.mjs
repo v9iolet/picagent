@@ -134,6 +134,10 @@ test("ProductLibraryPage full lifecycle: clean layout + InfoTip, flat form + on-
   const thirdPoint = createModal.getByLabel("核心卖点 3");
   await thirdPoint.fill("轻".repeat(201));
   assert.equal(await thirdPoint.getAttribute("aria-invalid"), "true");
+  await thirdPoint.blur();
+  const thirdCounter = createModal.locator('[data-char-counter="sellingPoints.2"]');
+  assert.ok(await thirdCounter.isVisible(), "超限卖点失焦后仍应显示计数");
+  assert.equal(await thirdCounter.innerText(), "201/200");
   assert.equal(await createModal.getByLabel("核心卖点 2").getAttribute("aria-invalid"), "false");
   assert.equal(await thirdPoint.evaluate(input => document.getElementById(input.getAttribute("aria-describedby")).textContent),
     "单条核心卖点不能超过 200 字");
@@ -390,6 +394,17 @@ test("1440×900 商品库分页、详情编辑、新建图片上限与下游选�
   const save = inspector.getByRole("button", { name: "保存修改" });
   const name = inspector.getByLabel("商品名称", { exact: true });
   await desktop.check("library", next, name, save, page.getByLabel("搜索商品信息卡"));
+  const point = inspector.getByLabel("核心卖点 1", { exact: true });
+  const counter = inspector.locator('[data-char-counter="sellingPoints.0"]');
+  await point.focus();
+  await counter.waitFor({ state: "visible" });
+  assert.equal(await counter.innerText(), "4/200");
+  await point.blur();
+  await counter.waitFor({ state: "hidden" });
+  const inputBox = await point.boundingBox();
+  const removeBox = await inspector.getByRole("button", { name: "删除第 1 条卖点" }).boundingBox();
+  const gap = removeBox.x - inputBox.x - inputBox.width;
+  assert.ok(gap >= 0 && gap <= 5, `卖点失焦后输入框与删除按钮的间距为 ${gap}px`);
   assert.equal(await page.getByRole("article").count(), 24);
   await next.click();
   await page.getByText("第 2 / 2 页 · 共 25 款").waitFor();

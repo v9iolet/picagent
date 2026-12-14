@@ -138,11 +138,11 @@ function Catalog({ selected }: { selected?: string }) {
             </p> : list.data.items.map(item =>
               <Card role="article" key={item.id} data-product-card-id={item.id}
                 className={cn("min-w-0 grid-cols-1 gap-3 p-4", item.id === id && "border-primary ring-1 ring-primary")}>
-                <Button type="button" variant="ghost" aria-pressed={item.id === id} className="h-auto min-w-0 justify-start gap-3 p-0 text-left"
+                <Button type="button" variant="ghost" aria-pressed={item.id === id} className="h-auto w-full min-w-0 max-w-full justify-start gap-3 overflow-hidden p-0 text-left"
                   onClick={() => select(item.id)}>
                   <ProductCardThumb src={item.coverThumbnailUrl} alt={item.name} className="size-20" />
-                  <span className="grid min-w-0 gap-1">
-                    <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <span className="grid min-w-0 flex-1 grid-cols-1 gap-1">
+                    <span className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-muted-foreground">
                       <Badge variant={item.status === "published" ? "success" : "secondary"}>{item.status === "published" ? "在用" : "已归档"}</Badge>
                       v{item.revision} · {formatShortDateTime(item.updatedAt)}
                     </span>

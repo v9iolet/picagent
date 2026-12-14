@@ -30,12 +30,12 @@ export function SelectedProductCardBar({
   const detail = useProduct(fetchId);
   const data = fetchId && detail.data ? toSelectedProductCardSummary(detail.data) : card;
 
-  return <div className="mb-2.5 flex min-w-0 flex-wrap items-center gap-2 rounded-lg border border-solid border-border bg-card p-2"
+  return <div className="mb-2.5 flex min-w-0 flex-wrap items-center gap-2 overflow-hidden rounded-lg border border-solid border-border bg-card p-2"
     data-selected-product-card-bar data-card-id={card.cardId} data-readonly={readOnly}>
     <ProductCardThumb src={guest ? null : card.coverThumbnailUrl} alt={card.name} className={compact ? "size-9" : "size-12"} />
-    <div className="grid min-w-0 flex-[1_1_8rem] gap-1">
-      <div className="flex items-center gap-1">
-        <strong className="truncate" title={card.name}>{card.name}</strong>
+    <div className="grid min-w-0 flex-[1_1_8rem] grid-cols-1 gap-1">
+      <div className="flex min-w-0 items-center gap-1">
+        <strong className="min-w-0 truncate" title={card.name}>{card.name}</strong>
         {readOnly && <Badge variant="secondary" className="shrink-0" data-snapshot-revision={card.revision}>快照 v{card.revision}</Badge>}
       </div>
       {card.sellingPoints?.[0] && <span className="truncate text-xs text-muted-foreground" title={card.sellingPoints[0]}>{card.sellingPoints[0]}</span>}

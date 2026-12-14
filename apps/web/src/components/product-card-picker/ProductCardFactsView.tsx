@@ -48,7 +48,7 @@ export function ProductCardFactsView({ name, revision, coverThumbnailUrl, snapsh
             return <div key={key} className="grid gap-1">
               <dt className="text-xs text-muted-foreground">{PRODUCT_CARD_FIELD_LABELS[key]}</dt>
               <dd className="m-0 whitespace-pre-wrap">{Array.isArray(value) && value.length ?
-                <ol className="m-0 pl-5">{value.map((point, i) => <li key={i}>{point}</li>)}</ol>
+                <ol className="m-0 list-decimal pl-5">{value.map((point, i) => <li key={i}>{point}</li>)}</ol>
                 : typeof value === "string" && value.trim() || "未填写"}</dd>
             </div>;
           })}

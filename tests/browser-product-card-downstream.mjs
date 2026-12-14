@@ -18,6 +18,7 @@ import { MemoryReplicaRepository } from "@picagent/core/repositories/memory-repl
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { defaultDetailSizePresets } from "@picagent/shared/aplus";
 import { DETAIL_CATEGORIES } from "@picagent/shared/suite-categories";
 
 async function startOfflineDownstreamApp(t) {
@@ -54,6 +55,7 @@ async function startOfflineDownstreamApp(t) {
       code: "amazon",
       name: "Amazon",
       marketScope: "overseas",
+      detailSizePresets: defaultDetailSizePresets("amazon", "overseas"),
       mainImageBackground: "flexible",
       mainImageStrategy: "",
       galleryStrategy: "",
@@ -67,6 +69,7 @@ async function startOfflineDownstreamApp(t) {
       code: "taobao",
       name: "淘宝",
       marketScope: "domestic",
+      detailSizePresets: defaultDetailSizePresets("taobao", "domestic"),
       mainImageBackground: "flexible",
       mainImageStrategy: "",
       galleryStrategy: "",
@@ -214,8 +217,8 @@ async function startOfflineDownstreamApp(t) {
   };
 
   const tumblerCard = await createCard({
-    name: "真空保温随行杯 500ml",
-    sellingPoints: ["316L 食品级不锈钢内胆", "12 小时真空长效保温保冷", "一键弹盖防漏安全锁"],
+    name: "星河户外轻量双层真空保温随行杯食品级不锈钢内胆一键弹盖安全锁防漏便携适合露营徒步车载自驾日常办公通勤使用",
+    sellingPoints: ["316L 食品级不锈钢内胆" + "VacuumInsulation".repeat(8), "12 小时真空长效保温保冷", "一键弹盖防漏安全锁"],
     specifications: "容量 500ml，高度 215mm，杯底直径 68mm，净重 265g",
     materialsCraft: "316L 不锈钢内胆 + 304 拉丝外壳 + 食品级硅胶密封圈",
     audienceScenarios: "通勤办公、车载自驾、户外徒步人群",
@@ -233,8 +236,8 @@ async function startOfflineDownstreamApp(t) {
   });
 
   const chargerCard = await createCard({
-    name: "氮化镓 65W 三口折叠快充头",
-    sellingPoints: ["65W 双 Type-C + USB-A 三口同时快充", "90° 折叠插脚随身收纳不刮包"],
+    name: "TravelChargerGaN65W".repeat(5),
+    sellingPoints: ["65W 双 Type-C + USB-A 三口同时快充" + "智能识别设备并分配功率".repeat(6), "90° 折叠插脚随身收纳不刮包"],
     specifications: "总输出 65W Max，尺寸 52×36×36mm，重量 112g",
     materialsCraft: "V0 级阻燃 PC 磨砂壳体 + 激光镭雕丝印",
     audienceScenarios: "笔记本与手机双持通勤、商旅出差人群",
@@ -354,9 +357,27 @@ async function startOfflineDownstreamApp(t) {
   };
 }
 
+async function assertCardLayout(card, label) {
+  await card.waitFor();
+  const layout = await card.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    const overflow = Math.max(0, ...Array.from(element.querySelectorAll("*"),
+      child => child.getBoundingClientRect().right - bounds.right));
+    const isTruncated = text => text?.clientWidth > 0 && text.scrollWidth > text.clientWidth
+      && getComputedStyle(text).textOverflow === "ellipsis";
+    const titleTruncated = isTruncated(element.querySelector("strong"));
+    const pointTruncated = element.hasAttribute("data-selected-product-card-bar")
+      ? isTruncated(element.querySelector("span[title]")) : null;
+    return { width: bounds.width, overflow, titleTruncated, pointTruncated };
+  });
+  assert.ok(layout.overflow <= 1, `${label} 宽 ${layout.width}px，子元素向右溢出 ${layout.overflow}px`);
+  assert.ok(layout.titleTruncated, label + " 应显示省略后的长标题");
+  if (layout.pointTruncated !== null) assert.ok(layout.pointTruncated, label + " 应显示省略后的首条卖点");
+}
+
 test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻按卖点选卡刷新保留、纯手填兼容与异常卡提示", async (t) => {
   const ctx = await startOfflineDownstreamApp(t);
-  const page = await ctx.browser.newPage({ viewport: { width: 1500, height: 960 } });
+  const page = await ctx.browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(12000);
 
   const pageErrors = [];
@@ -367,7 +388,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   // =========================================================================
   await page.goto(`${ctx.baseUrl}/`);
   const recentCard = page.locator(`[data-recent-card-id="${ctx.tumblerCard.id}"]`);
-  await recentCard.waitFor();
+  await assertCardLayout(recentCard, "首页最近商品卡");
   await recentCard.getByRole("button", { name: "去套图", exact: true }).click();
 
   await page.waitForURL(new RegExp(`/create/suite\\?productCardId=${ctx.tumblerCard.id}`));
@@ -376,7 +397,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
 
   const configPanel = page.getByRole("complementary", { name: "套图配置" });
   const selectedBar = configPanel.locator("[data-selected-product-card-bar]");
-  await selectedBar.waitFor();
+  await assertCardLayout(selectedBar, "套图配置栏");
   assert.ok((await selectedBar.textContent())?.includes(ctx.tumblerCard.name));
   assert.ok((await selectedBar.textContent())?.includes("316L 食品级不锈钢内胆"));
 
@@ -391,6 +412,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   await selectedBar.getByRole("button", { name: "查看详情", exact: true }).click();
   const detailDialog = page.getByRole("dialog", { name: "商品信息卡详情" });
   await detailDialog.waitFor();
+  assert.equal(await detailDialog.locator("ol").evaluate(list => getComputedStyle(list).listStyleType), "decimal");
   const detailText = await detailDialog.textContent();
   assert.ok(detailText?.includes("316L 食品级不锈钢内胆"));
   assert.ok(detailText?.includes("保温杯本体 ×1、替换硅胶密封圈 ×1、说明书 ×1"));
@@ -436,7 +458,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
 
   // Batch result area shows read-only snapshot bar with "快照 v1" and no "移除"/"更换"
   const batchSnapshotBar = batch.locator("[data-selected-product-card-bar]");
-  await batchSnapshotBar.waitFor();
+  await assertCardLayout(batchSnapshotBar, "套图快照");
   assert.equal(await batchSnapshotBar.getAttribute("data-readonly"), "true");
   assert.ok((await batchSnapshotBar.textContent())?.includes("快照 v1"));
   assert.equal(await batchSnapshotBar.getByRole("button", { name: "移除" }).count(), 0);
@@ -444,9 +466,19 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
 
   const suiteBatchUrl = page.url();
   assert.match(suiteBatchUrl, /\/create\/suite\/[^/?]+$/);
+  await page.getByRole("button", { name: "生成记录", exact: true }).click();
+  const history = page.getByRole("dialog", { name: "生成记录" });
+  await assertCardLayout(history.locator("[data-history-item]").filter({ hasText: ctx.tumblerCard.name }), "生成记录");
+  await history.getByRole("button", { name: "关闭" }).click();
+
+  for (const [path, label] of [["aplus", "A+详情配置栏"], ["viral-video", "爆款视频配置栏"]]) {
+    await page.goto(`${ctx.baseUrl}/create/${path}?productCardId=${ctx.tumblerCard.id}`);
+    await assertCardLayout(page.locator("[data-selected-product-card-bar]"), label);
+  }
 
   // Archive the product card in /products, then return to the historical suite batch
   await page.goto(`${ctx.baseUrl}/products?selected=${encodeURIComponent(ctx.tumblerCard.id)}`);
+  await assertCardLayout(page.locator(`[data-product-card-id="${ctx.tumblerCard.id}"]`), "商品库");
   await page.getByRole("button", { name: "归档", exact: true }).click();
   await page.getByText(/已归档/).first().waitFor();
 
@@ -517,7 +549,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   // Search by selling point (case-insensitive)
   await pickerModal.getByLabel("搜索商品信息卡").fill("type-c");
   const chargerOption = pickerModal.locator(`[data-picker-card-id="${ctx.chargerCard.id}"]`);
-  await chargerOption.waitFor();
+  await assertCardLayout(chargerOption, "选卡弹窗");
   await chargerOption.click();
 
   // Preview pane displays full 6+3 facts
@@ -530,7 +562,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   await pickerModal.waitFor({ state: "detached" });
 
   const replicaSelectedBar = replicaPanel.locator("[data-selected-product-card-bar]");
-  await replicaSelectedBar.waitFor();
+  await assertCardLayout(replicaSelectedBar, "复刻配置栏");
   assert.ok((await replicaSelectedBar.textContent())?.includes(ctx.chargerCard.name));
   assert.ok((await replicaSelectedBar.textContent())?.includes("65W 双 Type-C + USB-A 三口同时快充"));
   await replicaPanel.getByRole("heading", { name: "补充商品信息（选填）", exact: true }).waitFor();
@@ -567,7 +599,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
 
   // ReplicaBatchPreview renders read-only snapshot bar and opens snapshot detail dialog
   const replicaSnapshotBar = replicaBatch.locator("[data-selected-product-card-bar]");
-  await replicaSnapshotBar.waitFor();
+  await assertCardLayout(replicaSnapshotBar, "复刻快照");
   assert.equal(await replicaSnapshotBar.getAttribute("data-readonly"), "true");
   assert.ok((await replicaSnapshotBar.textContent())?.includes("快照 v1"));
   await replicaSnapshotBar.getByRole("button", { name: "查看详情", exact: true }).click();

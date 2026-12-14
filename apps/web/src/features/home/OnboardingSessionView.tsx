@@ -126,7 +126,7 @@ function Messages({ session, sending }: { session: ApiProductOnboardingSession; 
             {line}
           </p>
         ))}
-        <ol className="my-2 grid gap-1 pl-5">
+        <ol className="my-2 grid list-decimal gap-1 pl-5">
           {parsed.numberedItems.map((item, i) => (
             <li key={`item-${i}`}>
               {item.label && <strong>{item.label}</strong>}

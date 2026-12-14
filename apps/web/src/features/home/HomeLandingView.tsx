@@ -112,9 +112,9 @@ export function HomeLandingView() {
               !cards.length ? <p className="py-10 text-center text-muted-foreground">暂无已入库商品卡，在上方输入新品资料或上传参考图即可开始建档。</p> :
               <div className="grid grid-cols-2 gap-4 xl:grid-cols-3">
                 {cards.map(card => <Card key={card.id} role="article" data-recent-card-id={card.id} className="min-w-0 grid-cols-1 p-4">
-                  <Link to="/products" search={{ selected: card.id }} className="flex items-center gap-3">
+                  <Link to="/products" search={{ selected: card.id }} className="flex w-full min-w-0 items-center gap-3">
                     <ProductCardThumb src={card.coverThumbnailUrl} alt={card.name} />
-                    <div className="grid min-w-0 gap-1">
+                    <div className="grid min-w-0 flex-1 grid-cols-1 gap-1">
                       <strong className="truncate text-base" title={card.name}>{card.name}</strong>
                       {card.sellingPoints.slice(0, 2).map((point, index) =>
                         <span className="truncate text-muted-foreground" key={index} title={point}>{point}</span>)}
@@ -127,10 +127,10 @@ export function HomeLandingView() {
           </TabsContent>
           <TabsContent value="drafts" className="grid grid-cols-2 gap-4 xl:grid-cols-3">
             {drafts.map(item => <Card role="article" key={item.id} data-draft-session-id={item.id} className="min-w-0 grid-cols-1 p-4">
-              <Link to="/" search={{ session: item.id }} className="flex items-center gap-3">
+              <Link to="/" search={{ session: item.id }} className="flex w-full min-w-0 items-center gap-3">
                 <ProductCardThumb src={item.coverThumbnailUrl} alt={item.title} />
-                <div className="grid min-w-0 justify-items-start gap-2">
-                  <strong className="truncate text-base" title={item.title}>{item.title}</strong>
+                <div className="grid min-w-0 flex-1 grid-cols-1 justify-items-start gap-2">
+                  <strong className="w-full max-w-full truncate text-base" title={item.title}>{item.title}</strong>
                   <Badge variant={item.missingRequiredFields.length ? "warning" : "success"}>
                     {item.missingRequiredFields.length ? `待补 ${item.missingRequiredFields.length} 项必填` : "6 项必填已齐 · 待保存"}
                     {!!item.supplierImageCount && ` · ${item.supplierImageCount} 张参考图`}
