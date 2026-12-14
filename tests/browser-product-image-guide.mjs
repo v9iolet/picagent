@@ -1,17 +1,18 @@
-// Run with: npx tsx --test tests/browser-product-image-guide.mjs (offline, no DB or external API calls).
+import { injectApi } from "./offline-http.mjs";
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-product-image-guide.mjs (offline, no DB or external API calls).
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryReplicaRepository } from "../server/repositories/memory-replica-repository.js";
-import { MemoryReverseRepository } from "../server/repositories/memory-reverse-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryReplicaRepository } from "@picagent/core/repositories/memory-replica-repository";
+import { MemoryReverseRepository } from "@picagent/core/repositories/memory-reverse-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 const RULE_1 = "1.可上传同一商品的多视角原图，帮助 AI 更准确还原商品细节。";
 const RULE_2 = "2.最多支持 6 张图片，第一张将作为主图重点参考，建议选择角度最全的一张。";
@@ -96,15 +97,11 @@ async function startOfflineStudio(t) {
             const path = req.url ?? "/";
             if (!path.startsWith("/api/")) return next();
             try {
-              const chunks = [];
-              for await (const chunk of req) chunks.push(chunk);
-              const payload = Buffer.concat(chunks);
               let result;
               if (path === "/api/model-settings") {
                 result = { status: 200, body: { data: settings } };
               } else {
-                const body = payload.length ? JSON.parse(payload.toString()) : undefined;
-                result = await api.request(req.method, path, { headers: req.headers, body });
+                result = await injectApi(api, req);
               }
               res.writeHead(result.status, result.raw ? result.headers : { "Content-Type": "application/json" });
               res.end(result.raw ?? JSON.stringify(result.body));
@@ -134,10 +131,10 @@ async function assertGuidePopoverContents(popover) {
   await popover.waitFor({ state: "visible" });
   assert.equal(await popover.getAttribute("role"), "tooltip");
 
-  const rules = await popover.locator(".pig-rules p").allTextContents();
+  const rules = await popover.locator("p").allTextContents();
   assert.deepEqual(rules, [RULE_1, RULE_2]);
 
-  const imgStates = await popover.locator(".pig-tile img").evaluateAll((imgs) =>
+  const imgStates = await popover.locator("figure img").evaluateAll((imgs) =>
     Promise.all(
       imgs.map(
         (img) =>
@@ -159,9 +156,9 @@ async function assertGuidePopoverContents(popover) {
     );
   }
 
-  assert.equal(await popover.locator(".pig-badge.is-valid").count(), 3);
-  assert.equal(await popover.locator(".pig-badge.is-invalid").count(), 3);
-  const tags = await popover.locator(".pig-tag").allTextContents();
+  assert.equal(await popover.getByRole("img", { name: "推荐", exact: true }).count(), 3);
+  assert.equal(await popover.getByRole("img", { name: "不推荐", exact: true }).count(), 3);
+  const tags = await popover.locator("figcaption").allTextContents();
   assert.deepEqual(tags, ["首张", "首张非局部", "模糊", "拼图"]);
 }
 
@@ -183,7 +180,7 @@ test("商品原图与产品原图标题说明浮层：正反例视觉图、文�
   const suiteHeading = page.getByRole("heading", { name: "商品原图", level: 2, exact: true });
   await suiteHeading.waitFor({ state: "visible" });
 
-  const suiteCounter = page.locator(".pig-heading-row > small", { hasText: "0 / 6" });
+  const suiteCounter = page.getByText("0 / 6", { exact: true });
   await suiteCounter.waitFor({ state: "visible" });
   const headingBox = await suiteHeading.boundingBox();
   const counterBox = await suiteCounter.boundingBox();
@@ -195,7 +192,7 @@ test("商品原图与产品原图标题说明浮层：正反例视觉图、文�
 
   // Hover opens the popover
   await suiteTrigger.hover();
-  const popover = page.locator(".pa-info-popover.pig-popover");
+  const popover = page.getByRole("tooltip");
   await assertGuidePopoverContents(popover);
   await assertFitsViewport(page, popover, "suite 1440x900 hover");
 
@@ -224,7 +221,7 @@ test("商品原图与产品原图标题说明浮层：正反例视觉图、文�
   const replicaHeading = page.getByRole("heading", { name: "产品原图（选填）", level: 2, exact: true });
   await replicaHeading.waitFor({ state: "visible" });
 
-  const replicaCounter = page.locator(".pig-heading-row > small", { hasText: "0 / 6" });
+  const replicaCounter = page.locator("section").filter({ has: replicaHeading }).getByText("0 / 6", { exact: true });
   await replicaCounter.waitFor({ state: "visible" });
   const replicaHeadingBox = await replicaHeading.boundingBox();
   const replicaCounterBox = await replicaCounter.boundingBox();

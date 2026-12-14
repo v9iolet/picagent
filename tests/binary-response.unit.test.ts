@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attachmentDisposition, binaryResponse, previewStorageObject } from "../server/http/binary-response.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { attachmentDisposition, binaryResponse, previewStorageObject } from "@picagent/core/http/binary-response";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 test("preview returns the stored bytes, content type, cache header and response envelope", async () => {
   const storage = new MemoryStorage();

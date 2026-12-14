@@ -6,7 +6,7 @@ import {
   VISUAL_STYLES,
   resolveVisualStyle,
   SELLING_POINT_LAYOUTS,
-} from "../shared/selling-point-layouts.js";
+} from "@picagent/shared/selling-point-layouts";
 
 test("visual style presets cover all five choices and fall back to smart matching", () => {
   assert.deepEqual(VISUAL_STYLES.map(({ id, name }) => [id, name]), [

@@ -6,8 +6,8 @@ import {
   LAST_SUITE_STORAGE_KEY,
   SUITE_WORKSPACE_STORAGE_KEY,
   type StorageLike,
-} from "../src/components/suite-studio/suite-draft-store";
-import { initialConfig, type Config } from "../src/components/suite-studio/studio";
+} from "@picagent/web/components/suite-studio/suite-draft-store.ts";
+import { fromRun, initialConfig, type Config } from "@picagent/web/components/suite-studio/studio.ts";
 
 function createMemoryStorage(initial: Record<string, string> = {}): StorageLike & { data: Map<string, string> } {
   const data = new Map<string, string>(Object.entries(initial));
@@ -36,6 +36,8 @@ test("empty initial snapshot and isConfigDirty detection", () => {
   assert.equal(snap.clone, false);
   assert.deepEqual(snap.config, initialConfig);
   assert.equal(isConfigDirty(snap.config), false);
+  assert.equal(snap.config.visualQc, true);
+  assert.equal(isConfigDirty({ ...initialConfig, visualQc: false }), true);
 
   assert.equal(isConfigDirty({ ...initialConfig, sellingPoints: "核心卖点" }), true);
   assert.equal(isConfigDirty({ ...initialConfig, mode: "custom" }), true);
@@ -60,6 +62,7 @@ test("unuploaded config draft persists and restores across new store instance", 
     mode: "custom",
     counts: { main: 1, selling_points: 2, lifestyle: 1, other: 0 },
     listingCopy: true,
+    visualQc: false,
     productCardId: "card-123",
     productCardSummary: {
       cardId: "card-123",
@@ -87,6 +90,7 @@ test("unuploaded config draft persists and restores across new store instance", 
   assert.equal(restored.config.mode, "custom");
   assert.deepEqual(restored.config.counts, { main: 1, selling_points: 2, lifestyle: 1, other: 0 });
   assert.equal(restored.config.listingCopy, true);
+  assert.equal(restored.config.visualQc, false);
   assert.equal(restored.config.productCardId, "card-123");
   assert.equal(restored.config.productCardSummary?.name, "无线耳机");
 });
@@ -162,8 +166,9 @@ test("clear() resets both workspace storage and LAST_SUITE_STORAGE_KEY and memor
   const store = createSuiteWorkspaceStore(storage);
 
   store.hydrateFromServer("batch-clear-1", { ...initialConfig, sellingPoints: "卖点" }, true);
-  store.setMemoryCache({ suiteId: "batch-clear-1", state: null, images: [] });
-  assert.ok(store.getMemoryCache("batch-clear-1"));
+  store.selection.setState({ excluded: ["photo-1"] });
+  assert.equal(store.store.getState().activeSuiteId, "batch-clear-1");
+  assert.deepEqual(store.selection.getState().excluded, ["photo-1"]);
   assert.equal(storage.getItem(LAST_SUITE_STORAGE_KEY), "batch-clear-1");
   assert.ok(storage.getItem(SUITE_WORKSPACE_STORAGE_KEY));
 
@@ -173,7 +178,8 @@ test("clear() resets both workspace storage and LAST_SUITE_STORAGE_KEY and memor
   assert.equal(cleared.hasLocalConfigEdits, false);
   assert.equal(cleared.clone, false);
   assert.deepEqual(cleared.config, initialConfig);
-  assert.equal(store.getMemoryCache("batch-clear-1"), null);
+  assert.deepEqual(store.store.getState(), cleared);
+  assert.deepEqual(store.selection.getState().excluded, []);
   assert.equal(storage.getItem(LAST_SUITE_STORAGE_KEY), null);
   assert.equal(storage.getItem(SUITE_WORKSPACE_STORAGE_KEY), null);
 });
@@ -222,4 +228,16 @@ test("配额超限后套图仍保留本次切换的批次，其他入口写入�
   assert.equal(storage.getItem(LAST_SUITE_STORAGE_KEY), "first");
   externalSet(LAST_SUITE_STORAGE_KEY, "third");
   assert.equal(store.getSnapshot().activeSuiteId, "third");
+});
+
+test("旧草稿和历史批次默认开启视觉质检，显式关闭可恢复", () => {
+  const storage = createMemoryStorage();
+  createSuiteWorkspaceStore(storage).updateConfig({ ...initialConfig, visualQc: false }, { suiteId: null, markDirty: true });
+  const legacy = JSON.parse(storage.getItem(SUITE_WORKSPACE_STORAGE_KEY)!);
+  delete legacy.config.visualQc;
+  storage.setItem(SUITE_WORKSPACE_STORAGE_KEY, JSON.stringify(legacy));
+  assert.equal(createSuiteWorkspaceStore(storage).getSnapshot().config.visualQc, true);
+  const run = { status: "completed" as const, currentPhase: "done", config: {}, errorCode: null, errorMessage: null };
+  assert.equal(fromRun(run).visualQc, true);
+  assert.equal(fromRun({ ...run, config: { visualQc: false } }).visualQc, false);
 });

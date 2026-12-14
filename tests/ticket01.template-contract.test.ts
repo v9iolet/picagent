@@ -1,8 +1,8 @@
 import { strict as assert } from "node:assert";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import { parseNormalizedPromptMarkdown, validatePromptTemplateContract } from "../server/prompt-library.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
+import { parseNormalizedPromptMarkdown, validatePromptTemplateContract } from "@picagent/core/prompt-library";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
 
 test("V1.1 normalized templates expose the V2 structure contract and isolated category stage", async () => {
   const structure = parseNormalizedPromptMarkdown(await readFile("prompt/normalized/general-structure-plan.md", "utf8"), "prompt/normalized/general-structure-plan.md");
@@ -61,6 +61,22 @@ test("grouped planning versions publish through the existing lifecycle and prese
     const oldRecord = parseNormalizedPromptMarkdown(await readFile(oldPath, "utf8"), oldPath);
     const newRecord = parseNormalizedPromptMarkdown(await readFile(newPath, "utf8"), newPath);
     validatePromptTemplateContract(newRecord);
+    if (stage === "structure-plan") {
+      assert.deepEqual(newRecord.outputSchema.required, oldRecord.outputSchema.required);
+      assert.equal(newRecord.outputSchema.additionalProperties, false);
+      assert.ok("productTopology" in (newRecord.outputSchema.properties as object));
+      assert.match(newRecord.userPromptTemplate ?? "", /{{visual_references}}/);
+      assert.match(newRecord.body, /商品视角识别与物理拓扑锚点/);
+    } else {
+      const field = newRecord.inputSchema.find(({ key }) => key === "product_topology");
+      assert.equal(field?.required, false);
+      assert.equal(field?.type, "textarea");
+      assert.match(newRecord.body, /单根完整物理路径/);
+      assert.match(newRecord.body, /出线口与受电口同端紧邻.*禁止.*同向并排竖放/);
+      assert.match(newRecord.body, /原收纳位保持空槽、不再保留挂绳环/);
+      assert.match(newRecord.body, /异位拼贴.*齐平.*机身顶部.*方头/);
+      assert.match(newRecord.body, /禁止绘制.*细引线/);
+    }
     assert.equal(newRecord.code, oldRecord.code);
     assert.notEqual(newRecord.templateVersionId, oldRecord.templateVersionId);
     for (const key of ["aspect_ratio", "main_image_background", "target_market_country", "visual_style", "selling_point_layouts", ...(stage === "structure-plan" ? ["category_groups"] : [])]) {

@@ -1,11 +1,11 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { createSuiteStudioApp } from "../server/app.js";
-import { parsePromptMarkdown } from "../server/prompt-library.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import type { ImageEditRequest, ImageProvider } from "../server/types.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { parsePromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import type { ImageEditRequest, ImageProvider } from "@picagent/core/types";
 
 const png1x1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const prompt = "请把我上传的产品图精修成适合后续电商主图和详情页生图参考的干净产品底图。\n\n严格保持产品原本的品类、轮廓、比例、结构、颜色、材质、表面工艺、Logo、包装和可见细节不变。将背景处理为干净纯白、浅灰白或极简中性底色，去除杂物、水印、脏污、过曝、混乱阴影和无关元素。不要新增原图没有的按钮、接口、配件、包装、文字、纹理、装饰、功能结构或品牌元素。输出主体完整、边缘清晰、光影自然、真实可信的产品底图。";

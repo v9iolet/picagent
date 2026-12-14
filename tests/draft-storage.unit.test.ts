@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createIdbBlobStore, createWebStorageStore, type StorageLike } from "../src/lib/draft-storage";
+import { createIdbBlobStore, createWebStorageStore, type StorageLike } from "@picagent/web/lib/draft-storage.ts";
 import { createFakeAsyncIndexedDb } from "./draft-storage-fixture";
 
 function memoryStorage(): StorageLike {
@@ -155,7 +155,7 @@ test("IndexedDB 缺失或打开失败时安全降级，临时失败后可重试"
 });
 
 test("草稿键区分访客、离线与每个账号，删除只影响当前分区", async t => {
-  const { draftScope, scopedStorage } = await import("../src/lib/draft-scope");
+  const { draftScope, scopedStorage } = await import("@picagent/web/lib/draft-scope.ts");
   const before = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   Object.defineProperty(globalThis, "localStorage", { value: memoryStorage(), configurable: true });
   t.after(() => {
@@ -174,7 +174,7 @@ test("草稿键区分访客、离线与每个账号，删除只影响当前分�
 });
 
 test("内网 HTTP 缺少 Web Locks 和 randomUUID 时，同账号及跨账号并发只认领一次", async t => {
-  const { claimGuestDraft, scopedStorage } = await import("../src/lib/draft-scope");
+  const { claimGuestDraft, scopedStorage } = await import("@picagent/web/lib/draft-scope.ts");
   const storage = {
     getItem(key: string) { return Object.hasOwn(this, key) ? Reflect.get(this, key) : null; },
     setItem(key: string, value: string) { Reflect.set(this, key, value); },

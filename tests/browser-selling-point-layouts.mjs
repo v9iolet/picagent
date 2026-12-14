@@ -1,10 +1,16 @@
-// Run with: npx tsx --test tests/browser-selling-point-layouts.mjs
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-selling-point-layouts.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { fulfillApi } from "./offline-http.mjs";
+import { createServer } from "./offline-vite.mjs";
 
 test("商品套图：选择视觉风格、管理九套版式、缩减张数并提交", async (t) => {
+  const api = createSuiteStudioApp({ repository: new MemorySuiteRepository(), storage: new MemoryStorage() });
+  t.after(() => api.dispose());
   const vite = await createServer({
     cacheDir: "node_modules/.vite-browser-selling-point-layouts",
     configFile: false,
@@ -34,7 +40,7 @@ test("商品套图：选择视觉风格、管理九套版式、缩减张数并�
     const reply = (data, status = 200) => route.fulfill({ status, json: { data } });
     switch (`${request.method()} ${path}`) {
       case "GET /api/auth/session":
-        return reply({ authEnabled: false, authenticated: true, user: null });
+        return fulfillApi(api, route);
       case "GET /api/platforms":
         return reply([{ code: "taobao", name: "淘宝", marketScope: "domestic", mainImageBackground: "flexible" }]);
       case "GET /api/model-settings":

@@ -1,28 +1,30 @@
-// Run with: npx tsx --test tests/browser-product-card-downstream.mjs (offline, no DB or external API calls).
+import { injectApi } from "./offline-http.mjs";
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-product-card-downstream.mjs (offline, no DB or external API calls).
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryProductOnboardingRepository } from "../server/product-onboarding/index.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryCategoryPromptRepository } from "../server/repositories/memory-category-prompt-repository.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryReplicaRepository } from "../server/repositories/memory-replica-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { DETAIL_CATEGORIES } from "../shared/suite-categories.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryProductOnboardingRepository } from "@picagent/core/product-onboarding/index";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryCategoryPromptRepository } from "@picagent/core/repositories/memory-category-prompt-repository";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryReplicaRepository } from "@picagent/core/repositories/memory-replica-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { defaultDetailSizePresets } from "@picagent/shared/aplus";
+import { DETAIL_CATEGORIES } from "@picagent/shared/suite-categories";
 
 async function startOfflineDownstreamApp(t) {
-  const sampleProduct = await readFile("public/assets/gan65-product.jpg");
-  const sampleRef = await readFile("public/assets/tokyo-desk-v3.jpg");
-  const sampleTight = await readFile("public/assets/gan65-product-tight.jpg");
+  const sampleProduct = await readFile("apps/web/public/assets/gan65-product.jpg");
+  const sampleRef = await readFile("apps/web/public/assets/tokyo-desk-v3.jpg");
+  const sampleTight = await readFile("apps/web/public/assets/gan65-product-tight.jpg");
 
   const promptRepository = new MemoryPromptRepository();
   for (const name of [
@@ -53,6 +55,7 @@ async function startOfflineDownstreamApp(t) {
       code: "amazon",
       name: "Amazon",
       marketScope: "overseas",
+      detailSizePresets: defaultDetailSizePresets("amazon", "overseas"),
       mainImageBackground: "flexible",
       mainImageStrategy: "",
       galleryStrategy: "",
@@ -66,6 +69,7 @@ async function startOfflineDownstreamApp(t) {
       code: "taobao",
       name: "淘宝",
       marketScope: "domestic",
+      detailSizePresets: defaultDetailSizePresets("taobao", "domestic"),
       mainImageBackground: "flexible",
       mainImageStrategy: "",
       galleryStrategy: "",
@@ -213,8 +217,8 @@ async function startOfflineDownstreamApp(t) {
   };
 
   const tumblerCard = await createCard({
-    name: "真空保温随行杯 500ml",
-    sellingPoints: ["316L 食品级不锈钢内胆", "12 小时真空长效保温保冷", "一键弹盖防漏安全锁"],
+    name: "星河户外轻量双层真空保温随行杯食品级不锈钢内胆一键弹盖安全锁防漏便携适合露营徒步车载自驾日常办公通勤使用",
+    sellingPoints: ["316L 食品级不锈钢内胆" + "VacuumInsulation".repeat(8), "12 小时真空长效保温保冷", "一键弹盖防漏安全锁"],
     specifications: "容量 500ml，高度 215mm，杯底直径 68mm，净重 265g",
     materialsCraft: "316L 不锈钢内胆 + 304 拉丝外壳 + 食品级硅胶密封圈",
     audienceScenarios: "通勤办公、车载自驾、户外徒步人群",
@@ -232,8 +236,8 @@ async function startOfflineDownstreamApp(t) {
   });
 
   const chargerCard = await createCard({
-    name: "氮化镓 65W 三口折叠快充头",
-    sellingPoints: ["65W 双 Type-C + USB-A 三口同时快充", "90° 折叠插脚随身收纳不刮包"],
+    name: "TravelChargerGaN65W".repeat(5),
+    sellingPoints: ["65W 双 Type-C + USB-A 三口同时快充" + "智能识别设备并分配功率".repeat(6), "90° 折叠插脚随身收纳不刮包"],
     specifications: "总输出 65W Max，尺寸 52×36×36mm，重量 112g",
     materialsCraft: "V0 级阻燃 PC 磨砂壳体 + 激光镭雕丝印",
     audienceScenarios: "笔记本与手机双持通勤、商旅出差人群",
@@ -302,40 +306,15 @@ async function startOfflineDownstreamApp(t) {
               for await (const chunk of req) chunks.push(chunk);
               const buf = Buffer.concat(chunks);
 
-              const uploadMatch = reqPath.match(/^\/api\/suites\/([^/]+)\/input-images$/);
-              const inputPreviewMatch = reqPath.match(
-                /^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/preview\/(original|thumbnail)$/,
-              );
-              const taskPreviewMatch = reqPath.match(
-                /^\/api\/suite-tasks\/([^/]+)\/versions\/([^/]+)\/preview$/,
-              );
-
               let result;
-              if (uploadMatch && req.method === "POST") {
-                const form = await new Response(buf, {
-                  headers: { "content-type": req.headers["content-type"] },
-                }).formData();
-                const file = form.get("file");
-                result = await api.upload(uploadMatch[1], {
-                  filename: file.name,
-                  mimeType: file.type,
-                  bytes: Buffer.from(await file.arrayBuffer()),
-                  idempotencyKey: req.headers["idempotency-key"],
-                });
-              } else if (inputPreviewMatch) {
-                result = await api.preview(
-                  inputPreviewMatch[1],
-                  inputPreviewMatch[2],
-                  inputPreviewMatch[3],
-                );
-              } else if (taskPreviewMatch) {
-                result = await api.previewTaskVersion(taskPreviewMatch[1], taskPreviewMatch[2]);
-              } else if (reqPath === "/api/model-settings") {
+              if (reqPath === "/api/model-settings") {
                 result = { status: 200, body: { data: settings } };
               } else {
-                const body = buf.length ? JSON.parse(buf.toString("utf8")) : undefined;
-                apiCalls.push({ method: req.method, path: reqPath, body });
-                result = await api.request(req.method, reqPath, { headers: req.headers, body });
+                if (!reqPath.includes("/preview/") && !reqPath.endsWith("/preview") && !reqPath.endsWith("/input-images")) {
+                  const body = buf.length ? JSON.parse(buf.toString("utf8")) : undefined;
+                  apiCalls.push({ method: req.method, path: reqPath, body });
+                }
+                result = await injectApi(api, req, buf);
               }
 
               res.writeHead(
@@ -378,9 +357,27 @@ async function startOfflineDownstreamApp(t) {
   };
 }
 
+async function assertCardLayout(card, label) {
+  await card.waitFor();
+  const layout = await card.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    const overflow = Math.max(0, ...Array.from(element.querySelectorAll("*"),
+      child => child.getBoundingClientRect().right - bounds.right));
+    const isTruncated = text => text?.clientWidth > 0 && text.scrollWidth > text.clientWidth
+      && getComputedStyle(text).textOverflow === "ellipsis";
+    const titleTruncated = isTruncated(element.querySelector("strong"));
+    const pointTruncated = element.hasAttribute("data-selected-product-card-bar")
+      ? isTruncated(element.querySelector("span[title]")) : null;
+    return { width: bounds.width, overflow, titleTruncated, pointTruncated };
+  });
+  assert.ok(layout.overflow <= 1, `${label} 宽 ${layout.width}px，子元素向右溢出 ${layout.overflow}px`);
+  assert.ok(layout.titleTruncated, label + " 应显示省略后的长标题");
+  if (layout.pointTruncated !== null) assert.ok(layout.pointTruncated, label + " 应显示省略后的首条卖点");
+}
+
 test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻按卖点选卡刷新保留、纯手填兼容与异常卡提示", async (t) => {
   const ctx = await startOfflineDownstreamApp(t);
-  const page = await ctx.browser.newPage({ viewport: { width: 1500, height: 960 } });
+  const page = await ctx.browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(12000);
 
   const pageErrors = [];
@@ -391,7 +388,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   // =========================================================================
   await page.goto(`${ctx.baseUrl}/`);
   const recentCard = page.locator(`[data-recent-card-id="${ctx.tumblerCard.id}"]`);
-  await recentCard.waitFor();
+  await assertCardLayout(recentCard, "首页最近商品卡");
   await recentCard.getByRole("button", { name: "去套图", exact: true }).click();
 
   await page.waitForURL(new RegExp(`/create/suite\\?productCardId=${ctx.tumblerCard.id}`));
@@ -400,7 +397,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
 
   const configPanel = page.getByRole("complementary", { name: "套图配置" });
   const selectedBar = configPanel.locator("[data-selected-product-card-bar]");
-  await selectedBar.waitFor();
+  await assertCardLayout(selectedBar, "套图配置栏");
   assert.ok((await selectedBar.textContent())?.includes(ctx.tumblerCard.name));
   assert.ok((await selectedBar.textContent())?.includes("316L 食品级不锈钢内胆"));
 
@@ -408,13 +405,14 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   await configPanel
     .getByRole("heading", { name: "补充卖点 & 本次生成要求（选填）", exact: true })
     .waitFor();
-  assert.equal(await configPanel.locator(".ss-thumb").count(), 0, "Supplier image must not enter suite input images");
+  assert.equal(await configPanel.getByRole("group", { name: /^已选原图 / }).count(), 0, "Supplier image must not enter suite input images");
   assert.ok((await configPanel.locator("section").first().textContent())?.includes("0 / 6"));
 
   // Open detail dialog from SelectedProductCardBar and verify 7+4 facts
   await selectedBar.getByRole("button", { name: "查看详情", exact: true }).click();
   const detailDialog = page.getByRole("dialog", { name: "商品信息卡详情" });
   await detailDialog.waitFor();
+  assert.equal(await detailDialog.locator("ol").evaluate(list => getComputedStyle(list).listStyleType), "decimal");
   const detailText = await detailDialog.textContent();
   assert.ok(detailText?.includes("316L 食品级不锈钢内胆"));
   assert.ok(detailText?.includes("保温杯本体 ×1、替换硅胶密封圈 ×1、说明书 ×1"));
@@ -423,8 +421,8 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   await detailDialog.waitFor({ state: "detached" });
 
   // Locally upload 1 product photo, fill 1 supplemental sentence, enable listing copy, and generate
-  await configPanel.getByLabel("上传商品原图").setInputFiles("public/assets/gan65-product.jpg");
-  await configPanel.locator(".ss-thumb").first().waitFor();
+  await configPanel.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
+  await configPanel.getByRole("group", { name: /^已选原图 / }).first().waitFor();
   await configPanel
     .getByRole("textbox", { name: "商品卖点与生成要求" })
     .fill("主图突出不锈钢金属拉丝质感，整体光线清透明亮");
@@ -460,7 +458,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
 
   // Batch result area shows read-only snapshot bar with "快照 v1" and no "移除"/"更换"
   const batchSnapshotBar = batch.locator("[data-selected-product-card-bar]");
-  await batchSnapshotBar.waitFor();
+  await assertCardLayout(batchSnapshotBar, "套图快照");
   assert.equal(await batchSnapshotBar.getAttribute("data-readonly"), "true");
   assert.ok((await batchSnapshotBar.textContent())?.includes("快照 v1"));
   assert.equal(await batchSnapshotBar.getByRole("button", { name: "移除" }).count(), 0);
@@ -468,9 +466,19 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
 
   const suiteBatchUrl = page.url();
   assert.match(suiteBatchUrl, /\/create\/suite\/[^/?]+$/);
+  await page.getByRole("button", { name: "生成记录", exact: true }).click();
+  const history = page.getByRole("dialog", { name: "生成记录" });
+  await assertCardLayout(history.locator("[data-history-item]").filter({ hasText: ctx.tumblerCard.name }), "生成记录");
+  await history.getByRole("button", { name: "关闭" }).click();
+
+  for (const [path, label] of [["aplus", "A+详情配置栏"], ["viral-video", "爆款视频配置栏"]]) {
+    await page.goto(`${ctx.baseUrl}/create/${path}?productCardId=${ctx.tumblerCard.id}`);
+    await assertCardLayout(page.locator("[data-selected-product-card-bar]"), label);
+  }
 
   // Archive the product card in /products, then return to the historical suite batch
   await page.goto(`${ctx.baseUrl}/products?selected=${encodeURIComponent(ctx.tumblerCard.id)}`);
+  await assertCardLayout(page.locator(`[data-product-card-id="${ctx.tumblerCard.id}"]`), "商品库");
   await page.getByRole("button", { name: "归档", exact: true }).click();
   await page.getByText(/已归档/).first().waitFor();
 
@@ -541,11 +549,11 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   // Search by selling point (case-insensitive)
   await pickerModal.getByLabel("搜索商品信息卡").fill("type-c");
   const chargerOption = pickerModal.locator(`[data-picker-card-id="${ctx.chargerCard.id}"]`);
-  await chargerOption.waitFor();
+  await assertCardLayout(chargerOption, "选卡弹窗");
   await chargerOption.click();
 
   // Preview pane displays full 6+3 facts
-  const previewPane = pickerModal.locator(".pcp-preview-col");
+  const previewPane = pickerModal.getByRole("region", { name: "商品信息卡事实预览" });
   await previewPane.getByText("65W 双 Type-C + USB-A 三口同时快充").waitFor();
   await previewPane.getByText("单品本体 ×1，无额外配件").waitFor();
   await previewPane.getByText(/3C \/ FCC \/ UL/).waitFor();
@@ -554,7 +562,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   await pickerModal.waitFor({ state: "detached" });
 
   const replicaSelectedBar = replicaPanel.locator("[data-selected-product-card-bar]");
-  await replicaSelectedBar.waitFor();
+  await assertCardLayout(replicaSelectedBar, "复刻配置栏");
   assert.ok((await replicaSelectedBar.textContent())?.includes(ctx.chargerCard.name));
   assert.ok((await replicaSelectedBar.textContent())?.includes("65W 双 Type-C + USB-A 三口同时快充"));
   await replicaPanel.getByRole("heading", { name: "补充商品信息（选填）", exact: true }).waitFor();
@@ -571,8 +579,8 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
 
   // Reference & product upload areas remain untouched and strictly local upload
   assert.equal(await replicaPanel.getByRole("button", { name: "从资源库选择" }).count(), 0);
-  await replicaPanel.getByLabel("上传参考图", { exact: true }).setInputFiles("public/assets/tokyo-desk-v3.jpg");
-  await replicaPanel.getByLabel("上传产品原图", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+  await replicaPanel.getByLabel("上传参考图", { exact: true }).setInputFiles("apps/web/public/assets/tokyo-desk-v3.jpg");
+  await replicaPanel.getByLabel("上传产品原图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await replicaPanel.getByLabel("商品信息").fill("主打黑金商务桌面配色");
   await replicaPanel.getByRole("button", { name: "一键复刻（1张）", exact: true }).click();
 
@@ -591,7 +599,7 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
 
   // ReplicaBatchPreview renders read-only snapshot bar and opens snapshot detail dialog
   const replicaSnapshotBar = replicaBatch.locator("[data-selected-product-card-bar]");
-  await replicaSnapshotBar.waitFor();
+  await assertCardLayout(replicaSnapshotBar, "复刻快照");
   assert.equal(await replicaSnapshotBar.getAttribute("data-readonly"), "true");
   assert.ok((await replicaSnapshotBar.textContent())?.includes("快照 v1"));
   await replicaSnapshotBar.getByRole("button", { name: "查看详情", exact: true }).click();
@@ -610,8 +618,8 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   await configPanel.getByRole("button", { name: /选择商品信息卡/ }).waitFor();
   assert.equal(await configPanel.locator("[data-selected-product-card-bar]").count(), 0);
 
-  await configPanel.getByLabel("上传商品原图").setInputFiles("public/assets/gan65-product.jpg");
-  await configPanel.locator(".ss-thumb").first().waitFor();
+  await configPanel.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
+  await configPanel.getByRole("group", { name: /^已选原图 / }).first().waitFor();
   await configPanel
     .getByRole("textbox", { name: "商品卖点与生成要求" })
     .fill("手工便携咖啡磨豆机\n陶瓷磨芯可水洗，30 档研磨刻度");
@@ -633,8 +641,8 @@ test("下游接入商品信息卡：首页跳套图+归档快照可读、复刻�
   await replicaPanel.getByRole("heading", { name: "商品信息（选填）", exact: true }).waitFor();
   assert.equal(await replicaPanel.locator("[data-selected-product-card-bar]").count(), 0);
 
-  await replicaPanel.getByLabel("上传参考图", { exact: true }).setInputFiles("public/assets/tokyo-desk-v3.jpg");
-  await replicaPanel.getByLabel("上传产品原图", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+  await replicaPanel.getByLabel("上传参考图", { exact: true }).setInputFiles("apps/web/public/assets/tokyo-desk-v3.jpg");
+  await replicaPanel.getByLabel("上传产品原图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await replicaPanel.getByLabel("商品信息").fill("纯手填测试商品：不锈钢手冲壶 600ml");
   await replicaPanel.getByRole("button", { name: "一键复刻（1张）", exact: true }).click();
 

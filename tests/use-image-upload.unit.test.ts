@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createImagePreviews, imageMimeType, prepareImageUpload } from "../src/hooks/useImageUpload.js";
+import { createImagePreviews, imageMimeType, prepareImageUpload } from "@picagent/web/hooks/useImageUpload.ts";
 
 const limits = { existingCount: 0, maxCount: 6 };
 const png = new File(["pixels"], "product.png", { type: "image/png" });

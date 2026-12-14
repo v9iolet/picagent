@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { asPlainObject, hasValidUuids, isUuid, nonEmptyString, normalizeUuid, parsePagination } from "../server/http/validators.js";
+import { asPlainObject, hasValidUuids, isUuid, nonEmptyString, normalizeUuid, parsePagination } from "@picagent/core/http/validators";
 
 test("UUID normalization preserves the accepted UUID shapes and rejects nonstrings", () => {
   const id = "ABCDEF12-3456-0000-0000-000000000000";

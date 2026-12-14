@@ -3,26 +3,26 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import sharp from "sharp";
-import { APLUS_SIZE_PRESETS, isAplusPlanStale, type AplusSizePresetKey } from "../shared/aplus.js";
-import { defaultImageOptions } from "../shared/model-settings.js";
-import { selectAplusGenerationSize } from "../server/aplus/aplus-image.js";
-import type { AppResponse } from "../server/api-response.js";
-import { createSuiteStudioApp } from "../server/app.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import { ImageEditorService, MemoryImageEditorRepository } from "../server/image-editor.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { requestImageEditorEdit } from "../server/providers/image-editor-provider.js";
-import { GptImageProvider } from "../server/providers/gpt-image-provider.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemoryPlatformRepository } from "../server/repositories/memory-platform-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { waitUntil } from "../server/suite-pipeline.js";
-import type { ImageEditRequest, LibraryResource, TaskImageVersion } from "../server/types.js";
-import { readZipEntries } from "../server/zip.js";
+import { APLUS_SIZE_PRESETS, isAplusPlanStale, type AplusSizePresetKey } from "@picagent/shared/aplus";
+import { defaultImageOptions } from "@picagent/shared/model-settings";
+import { selectAplusGenerationSize } from "@picagent/core/aplus/aplus-image";
+import type { AppResponse } from "@picagent/core/api-response";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { requestImageEditorEdit } from "@picagent/core/providers/image-editor-provider";
+import { GptImageProvider } from "@picagent/core/providers/gpt-image-provider";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemoryPlatformRepository } from "@picagent/core/repositories/memory-platform-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { waitUntil } from "./wait-until.js";
+import type { ImageEditRequest, LibraryResource, TaskImageVersion } from "@picagent/core/types";
+import { readZipEntries } from "@picagent/core/zip";
 import { makeAplusEditorSourceResolver } from "./aplus-editor-fixture.js";
 
 const fakeSize = { width: 120, height: 80 };
@@ -67,7 +67,7 @@ async function fixture(sizePresets: readonly AplusSizePresetKey[], beforeImage?:
     capabilities: () => ({ imageToImage: true, addText: true, changeText: true, redraw: true, erase: true, outpaint: true, currentVersionInput: true }),
     edit: (command, source) => requestImageEditorEdit(fakeEditorProvider, storage, "fake", defaultImageOptions("gpt-image-2"), command, source),
   }, storage, makeAplusEditorSourceResolver(repository, tasks, editorTasks, storage));
-  const app = createSuiteStudioApp({
+  const newApp = () => createSuiteStudioApp({
     repository, storage, taskRepository: tasks, pipelineRepository: pipelines, promptRepository: prompts, platformRepository: platforms,
     libraryRepository: new MemoryLibraryRepository(),
     imageEditorApi: createImageEditorApi(editor), imageGenerationConcurrency: 1, imageRetryDelayMs: 0,
@@ -92,6 +92,7 @@ async function fixture(sizePresets: readonly AplusSizePresetKey[], beforeImage?:
       },
     },
   });
+  const app = newApp();
   const draft = await repository.createSuite("原图上传草稿");
   const originals = await Promise.all(["red", "blue"].map((background) =>
     sharp({ create: { width: 90, height: 60, channels: 3, background } }).png().toBuffer()));
@@ -112,7 +113,7 @@ async function fixture(sizePresets: readonly AplusSizePresetKey[], beforeImage?:
   const confirm = (body: unknown = payload, key = "confirm") => app.request("POST", `${path}/confirm`, {
     headers: { "idempotency-key": key }, body,
   });
-  return { app, editor, tasks, storage, pipelines, payload, path, suiteId, runId, confirm, waitForRun, originals, calls, promptVersionIds };
+  return { app, newApp, editor, tasks, storage, pipelines, payload, path, suiteId, runId, confirm, waitForRun, originals, calls, promptVersionIds };
 }
 
 async function dimensions(storage: MemoryStorage, key: string) {
@@ -464,7 +465,8 @@ test("通用比例沿用生成图，续跑跳过当前版本及原样保留请�
     const [originalBatch] = await f.tasks.listBatches(f.suiteId);
     assert.equal(originalBatch.status, "running");
     await f.pipelines.updateRun(f.runId, { status: "failed", errorCode: "PIPELINE_INTERRUPTED" });
-    const resume = () => f.app.request("POST", `${f.path}/resume`, { headers: { "idempotency-key": "resume" } });
+    const restarted = f.newApp();
+    const resume = () => restarted.request("POST", `${f.path}/resume`, { headers: { "idempotency-key": "resume" } });
     data(await resume(), 202);
     assert.equal((await f.waitForRun())?.status, "completed");
     data(await resume());
@@ -502,7 +504,7 @@ test("A+ 手动继续时等待已在重绘的卡片，重绘失败也不自动�
   }), 202);
   try {
     await waitUntil(async () => f.calls.length, (count) => count === modules.length + 1, 5000);
-    const observed = t.mock.method(f.tasks, "getAttempt");
+    const observed = t.mock.method(f.tasks, "listTaskVersions");
     data(await f.app.request("POST", `${f.path}/resume`, { headers: { "idempotency-key": "resume" } }), 202);
     await waitUntil(async () => observed.mock.callCount(), (count) => count > 0, 5000);
     assert.equal((await f.tasks.listTaskVersions(task.id)).attempts.length, 2);

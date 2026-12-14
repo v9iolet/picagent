@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { Pool } from "pg";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { PostgresPlatformRepository } from "../server/repositories/postgres-platform-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { PostgresPlatformRepository } from "@picagent/core/repositories/postgres-platform-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 const expectedBackgrounds = {
   amazon: "pure_white_required", walmart: "pure_white_required", tiktok_shop: "pure_white_required",
@@ -35,9 +35,9 @@ test("028 migrates all 16 platform backgrounds by market scope and preserves leg
     await client.query("BEGIN");
     await client.query(`CREATE SCHEMA ${schema}`);
     await client.query(`SET LOCAL search_path TO ${schema}`);
-    const seed = await readFile("db/migrations/009_platform_profiles.sql", "utf8");
-    const migration = await readFile("db/migrations/025_platform_main_background.sql", "utf8");
-    const marketMigration = await readFile("db/migrations/028_platform_market_white_background.sql", "utf8");
+    const seed = await readFile(new URL("../db/migrations/009_platform_profiles.sql", import.meta.url), "utf8");
+    const migration = await readFile(new URL("../db/migrations/025_platform_main_background.sql", import.meta.url), "utf8");
+    const marketMigration = await readFile(new URL("../db/migrations/028_platform_market_white_background.sql", import.meta.url), "utf8");
     await scopedPool.query(seed);
     await scopedPool.query(migration);
     await scopedPool.query(marketMigration);

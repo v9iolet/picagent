@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { emptyProductCardFields } from "../shared/product-card.js";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { parseNormalizedPromptMarkdown, validatePromptTemplateContract, ViralPromptContractError } from "../server/prompt-library.js";
-import { assembleViralVideoScriptPrompt, parseViralVideoScriptPlan, type ViralScriptInput } from "../server/viral-video/scripting.js";
+import { emptyProductCardFields } from "@picagent/shared/product-card";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { parseNormalizedPromptMarkdown, validatePromptTemplateContract, ViralPromptContractError } from "@picagent/core/prompt-library";
+import { assembleViralVideoScriptPrompt, parseViralVideoScriptPlan, type ViralScriptInput } from "@picagent/core/viral-video/scripting";
 
 async function load(name: string) {
   const file = "prompt/normalized/viral-video-" + name + ".md";

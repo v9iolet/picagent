@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { structurePlanDynamicInput } from "../src/features/plan/plan-input.js";
-import type { PlanSnapshot } from "../server/types.js";
-import { DEFAULT_SUITE_CATEGORY_GROUPS, SMART_SUITE_STRUCTURE_PRESET } from "../shared/suite-categories.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { structurePlanDynamicInput } from "@picagent/web/features/plan/plan-input.ts";
+import { enforceHeroFirstAllocations, prioritizeHeroFirstReferenceIds, normalizeStructureOutput, sanitizeProductTopology } from "@picagent/core/services/structure-plan";
+import type { PlanSnapshot } from "@picagent/core/types";
+import { DEFAULT_SUITE_CATEGORY_GROUPS, SMART_SUITE_STRUCTURE_PRESET } from "@picagent/shared/suite-categories";
 
 const image = Buffer.from("image");
 const dynamicInput = {
@@ -95,7 +96,7 @@ async function setup(llmOutput: unknown = output, plans = new MemoryPlanReposito
   await storage.put({ key: `suites/${suite.id}/img-1`, bytes: image, contentType: "image/png" });
   const inputs: Record<string, unknown>[] = [];
   const app = createSuiteStudioApp({ repository, storage, promptRepository: prompts, planRepository: plans, llmClient: { provider: "fake", model: "structure", isFake: true, async generatePlan(input) { inputs.push(input.dynamicInput); return llmOutput; } } });
-  return { app, suite, template, plans, inputs };
+  return { app, suite, template, plans, inputs, repository, storage };
 }
 
 async function wait(app: Awaited<ReturnType<typeof setup>>["app"], id: string) {
@@ -116,6 +117,7 @@ test("structure plan can generate and confirm a draft without RAG", async () => 
   assert.equal(terminal.snapshot.dynamicInput.human_supplement, dynamicInput.human_supplement);
   assert.equal(terminal.snapshot.structure.mainAllocation.count, 1);
   assert.equal(terminal.snapshot.structure.mainImageCount, undefined);
+  assert.equal("productTopology" in terminal.snapshot.structure, false);
   assert.equal(terminal.snapshot.structure.canProceed, undefined);
   assert.equal(terminal.snapshot.structure.detailImageCount, 2);
   const confirmed = await app.request("POST", `/api/suites/${suite.id}/structure-plan/confirm`, { body: { structure: terminal.snapshot.structure } });
@@ -357,4 +359,84 @@ test("shared custom defaults and smart matching allow factual auxiliary images b
   const terminal = await wait(smart.app, (started.body as any).data.attemptId);
   assert.equal(terminal.status, "succeeded");
   assert.equal(terminal.snapshot.structure.detailImageCount, 5);
+});
+
+const back = { imageId: "img-1", view: "背面", isHeroCandidate: false };
+const front = { imageId: "img-2", view: "正面", isHeroCandidate: true };
+const topology = { imageRoles: [back, front], structuralAnchors: ["电源线从机头背面引出"] };
+
+test("可选拓扑容忍畸形字段，清洗视角和锚点并移除无效图片", () => {
+  for (const productTopology of [undefined, null, "invalid", [], {}, { imageRoles: [null, {}, { ...back, isHeroCandidate: "no" }], structuralAnchors: [" ", 0] }]) {
+    const parsed = normalizeStructureOutput({ ...output, productTopology });
+    assert.ok(parsed);
+    assert.equal("productTopology" in parsed, false);
+  }
+  const parsed = normalizeStructureOutput({ ...output, productTopology: {
+    imageRoles: [{ ...front, view: " " }, { ...back, imageId: " img-1 ", view: " 背面 " }, { ...back, view: "重复" }, front],
+    structuralAnchors: [false, " ", " 一 ", "一", "线".repeat(202), ..."三四五六七八九"],
+  } });
+  assert.deepEqual(parsed?.productTopology, {
+    imageRoles: [back, front], structuralAnchors: ["一", "线".repeat(200), ..."三四五六七八"],
+  });
+  assert.deepEqual(sanitizeProductTopology(topology, ["img-1"]), { ...topology, imageRoles: [back] });
+  assert.equal(sanitizeProductTopology({ ...topology, structuralAnchors: [] }, []), undefined);
+});
+
+test("仅调整已标为非主视角的主展示类别，优先已有主图，去重并限制三张", () => {
+  const side = { ...front, imageId: "side" };
+  const draft = normalizeStructureOutput({ ...output, productTopology: { ...topology, imageRoles: [back, front, side] } })!;
+  const heroCategories = ["lifestyle_use", "compatibility_application", "feature_benefit", "size_scale", "variant_bundle"];
+  const others = ["packaging_unboxing", "material_detail", "appearance_angles", "included_items", "care_instruction", "comparison"];
+  const refs = ["img-1", "unknown-role", "side", "img-2", "img-1"];
+  const row = draft.categoryAllocations[0];
+  draft.categoryAllocations = [
+    ...[...heroCategories, ...others].map(category => ({ ...row, category, sourceImageIds: refs })),
+    { ...row, count: 0 }, { ...row, sourceImageIds: ["unknown-role"] }, { ...row, sourceImageIds: ["img-2"] },
+  ];
+  const result = enforceHeroFirstAllocations(draft, ["img-1", "img-2", "side", "unknown-role"]);
+  assert.deepEqual(result.mainAllocation.sourceImageIds, ["img-2", "img-1"]);
+  assert.deepEqual(draft.mainAllocation.sourceImageIds, ["img-1"]);
+  for (const allocation of result.categoryAllocations.slice(0, heroCategories.length)) {
+    assert.deepEqual(allocation.sourceImageIds, ["side", "img-1", "unknown-role"]);
+  }
+  assert.deepEqual(result.categoryAllocations.slice(heroCategories.length), draft.categoryAllocations.slice(heroCategories.length));
+  assert.deepEqual(enforceHeroFirstAllocations(draft, ["img-1"]).mainAllocation, draft.mainAllocation);
+});
+
+test("结构规划保存草案时修正纯背面主图，人工确认时保留改选结果和拓扑", async () => {
+  const fake = { ...front, imageId: "not-an-input" };
+  const { app, suite, template, repository, storage } = await setup({
+    ...output, productTopology: { ...topology, imageRoles: [fake, back, front] },
+  });
+  const [first] = await repository.getInputImages(suite.id);
+  const originalObjectKey = `suites/${suite.id}/img-2`;
+  await repository.createInputImage({ ...first, ordinal: 2, id: "img-2", sha256: "b".repeat(64), originalObjectKey });
+  await storage.put({ key: originalObjectKey, bytes: image, contentType: "image/png" });
+  const started = await app.request("POST", `/api/suites/${suite.id}/structure-plan`, {
+    headers: { "idempotency-key": "hero-first" }, body: { templateVersionId: template.templateVersionId, dynamicInput },
+  });
+  const { snapshot } = await wait(app, (started.body as any).data.attemptId);
+  assert.deepEqual(snapshot.structure.productTopology, topology);
+  assert.deepEqual(snapshot.structure.mainAllocation.sourceImageIds, ["img-2", "img-1"]);
+  assert.deepEqual(snapshot.structure.categoryAllocations[0].sourceImageIds, ["img-2", "img-1"]);
+  assert.deepEqual(snapshot.structure.categoryAllocations[1].sourceImageIds, ["img-1"]);
+  const mainAllocation = { ...snapshot.structure.mainAllocation, sourceImageIds: ["img-1", "img-2"] };
+  const confirmed = await app.request("POST", `/api/suites/${suite.id}/structure-plan/confirm`, {
+    body: { structure: { ...snapshot.structure, mainAllocation } },
+  });
+  assert.equal(confirmed.status, 200);
+  assert.deepEqual((confirmed.body as any).data.structure.mainAllocation, mainAllocation);
+  assert.deepEqual((confirmed.body as any).data.structure.productTopology, topology);
+});
+
+test("单卡主图位仅在允许范围内前置，优先卡内主视角且纠序后最多三张", () => {
+  const roles = { ...topology, imageRoles: [...topology.imageRoles, { ...front, imageId: "side" }] };
+  const allowed = ["img-1", "side", "img-2", "macro"];
+  const refs = ["img-1", "img-1", "macro", "img-2", "unknown"];
+  assert.deepEqual(prioritizeHeroFirstReferenceIds("main", refs, roles, allowed), ["img-2", "img-1", "macro"]);
+  assert.deepEqual(prioritizeHeroFirstReferenceIds("feature_benefit", ["img-1"], roles, allowed), ["side", "img-1"]);
+  assert.deepEqual(prioritizeHeroFirstReferenceIds("main", refs, roles, ["img-1"]), ["img-1"]);
+  assert.deepEqual(prioritizeHeroFirstReferenceIds("material_detail", refs, roles, allowed), ["img-1", "macro", "img-2"]);
+  assert.deepEqual(prioritizeHeroFirstReferenceIds("main", ["macro", "img-2"], roles, allowed), ["macro", "img-2"]);
+  assert.deepEqual(prioritizeHeroFirstReferenceIds("main", [], roles, allowed), []);
 });

@@ -2,16 +2,16 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import sharp from "sharp";
-import { createSuiteStudioApp } from "../server/app.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
 import {
   DEFAULT_REQUEST_BODY_MAX_BYTES,
   PRODUCT_CARD_WRITE_BODY_MAX_BYTES,
   resolveRequestBodyLimit,
-} from "../server/request-body-limit.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+} from "@picagent/api/request-body-limit";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import {
   createProductCardSnapshot,
   formatProductCardFacts,
@@ -21,7 +21,7 @@ import {
   readProductCardSnapshot,
   type ProductCard,
   type ProductCardSummary,
-} from "../shared/product-card.js";
+} from "@picagent/shared/product-card";
 
 async function makeTestImageBase64(
   seed: number,

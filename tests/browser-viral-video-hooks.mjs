@@ -1,14 +1,14 @@
+import { fulfillApi } from "./offline-http.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { buffer } from "node:stream/consumers";
 import test from "node:test";
-import { createServer } from "vite";
+import { createServer } from "./offline-vite.mjs";
 import { chromium } from "playwright";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { randomUUID } from "node:crypto";
-import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) => {
   const viralVideoRepository = new MemoryViralVideoRepository();
@@ -28,7 +28,7 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
     storage: new MemoryStorage(),
   });
   const vite = await createServer({
-    configFile: false,
+    configFile: false, resolve: { dedupe: ["@tanstack/react-query"] },
     cacheDir: "node_modules/.vite-browser-hooks",
     server: { host: "127.0.0.1", port: 0 },
     esbuild: { jsx: "automatic" },
@@ -46,6 +46,9 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   const mediaUrl = "https://cdn.example.com/hook.mp4";
   const clip = await readFile(new URL("./fixtures/viral-video-vertical.mp4", import.meta.url));
   let uploads = 0;
+  const uploaded = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.href === mediaUrl) return route.fulfill({ contentType: "video/mp4", body: clip });
@@ -56,14 +59,13 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
         body: '<div id="root"></div><script type="module" src="/tests/fixtures/hook-library.tsx"></script>',
       });
     if (!url.pathname.startsWith("/api/")) return route.continue();
-    const req = route.request();
     const isUpload = url.pathname.endsWith("/hooks/upload");
-    if (isUpload) uploads++;
-    const result = await app.request(req.method(), url.pathname + url.search, {
-      body: isUpload ? req.postDataBuffer() : req.postDataJSON(), headers: req.headers(),
-    });
-    if (result.stream) return route.fulfill({ status: result.status, headers: result.headers, body: await buffer(result.stream) });
-    return route.fulfill({ status: result.status, json: result.body });
+    if (isUpload) {
+      uploads++;
+      uploaded.resolve(route.request().postDataBuffer());
+      await release.promise;
+    }
+    return fulfillApi(app, route);
   });
   await page.goto(origin);
   const btn = (name) => page.getByRole("button", { name, exact: true });
@@ -72,7 +74,7 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   await btn("选择开头钩子").click();
   await btn("视觉冲击").click();
   await panel.getByText("鲜榨果汁倾泻亮相", { exact: true }).waitFor();
-  assert.equal(await panel.locator("article").count(), 3);
+  assert.equal(await panel.getByRole("article").count(), 3);
   await btn("预览冰杯倾倒气泡冲击").click();
   const dialog = page.getByRole("dialog");
   await btn("下一条").click();
@@ -80,10 +82,15 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   await dialog.getByText("使用此开头").click();
   await field.getByText("鲜榨果汁倾泻亮相", { exact: true }).waitFor();
   await btn("＋ 管理/新增钩子").click();
-  const chooser = dialog.getByLabel("选择钩子");
-  await chooser.selectOption({ label: "跨页钩子20" });
+  const choose = async (name, label = "选择钩子") => {
+    await dialog.getByRole("combobox", { name: label }).click();
+    await page.getByRole("option", { name, exact: true }).click();
+  };
+  await choose("跨页钩子20");
   assert.equal(await dialog.getByLabel("名称", { exact: true }).inputValue(), "跨页钩子20");
-  await chooser.selectOption("");
+  assert.ok(await dialog.getByLabel("名称", { exact: true }).isDisabled());
+  assert.equal(await dialog.getByRole("button", { name: "删除钩子" }).count(), 0);
+  await choose("新增钩子");
   await dialog
     .getByLabel("视频文件")
     .setInputFiles({ name: "hook.mp4", mimeType: "video/mp4", buffer: clip });
@@ -101,19 +108,26 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   }
   await dialog.getByLabel("名称", { exact: true }).fill("本地竖屏钩子");
   await dialog.getByLabel("排序").fill("0");
+  const cover = await readFile("apps/web/public/assets/gan65-product.jpg");
+  await dialog.getByLabel("视频封面（选填）").setInputFiles({ name: "cover.jpg", mimeType: "image/jpeg", buffer: cover });
   await btn("保存钩子").click();
+  await dialog.getByRole("progressbar", { name: /上传视频与封面/ }).waitFor();
+  const body = await uploaded.promise;
+  assert.ok(body.includes(clip));
+  assert.ok(body.includes(cover));
+  release.resolve();
   await panel.getByText("本地竖屏钩子", { exact: true }).waitFor();
   assert.equal(uploads, 1);
   await btn("全部").click();
   await btn("＋ 管理/新增钩子").click();
-  await chooser.selectOption({ label: "本地竖屏钩子" });
+  await choose("本地竖屏钩子");
   await dialog.getByLabel("名称", { exact: true }).fill("浏览器测试钩子");
   await dialog.getByLabel("镜头手法").fill("跟拍商品亮相。");
-  await dialog.getByLabel("视频来源").selectOption("external_url");
+  await choose("外部公网 HTTPS 链接", "视频来源");
   await dialog.getByLabel("视频链接", { exact: true }).fill(mediaUrl);
   await dialog.getByLabel("时长（秒）").fill("3.3333333333333335");
   await btn("保存钩子").click();
-  const card = panel.locator("article").filter({ hasText: "浏览器测试钩子" });
+  const card = panel.getByRole("article").filter({ hasText: "浏览器测试钩子" });
   const player = card.locator("video");
   await card.getByText("3.3s", { exact: true }).waitFor();
   assert.equal(await btn("全部").getAttribute("aria-pressed"), "true");
@@ -137,7 +151,7 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   assert.equal(await dialog.locator("video").evaluate((v) => v.muted), false);
   await btn("关闭").click();
   await btn("＋ 管理/新增钩子").click();
-  await dialog.getByLabel("选择钩子").selectOption({ label: "浏览器测试钩子" });
+  await choose("浏览器测试钩子");
   await btn("删除钩子").click();
   await btn("确认删除").click();
   await field.getByRole("button", { name: "选择开头钩子" }).waitFor();

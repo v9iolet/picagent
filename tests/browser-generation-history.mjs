@@ -1,17 +1,18 @@
-// Run with: npx tsx --test tests/browser-generation-history.mjs (offline, in-memory only)
+import { injectApi } from "./offline-http.mjs";
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-generation-history.mjs (offline, in-memory only)
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
-const PHOTO_PATH = "public/assets/gan65-product.jpg";
+const PHOTO_PATH = "apps/web/public/assets/gan65-product.jpg";
 
 async function offlineHistoryFixture(t, { interceptApi } = {}) {
   const sample = await readFile(PHOTO_PATH);
@@ -75,22 +76,16 @@ async function offlineHistoryFixture(t, { interceptApi } = {}) {
               const chunks = [];
               for await (const chunk of req) chunks.push(chunk);
               const buf = Buffer.concat(chunks);
-              const versionPreview = path.match(/^\/api\/suite-tasks\/([^/]+)\/versions\/([^/]+)\/preview$/);
-              const inputPreview = path.match(
-                /^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/preview\/(original|thumbnail)$/,
-              );
               let response;
-              if (versionPreview) {
-                response = await app.previewTaskVersion(versionPreview[1], versionPreview[2]);
-              } else if (inputPreview) {
-                response = await app.preview(inputPreview[1], inputPreview[2], inputPreview[3]);
+              if (path.includes("/preview/") || path.endsWith("/preview")) {
+                response = await injectApi(app, req, buf);
               } else {
                 const body = buf.length ? JSON.parse(buf.toString()) : undefined;
                 calls.push({ method: req.method, path, body });
                 const execute = async () =>
                   path === "/api/model-settings"
                     ? { status: 200, body: { data: { channels: [], preferences: { image: null, vision: null, video: null } } } }
-                    : app.request(req.method, path, { headers: req.headers, body });
+                    : injectApi(app, req, buf);
                 response = interceptApi ? await interceptApi({ method: req.method, path, body, next: execute }) : await execute();
               }
               res.writeHead(
@@ -332,7 +327,7 @@ test("生成记录抽屉：单批次首屏、4 图拼图、20 条滚动分页、
   assert.equal(await drawer.getByText("复刻隔离批次").count(), 0);
 
   const latestItem = drawer.locator(`[data-history-item="${latestBatch.id}"]`);
-  assert.equal(await latestItem.locator(".gh-collage img").count(), 4, "5 张卡批次应最多展示 4 张缩略图拼图");
+  assert.equal(await latestItem.locator("img").count(), 4, "5 张卡批次应最多展示 4 张缩略图拼图");
   assert.match(await latestItem.innerText(), /Amazon/);
   assert.match(await latestItem.innerText(), /5 张/);
   assert.match(await latestItem.innerText(), /完成/);
@@ -362,11 +357,11 @@ test("生成记录抽屉：单批次首屏、4 图拼图、20 条滚动分页、
   );
 
   // 4. Scroll drawer body to trigger IntersectionObserver and load page 2 (remaining 3 items).
-  await drawer.locator(".gh-body").evaluate((el) => {
+  await drawer.getByRole("region", { name: "历史批次" }).evaluate((el) => {
     el.scrollTop = el.scrollHeight;
   });
   await page.waitForFunction(
-    () => document.querySelectorAll("dialog.gh-drawer [data-history-item]").length === 23,
+    () => document.querySelectorAll("[role=dialog] [data-history-item]").length === 23,
     undefined,
     { timeout: 8000 },
   );
@@ -376,14 +371,14 @@ test("生成记录抽屉：单批次首屏、4 图拼图、20 条滚动分页、
   const searchInput = drawer.getByRole("searchbox", { name: "搜索生成记录" });
   await searchInput.fill("套图历史-01");
   await page.waitForFunction(
-    () => document.querySelectorAll("dialog.gh-drawer [data-history-item]").length === 1,
+    () => document.querySelectorAll("[role=dialog] [data-history-item]").length === 1,
     undefined,
     { timeout: 5000 },
   );
   await drawer.getByText("套图历史-01", { exact: true }).waitFor();
   await drawer.getByRole("button", { name: "清空", exact: true }).click();
   await page.waitForFunction(
-    () => document.querySelectorAll("dialog.gh-drawer [data-history-item]").length === 20,
+    () => document.querySelectorAll("[role=dialog] [data-history-item]").length === 20,
     undefined,
     { timeout: 5000 },
   );

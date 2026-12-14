@@ -1,10 +1,11 @@
+import { forwardApi } from "./offline-http.mjs";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { AuthService, loadAuthServiceOptionsFromEnv } from "../server/auth/auth-service.js";
-import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { AuthService, loadAuthServiceOptionsFromEnv } from "@picagent/core/auth/auth-service";
+import { MemoryAuthRepository } from "@picagent/core/repositories/memory-auth-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 export async function fixture(t, deps = {}, cacheDir = "node_modules/.vite-browser-auth") {
   let time = Date.now();
@@ -32,13 +33,8 @@ export async function fixture(t, deps = {}, cacheDir = "node_modules/.vite-brows
           const url = new URL(req.url, "http://localhost");
           if (!url.pathname.startsWith("/api/")) return next();
           try {
-            const chunks = [];
-            for await (const chunk of req) chunks.push(chunk);
-            const bytes = Buffer.concat(chunks);
-            const result = await api.requestHttp(req.method, url, req.headers, async () => bytes);
+            const result = await forwardApi(api, req, res);
             calls.push({ method: req.method, path: url.pathname, query: url.search, status: result.status });
-            res.writeHead(result.status, { "content-type": "application/json", ...result.headers });
-            res.end(result.raw ?? JSON.stringify(result.body));
           } catch (error) { next(error); }
         });
       },

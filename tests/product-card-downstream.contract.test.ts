@@ -3,26 +3,26 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import sharp from "sharp";
-import { createSuiteStudioApp, type AppResponse, type SuiteStudioApp } from "../server/app.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryCategoryPromptRepository } from "../server/repositories/memory-category-prompt-repository.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryReplicaRepository } from "../server/repositories/memory-replica-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createSuiteStudioApp, type AppResponse, type SuiteStudioApp } from "@picagent/api/app";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryCategoryPromptRepository } from "@picagent/core/repositories/memory-category-prompt-repository";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryReplicaRepository } from "@picagent/core/repositories/memory-replica-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import type {
   CategoryPromptLlmInput,
   ImageEditRequest,
   PlanLlmInput,
   ReplicaPromptLlmInput,
-} from "../server/types.js";
-import type { ListingRules } from "../shared/listing-config.js";
-import { formatProductCardFacts, type ProductCard } from "../shared/product-card.js";
+} from "@picagent/core/types";
+import type { ListingRules } from "@picagent/shared/listing-config";
+import { formatProductCardFacts, type ProductCard } from "@picagent/shared/product-card";
 
 async function makePng(
   width: number,

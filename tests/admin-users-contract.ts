@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import type { Pool } from "pg";
-import type { AdminUserList, AdminUserSummary } from "../shared/admin-users.js";
-import { createSuiteStudioApp, type AppResponse } from "../server/app.js";
-import { AuthService, loadAuthServiceOptionsFromEnv } from "../server/auth/auth-service.js";
-import type { AuthRepository } from "../server/auth/types.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import type { AdminUserList, AdminUserSummary } from "@picagent/shared/admin-users";
+import { createSuiteStudioApp, type AppResponse } from "@picagent/api/app";
+import { AuthService, loadAuthServiceOptionsFromEnv } from "@picagent/core/auth/auth-service";
+import type { AuthRepository } from "@picagent/core/auth/types";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 function data<T>(response: AppResponse, status = 200) {
   assert.equal(response.status, status, JSON.stringify(response.body));

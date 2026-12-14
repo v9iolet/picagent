@@ -1,0 +1,29 @@
+diff --git a/lib/utils/parseParams.js b/lib/utils/parseParams.js
+index d2c533128045999453e327e4875b11e0be784cbf..b48121c03cfc54b54658fc50e40ade13996e547e 100644
+--- a/lib/utils/parseParams.js
++++ b/lib/utils/parseParams.js
+@@ -538,2 +538,2 @@ function parseParams (str) {
+-  const fastFormData = parseFormDataDisposition(str)
++  const fastFormData = /filename\*/i.test(str) ? undefined : parseFormDataDisposition(str)
+   if (fastFormData !== undefined) { return fastFormData }
+@@ -541,4 +541,5 @@ function parseParams (str) {
+   const res = []
++  let extendedFilename = -1
+   let state = STATE_KEY
+   let charset = ''
+   let inquote = false
+@@ -580,6 +581,7 @@ function parseParams (str) {
+       } else if (state === STATE_KEY &&
+         (char === '*' || char === '=') &&
+         res.length) {
++        if (char === '*' && tmp.toLowerCase() === 'filename') extendedFilename = p
+         state = char === '*'
+           ? STATE_CHARSET
+           : STATE_VALUE
+@@ -621,2 +623,6 @@ function parseParams (str) {
++  // Multipart takes the last filename. Prefer RFC 5987 over its ASCII fallback in either order.
++  if (extendedFilename !== -1 && extendedFilename < res.length - 1) {
++    res.push(...res.splice(extendedFilename, 1))
++  }
+   return res
+ }

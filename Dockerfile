@@ -1,25 +1,48 @@
-FROM node:22-alpine AS builder
-
+FROM node:22-alpine AS workspace
 WORKDIR /app
+RUN corepack enable
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY packages/shared/package.json packages/shared/
+COPY packages/core/package.json packages/core/
+COPY apps/api/package.json apps/api/
+COPY apps/api/patches apps/api/patches
+COPY apps/worker/package.json apps/worker/
+COPY apps/web/package.json apps/web/
 
-COPY package.json package-lock.json ./
-RUN npm ci --include=dev
+FROM workspace AS builder
+RUN --mount=type=cache,id=picagent-tools,target=/root/.cache \
+    --mount=type=cache,id=picagent-pnpm,target=/pnpm/store \
+    pnpm install --store-dir /pnpm/store --frozen-lockfile
 COPY . .
-RUN npm run build
+RUN --mount=type=cache,id=picagent-tools,target=/root/.cache pnpm build
 
-FROM node:22-alpine AS runner
+FROM nginx:alpine AS web
+COPY --from=builder /app/apps/web/dist/ /usr/share/nginx/html/
+COPY deploy/nginx/default.conf /etc/nginx/conf.d/default.conf
+EXPOSE 80
 
-WORKDIR /app
+FROM workspace AS api
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=3001
+# Reuse Corepack and pnpm without shipping their caches in the Node images.
+RUN --mount=type=cache,id=picagent-tools,target=/root/.cache \
+    --mount=type=cache,id=picagent-pnpm,target=/pnpm/store \
+    pnpm --filter @picagent/api... install --store-dir /pnpm/store --prod --frozen-lockfile
+COPY --from=builder /app/packages/shared/dist packages/shared/dist
+COPY --from=builder /app/packages/core/dist packages/core/dist
+COPY --from=builder /app/apps/api/dist apps/api/dist
+COPY db/migrations db/migrations
+COPY apps/web/public/viral-video/creators apps/web/public/viral-video/creators
+USER node
+EXPOSE 3001 9464
+CMD ["node", "apps/api/dist/index.js"]
+
+FROM workspace AS worker
 ENV NODE_ENV=production
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/dist-server ./dist-server
-COPY --from=builder /app/db/migrations ./db/migrations
-
-ENV HOST=0.0.0.0
-ENV PORT=3001
-EXPOSE 3001
-EXPOSE 9464
-
-CMD ["node", "dist-server/server/index.js"]
+RUN --mount=type=cache,id=picagent-tools,target=/root/.cache \
+    --mount=type=cache,id=picagent-pnpm,target=/pnpm/store \
+    pnpm --filter @picagent/worker... install --store-dir /pnpm/store --prod --frozen-lockfile
+COPY --from=builder /app/packages/shared/dist packages/shared/dist
+COPY --from=builder /app/packages/core/dist packages/core/dist
+COPY --from=builder /app/apps/worker/dist apps/worker/dist
+USER node
+CMD ["node", "apps/worker/dist/index.js"]

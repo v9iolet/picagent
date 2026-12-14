@@ -1,19 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import { parseNormalizedPromptMarkdown, validatePromptTemplateContract } from "../server/prompt-library.js";
-import { createSuiteStudioApp, type AppResponse } from "../server/app.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import type { PlanLlmInput } from "../server/types.js";
+import { parseNormalizedPromptMarkdown, validatePromptTemplateContract } from "@picagent/core/prompt-library";
+import { createSuiteStudioApp, type AppResponse } from "@picagent/api/app";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import type { PlanLlmInput } from "@picagent/core/types";
 import sharp from "sharp";
-import { dispatchInputImageUpload } from "../server/multipart.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { evaluateListingWarnings } from "../shared/listing-config.js";
-import type { ListingRules } from "../shared/listing-config.js";
-import { DETAIL_CATEGORY_CODES } from "../shared/suite-categories.js";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { evaluateListingWarnings } from "@picagent/shared/listing-config";
+import type { ListingRules } from "@picagent/shared/listing-config";
+import { DETAIL_CATEGORY_CODES } from "@picagent/shared/suite-categories";
 
 async function template(name: string) {
   return parseNormalizedPromptMarkdown(
@@ -381,10 +380,10 @@ test("套图上传不截获文案 multipart；首图建立隐藏草稿，可预�
   ]);
   const send = async (path: string) =>
     data(
-      (await dispatchInputImageUpload(f.app, path, payload, {
+      await f.app.request("POST", path, { body: payload, headers: {
         "content-type": "multipart/form-data; boundary=cup",
         "idempotency-key": "suite-input",
-      }))!,
+      } }),
       201,
     );
   const job = await send(root + "/draft/input-images"),

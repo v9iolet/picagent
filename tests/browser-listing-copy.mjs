@@ -1,23 +1,23 @@
-// npx tsx --test tests/browser-listing-copy.mjs (offline, in-memory only)
+import { injectApi } from "./offline-http.mjs";
+// pnpm exec tsx --conditions=development --test tests/browser-listing-copy.mjs (offline, in-memory only)
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { dispatchInputImageUpload } from "../server/multipart.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryCategoryPromptRepository } from "../server/repositories/memory-category-prompt-repository.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { readZipEntries } from "../server/zip.js";
-import { DETAIL_CATEGORY_CODES } from "../shared/suite-categories.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryCategoryPromptRepository } from "@picagent/core/repositories/memory-category-prompt-repository";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { readZipEntries } from "@picagent/core/zip";
+import { DETAIL_CATEGORY_CODES } from "@picagent/shared/suite-categories";
 
-const photo = "public/assets/gan65-product.jpg";
+const photo = "apps/web/public/assets/gan65-product.jpg";
 const content = {
   schemaVersion: "listing-copy-v1",
   title: "Compact folding charger",
@@ -115,19 +115,9 @@ async function offlineBrowser(t, { pendingCopy, legacyEtsy = false } = {}) {
           const path = req.url ?? "/";
           if (!path.startsWith("/api/")) return next();
           try {
-            const chunks = [];
-            for await (const chunk of req) chunks.push(chunk);
-            const bytes = Buffer.concat(chunks);
-            const upload = req.method === "POST" && await dispatchInputImageUpload(app, path, bytes, req.headers);
-            const preview = path.match(/^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/preview\/(original|thumbnail)$/);
-            const version = path.match(/^\/api\/suite-tasks\/([^/]+)\/versions\/([^/]+)\/preview$/);
-            const response = upload || (path === "/api/model-settings"
+            const response = path === "/api/model-settings"
               ? { status: 200, body: { data: { channels: [], preferences: { image: null, vision: null, video: null } } } }
-              : preview ? await app.preview(preview[1], preview[2], preview[3])
-              : version ? await app.previewTaskVersion(version[1], version[2]) : await app.request(req.method, path, {
-              headers: req.headers,
-              body: bytes.length ? JSON.parse(bytes.toString()) : undefined,
-              }));
+              : await injectApi(app, req);
             res.writeHead(response.status, response.raw ? response.headers : { "Content-Type": "application/json" });
             res.end(response.raw ?? JSON.stringify(response.body));
           } catch (error) {
@@ -182,6 +172,7 @@ test("创作栏显示五个入口，两个旧文案路由都重定向到商品�
     await page.goto(url + path);
     await page.waitForURL(url + "create/suite");
     const tools = page.getByRole("navigation", { name: "创作功能" });
+    await tools.waitFor();
     assert.deepEqual(await tools.getByRole("link").allTextContents(), ["商品套图", "生图画布", "爆品图复刻", "A+详情", "爆款视频"]);
   }
 });
@@ -254,8 +245,8 @@ test("未开启直出的淘宝批次在抽屉按需补生成，保存、复制�
     assert.deepEqual(calls[0].visionImages[0].bytes, await readFile(photo));
     await subtitle.fill("可折叠插脚");
     await drawer.getByRole("button", { name: "保存为新版本", exact: true }).click();
-    await drawer.getByRole("button", { name: /版本 2 · 最新/ }).waitFor();
-    await drawer.getByRole("button", { name: /版本 1/ }).click();
+    await drawer.getByRole("tab", { name: /版本 2 · 最新/ }).waitFor();
+    await drawer.getByRole("tab", { name: /版本 1/ }).click();
     assert.equal(await subtitle.inputValue(), "随身携带，收纳方便");
     assert.equal(await subtitle.evaluate((field) => field.readOnly), true);
     await drawer.getByRole("button", { name: "复制促销副标题", exact: true }).click();
@@ -263,10 +254,10 @@ test("未开启直出的淘宝批次在抽屉按需补生成，保存、复制�
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "随身携带，收纳方便");
     await drawer.getByRole("button", { name: "关闭", exact: true }).click();
     await openDrawer();
-    await drawer.getByRole("button", { name: /版本 2 · 最新/ }).waitFor();
+    await drawer.getByRole("tab", { name: /版本 2 · 最新/ }).waitFor();
     assert.equal(await subtitle.inputValue(), "可折叠插脚");
     await drawer.getByRole("button", { name: "重新生成", exact: true }).click();
-    await drawer.getByRole("button", { name: /版本 3 · 最新/ }).waitFor();
+    await drawer.getByRole("tab", { name: /版本 3 · 最新/ }).waitFor();
     const state = (await app.request("GET", `/api/suites/${suiteId}/studio-state`)).body.data;
     assert.equal(state.listingCopy.id, initial.id);
     assert.equal(state.listingCopy.status, "succeeded");
@@ -317,11 +308,11 @@ test("Etsy 规则升级后仍可查看与复制旧版本的后台搜索词", asy
   await page.goto(batchUrl);
   await openDrawer();
   await drawer.getByRole("button", { name: "重新生成", exact: true }).click();
-  await drawer.getByRole("button", { name: /版本 2 · 最新/ }).waitFor();
+  await drawer.getByRole("tab", { name: /版本 2 · 最新/ }).waitFor();
   assert.equal(await drawer.getByLabel("后台搜索词", { exact: true }).count(), 0);
   assert.equal(await drawer.getByLabel("商品标签 (Tags)", { exact: true }).inputValue(), "charger\n" + "x".repeat(21));
   assert.equal(await drawer.getByText("第 2 条 21 / 20 字符", { exact: true }).getAttribute("data-over-limit"), "true");
-  await drawer.getByRole("button", { name: /版本 1/ }).click();
+  await drawer.getByRole("tab", { name: /版本 1/ }).click();
   const terms = drawer.getByLabel("后台搜索词", { exact: true });
   assert.equal(await terms.inputValue(), "foldable charger");
   assert.equal(await terms.evaluate((field) => field.readOnly), true);
@@ -336,7 +327,7 @@ test("模板库：上架文案阶段显示名称并筛除其他模板", async (t
   await page.getByText("商品套图分组结构计划", { exact: true }).first().waitFor();
   const listing = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "商品上架文案", exact: true }) });
   await listing.waitFor();
-  assert.equal(await listing.locator(".template-card-head").getByText("上架文案", { exact: true }).isVisible(), true);
+  assert.equal(await listing.getByTestId("template-stage").filter({ hasText: /^上架文案$/ }).isVisible(), true);
   const response = page.waitForResponse((r) => new URL(r.url()).searchParams.get("stage") === "listing_copy");
   await page.getByRole("radio", { name: "上架文案", exact: true }).check();
   assert.equal((await response).status(), 200);

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryReverseRepository } from "../server/repositories/memory-reverse-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import type { ImageProvider, LibraryResource, PromptRepository, PromptTemplateRuntime } from "../server/types.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryReverseRepository } from "@picagent/core/repositories/memory-reverse-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import type { ImageProvider, LibraryResource, PromptRepository, PromptTemplateRuntime } from "@picagent/core/types";
 
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const template: PromptTemplateRuntime = { templateId: "reverse", templateVersionId: "reverse-v1", versionNo: 1, code: "reverse.main", name: "主图反推", kind: "planner", stage: "reverse_prompt", executionTarget: "llm", inputSchema: [], outputSchema: {}, applicability: { targetType: "main" }, body: "body", userPromptTemplate: "json", status: "published", sourceFile: "test", sourceHeading: "test", sourceSha256: "a".repeat(64) };

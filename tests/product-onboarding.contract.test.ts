@@ -2,37 +2,37 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import sharp from "sharp";
-import { createSuiteStudioApp } from "../server/app.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
 import {
   MemoryProductOnboardingRepository,
   PRODUCT_ONBOARDING_SCHEMA_VERSION,
-} from "../server/product-onboarding/index.js";
+} from "@picagent/core/product-onboarding/index";
 import {
   importPromptRecordsWithPolicy,
   isNormalizedPromptMarkdown,
   parseNormalizedPromptMarkdown,
   resolvePromptTemplateUsedBy,
-} from "../server/prompt-library.js";
+} from "@picagent/core/prompt-library";
 import {
   PRODUCT_CARD_WRITE_BODY_MAX_BYTES,
   resolveRequestBodyLimit,
-} from "../server/request-body-limit.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import type { LlmClient, ProductOnboardingLlmInput } from "../server/types.js";
+} from "@picagent/api/request-body-limit";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import type { LlmClient, ProductOnboardingLlmInput } from "@picagent/core/types";
 import {
   emptyProductCardFields,
   PRODUCT_CARD_NO_EXTRA_ACCESSORIES_TEXT,
   type ProductCard,
-} from "../shared/product-card.js";
+} from "@picagent/shared/product-card";
 import type {
   ProductOnboardingPublishResult,
   ProductOnboardingSession,
   ProductOnboardingSessionListResult,
-} from "../shared/product-onboarding.js";
+} from "@picagent/shared/product-onboarding";
 
 async function makeTestImageBase64(
   seed: number,
@@ -672,14 +672,14 @@ test("product-onboarding normalized prompt, 039/040 seed sha256, and import-prom
   assert.match(record.body, /按编号.*一次性合并追问全部剩余缺失必填项/);
 
   // 039 & 040 SQL migrations contain exact sha256 matching import-prompts calculation
-  const migration039Sql = await readFile("db/migrations/039_product_onboarding_template.sql", "utf8");
+  const migration039Sql = await readFile(new URL("../db/migrations/039_product_onboarding_template.sql", import.meta.url), "utf8");
   assert.match(migration039Sql, /'product_onboarding'/);
   assert.match(migration039Sql, /'product\.onboarding'/);
   assert.ok(
     migration039Sql.includes(`'${record.sourceSha256}'`),
     `039 migration source_sha256 must match ${record.sourceSha256}`,
   );
-  const migration040Sql = await readFile("db/migrations/040_drop_product_card_category_and_sku.sql", "utf8");
+  const migration040Sql = await readFile(new URL("../db/migrations/040_drop_product_card_category_and_sku.sql", import.meta.url), "utf8");
   assert.ok(
     migration040Sql.includes(`'${record.sourceSha256}'`),
     `040 migration source_sha256 must match ${record.sourceSha256}`,

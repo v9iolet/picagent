@@ -1,22 +1,23 @@
+import { forwardApi } from "./offline-http.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { chromium } from "playwright";
-import { createSuiteStudioApp } from "../server/app.js";
-import { ImageEditorService, MemoryImageEditorRepository } from "../server/image-editor.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import { ModelSettings } from "../server/model-settings.js";
-import { parsePromptMarkdown } from "../server/prompt-library.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryReverseRepository } from "../server/repositories/memory-reverse-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { seedDemoShowcase } from "../server/seed-demo.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { readZipEntries } from "../server/zip.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { ModelSettings } from "@picagent/core/model-settings";
+import { parsePromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryReverseRepository } from "@picagent/core/repositories/memory-reverse-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { seedDemoShowcase } from "@picagent/core/seed-demo";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { readZipEntries } from "@picagent/core/zip";
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -98,8 +99,8 @@ async function startTestServer() {
     imageEditorApi,
   });
 
-  const distDir = path.resolve("dist");
-  const publicDir = path.resolve("public");
+  const distDir = path.resolve("apps/web/dist");
+  const publicDir = path.resolve("apps/web/public");
 
   const readStatic = async (pathname) => {
     const clean = pathname === "/" ? "/index.html" : pathname;
@@ -119,45 +120,7 @@ async function startTestServer() {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     const pathname = url.pathname;
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const bodyBuf = Buffer.concat(chunks);
-
-    if (pathname.startsWith("/api/")) {
-      const previewInput = pathname.match(/^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/preview\/(original|thumbnail)$/);
-      const previewBase = pathname.match(/^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/base-versions\/([^/]+)\/preview$/);
-      const previewTask = pathname.match(/^\/api\/suite-tasks\/([^/]+)\/versions\/([^/]+)\/preview$/);
-      const previewEdit = pathname.match(/^\/api\/image-editor\/tasks\/([^/]+)\/versions\/([^/]+)\/preview$/);
-      const previewReverse = pathname.match(/^\/api\/reverse-plans\/([^/]+)\/references\/([^/]+)\/preview(?:\/(original|thumbnail))?$/);
-      const previewLibrary = pathname.match(/^\/api\/library\/resources\/([^/]+)\/preview$/);
-
-      let response;
-      if (req.method === "GET" && previewInput) response = await app.preview(previewInput[1], previewInput[2], previewInput[3]);
-      else if (req.method === "GET" && previewBase) response = await app.previewBaseVersion(previewBase[1], previewBase[2], previewBase[3]);
-      else if (req.method === "GET" && previewTask) response = await app.previewTaskVersion(previewTask[1], previewTask[2]);
-      else if (req.method === "GET" && previewEdit) {
-        const versions = await imageEditorRepository.listVersions(previewEdit[1]);
-        const found = versions.find((v) => v.id === previewEdit[2]);
-        const obj = found ? await storage.get(found.objectKey) : null;
-        response = obj ? { status: 200, raw: obj.bytes, headers: { "content-type": obj.contentType } } : { status: 404, body: { error: { code: "NOT_FOUND", message: "not found" }, requestId: "" } };
-      } else if (req.method === "GET" && previewReverse) response = await app.previewReverseReference(previewReverse[1], previewReverse[2], previewReverse[3] ?? "thumbnail");
-      else if (req.method === "GET" && previewLibrary) response = await app.previewLibraryResource(previewLibrary[1]);
-      else {
-        let parsed;
-        try { parsed = bodyBuf.length ? JSON.parse(bodyBuf.toString("utf8")) : undefined; } catch { parsed = undefined; }
-        response = await app.request(req.method ?? "GET", pathname + url.search, { headers: req.headers, body: parsed });
-      }
-      if (response.raw) {
-        res.statusCode = response.status;
-        for (const [k, v] of Object.entries(response.headers ?? {})) res.setHeader(k, v);
-        res.end(response.raw);
-        return;
-      }
-      res.statusCode = response.status;
-      res.setHeader("content-type", "application/json; charset=utf-8");
-      res.end(JSON.stringify(response.body));
-      return;
-    }
+    if (pathname.startsWith("/api/")) return forwardApi(app, req, res);
 
     const asset = (await readStatic(pathname)) ?? (await readStatic("/index.html"));
     if (asset) {
@@ -186,50 +149,50 @@ async function run() {
   try {
     // Compose board (/suites/:suiteId/board): AppShell intact, three-lane layout, style override drawer, before/after compare
     await page.goto(`${baseUrl}/suites/${seeded.suiteId}/board`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".wb-style-card");
-    assert.equal(await page.locator(".pa-rail-item").count(), 6, "Board page must share AppShell rail");
+    await page.waitForSelector("[data-testid=global-style]");
+    assert.equal(await page.locator("[aria-label=主导航] a").count(), 6, "Board page must share AppShell rail");
 
     // Tidy layout and click a task node -> must highlight lineage without snapping back
     await page.getByRole("button", { name: "一键整理布局" }).click();
-    await page.locator(".wb-task-card:not(.wb-edit-child-card)").first().click();
-    assert.ok((await page.locator(".wb-card.is-lineage-active").count()) >= 2, "Selecting task node must highlight lineage");
+    await page.locator("[data-testid=task-card][data-derived=false]").first().click();
+    assert.ok((await page.locator("article[data-lineage=active]").count()) >= 2, "Selecting task node must highlight lineage");
 
     // Open style override drawer and save override
-    await page.locator(".wb-style-card .wb-link-button").click();
-    await page.waitForSelector(".wb-style-drawer");
-    await page.locator(".wb-style-field textarea").fill("高对比度极简暗金科技影棚光效");
+    await page.locator("[data-testid=global-style] button").click();
+    await page.waitForSelector("dialog[aria-labelledby]:has-text('画布风格覆盖')");
+    await page.locator("dialog[aria-labelledby] textarea").fill("高对比度极简暗金科技影棚光效");
     await page.getByRole("button", { name: "保存画布风格覆盖" }).click();
-    await page.waitForSelector(".wb-card-state.is-override");
+    await page.waitForSelector("[data-overridden=true]");
 
     // Open edit-child card preview -> Before/After split slider lightbox
-    await page.locator(".wb-edit-child-card .wb-output-image").click();
-    await page.waitForSelector(".ba-compare-stage");
-    assert.ok(await page.locator(".ba-handle").isVisible(), "Edit child lightbox must show Before/After slider");
+    await page.locator("[data-testid=task-card][data-derived=true] [data-testid=task-preview]").click();
+    await page.waitForSelector("[data-testid=compare-stage]");
+    assert.ok(await page.locator("[role=slider][aria-label=编辑前后对比滑块]").isVisible(), "Edit child lightbox must show Before/After slider");
     await page.keyboard.press("Escape");
 
     // Open Konva image editor -> local contrast preview toggle without mutating snapshot contract
-    await page.locator(".wb-task-card:not(.wb-edit-child-card) .wb-card-edit").first().click();
-    await page.waitForSelector(".wb-editor-modal");
-    await page.locator(".wb-editor-tools button", { hasText: "添加文本" }).click();
+    await page.locator("[data-testid=task-card][data-derived=false] [data-testid=edit-image]").first().click();
+    await page.waitForSelector("dialog[aria-label=图片编辑器]");
+    await page.locator("[data-testid=editor-tools] button", { hasText: "添加文本" }).click();
     assert.ok(await page.getByRole("button", { name: "深色预览" }).isVisible(), "Text preview contrast toggle must be visible");
     await page.getByRole("button", { name: "浅色预览" }).click();
     await page.getByRole("button", { name: "关闭图片编辑器" }).click();
 
     // Delivery Gallery view: exits ReactFlow, storefront + grid toggle, read-only, ZIP download works
     await page.getByRole("tab", { name: "成品展示板" }).click();
-    await page.waitForSelector(".dg-root");
+    await page.waitForSelector("[aria-label=成品交付视图]");
     assert.equal(await page.locator(".react-flow").count(), 0, "Gallery mode must be decoupled from ReactFlow");
-    assert.ok(await page.locator(".dg-shelf-hero").isVisible(), "Storefront preview hero must render");
-    assert.ok(await page.locator(".dg-long-canvas").isVisible(), "Detail seamless long canvas must render");
+    assert.ok(await page.locator("[aria-label=主图轮播预览]").isVisible(), "Storefront preview hero must render");
+    assert.ok(await page.locator("[data-testid=detail-stream]").isVisible(), "Detail seamless long canvas must render");
     await page.getByText("冻结提示词快照（只读）").click();
-    const galleryText = await page.locator(".dg-root").innerText();
+    const galleryText = await page.locator("[aria-label=成品交付视图]").innerText();
     assert.match(galleryText, /编辑终版/, "Merged edit-final badge must appear in delivery view");
     assert.match(galleryText, /模板版本/, "Delivery inspector must display template version");
     assert.doesNotMatch(galleryText, /单卡生成|保存提示词|编辑图片/, "Delivery view must remain strictly read-only");
 
     // Switch to grouped grid view
     await page.getByRole("tab", { name: "分组网格清单" }).click();
-    await page.waitForSelector(".dg-grid-view");
+    await page.waitForSelector("[data-testid=delivery-grid]");
 
     // Verify ZIP download endpoint from browser context
     const zipResponse = await page.request.get(`${baseUrl}/api/suites/${seeded.suiteId}/delivery/export`);
@@ -239,13 +202,13 @@ async function run() {
 
     // ReversePage: Unified AppShell, read-only archive banner, prompt viewer, no write entry points
     await page.goto(`${baseUrl}/reverse/${seeded.reversePlanId}`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".reverse-layout");
-    await page.waitForSelector(".reverse-summary-pills");
-    assert.equal(await page.locator(".pa-rail-item").count(), 6, "ReversePage must share AppShell rail");
-    const upgradeBanner = page.locator(".reverse-upgrade-banner");
+    await page.waitForSelector("[data-testid=reverse-plan]");
+    await page.waitForSelector("[aria-label=视觉结构与真值边界摘要]");
+    assert.equal(await page.locator("[aria-label=主导航] a").count(), 6, "ReversePage must share AppShell rail");
+    const upgradeBanner = page.locator("[data-testid=upgrade-banner]");
     assert.ok(await upgradeBanner.isVisible(), "ReversePage must display read-only upgrade banner");
     assert.ok(await upgradeBanner.locator('a[href="/create/replica"]').isVisible(), "Upgrade banner must link to /create/replica");
-    assert.ok(await page.locator(".reverse-summary-pills").isVisible(), "ReversePage must show summary pills");
+    assert.ok(await page.locator("[aria-label=视觉结构与真值边界摘要]").isVisible(), "ReversePage must show summary pills");
     const promptTextarea = page.locator("textarea[readonly]");
     assert.ok(await promptTextarea.isVisible(), "Read-only prompt textarea must be visible");
     assert.ok((await promptTextarea.inputValue()).trim().length > 0, "Read-only prompt textarea must be non-empty");
@@ -255,20 +218,20 @@ async function run() {
 
     // ImageAssetsPage (/assets): Unified AppShell, image-only gallery, single click updates inspector
     await page.goto(`${baseUrl}/assets`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".style-library-workarea");
-    assert.equal(await page.locator(".pa-rail-item").count(), 6, "ImageAssetsPage must share AppShell rail");
+    await page.getByRole("main", { name: "图片库" }).waitFor();
+    assert.equal(await page.locator("[aria-label=主导航] a").count(), 6, "ImageAssetsPage must share AppShell rail");
 
     // PromptTemplatesPage (/templates): Unified AppShell, stage filter, compact template cards + draft lifecycle
     await page.goto(`${baseUrl}/templates`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".template-card");
-    assert.equal(await page.locator(".pa-rail-item").count(), 6, "PromptTemplatesPage must share AppShell rail");
-    const filterText = await page.locator(".style-filter-panel").innerText();
+    await page.waitForSelector('[data-testid="template-card"]');
+    assert.equal(await page.locator("[aria-label=主导航] a").count(), 6, "PromptTemplatesPage must share AppShell rail");
+    const filterText = await page.getByRole("region", { name: "模板筛选" }).innerText();
     assert.match(filterText, /执行阶段/, "Template page must show execution stage filter");
     assert.match(filterText, /爆品图反推/, "Template stage filter must include reverse_prompt");
-    await page.locator(".template-card").first().click();
-    assert.equal(await page.locator(".style-library-prompt-modal").count(), 0, "Clicking card must NOT force-open full-screen prompt modal");
+    await page.locator('[data-testid="template-card"]').first().click();
+    assert.equal(await page.getByRole("dialog").count(), 0, "Clicking card must NOT force-open full-screen prompt modal");
     await page.getByRole("button", { name: "查看完整正文" }).click();
-    await page.waitForSelector(".style-library-prompt-modal");
+    await page.getByRole("dialog").waitFor();
     await page.keyboard.press("Escape");
     // Template draft lifecycle: copy -> edit -> save -> publish
     await page.getByRole("button", { name: "复制新草稿" }).click();
@@ -278,8 +241,8 @@ async function run() {
 
     // ModelSettingsPage: Unified AppShell intact
     await page.goto(`${baseUrl}/settings`, { waitUntil: "networkidle" });
-    await page.waitForSelector(".settings-main");
-    assert.equal(await page.locator(".pa-rail-item").count(), 6, "ModelSettingsPage must share AppShell rail");
+    await page.getByRole("main", { name: "配置" }).waitFor();
+    assert.equal(await page.locator("[aria-label=主导航] a").count(), 6, "ModelSettingsPage must share AppShell rail");
 
     assert.deepEqual(errors, [], `No uncaught page errors expected, got: ${errors.join("; ")}`);
     console.log("PASS: All P0 & P1 Playwright E2E assertions succeeded.");

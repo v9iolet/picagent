@@ -1,21 +1,25 @@
+import { fixture } from "./offline-auth-browser-fixture.mjs";
+import { createRoleSessions } from "./role-sessions-fixture.js";
+import { watchDesktop } from "./product-viewport.mjs";
+import { fulfillApi } from "./offline-http.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { buffer } from "node:stream/consumers";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
+import { createServer } from "./offline-vite.mjs";
 import sharp from "sharp";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
-import { ModelSettings } from "../server/model-settings.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { emptyProductCardFields } from "../shared/product-card.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { defaultVideoOptions } from "../shared/model-settings.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
+import { ModelSettings } from "@picagent/core/model-settings";
+import { DashScopeLlmClient } from "@picagent/core/providers/dashscope-llm-client";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { emptyProductCardFields } from "@picagent/shared/product-card";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { defaultVideoOptions } from "@picagent/shared/model-settings";
 
 test("首页、商品库与创作栏入口共享工作台，模型与市场联动，草稿保留原图、引用和条数", async t => {
   const mini = "MiniMax-H3", seed = "Seedance";
@@ -81,18 +85,22 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
     if (url.origin !== origin) return route.abort();
     if (!url.pathname.startsWith("/api/")) return route.continue();
     const service = url.pathname.endsWith("/ai-write") ? writer : app;
-    const res = await service.request(req.method(), url.pathname + url.search, { body: req.postDataJSON(), headers: req.headers() });
-    if (res.stream) return route.fulfill({ status: res.status, headers: res.headers, body: await buffer(res.stream) });
-    await route.fulfill({ status: res.status, headers: res.headers, ...(res.raw ? { body: res.raw } : { json: res.body }) });
+    return fulfillApi(service, route);
   });
   const btn = name => page.getByRole("button", { name, exact: true });
+  const tab = name => page.getByRole("tab", { name, exact: true });
+  const choose = async (label, name) => {
+    await page.getByRole("combobox", { name: label, exact: true }).click();
+    await page.getByRole("option", { name, exact: true }).click();
+  };
   const videoPath = "/create/viral-video";
-  const nav = href => page.locator('.pa-rail-item[href="' + href + '"]').click();
+  const nav = href => page.locator('[aria-label=主导航] a[href="' + href + '"]').click();
   const tool = () => page.getByRole("navigation", { name: "创作功能" }).getByRole("link", { name: "爆款视频" }).click();
   const settingsSelect = async model => {
-    await page.getByLabel("默认视频模型", { exact: true }).selectOption({ label: "离线 · " + model });
+    await page.getByLabel("默认视频模型", { exact: true }).click();
+    await page.getByRole("option", { name: "离线 · " + model, exact: true }).click();
     await btn("保存偏好").click();
-    await page.locator(".settings-notice").filter({ hasText: "偏好设置已保存" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "偏好设置已保存" }).waitFor();
   };
   await page.goto(origin);
   await page.locator('[data-quick-entry="viral-video"]').click();
@@ -113,7 +121,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   const upload = page.getByLabel("上传商品原图");
   await upload.setInputFiles(Array.from({ length: 6 }, (_, i) => ({ name: i + ".png", mimeType: "image/png", buffer: png })));
   await page.getByText("最多上传 5 张图片。").waitFor();
-  assert.equal(await page.locator(".ss-thumb").count(), 0);
+  assert.equal(await page.getByLabel("商品原图列表").getByRole("group").count(), 0);
   await upload.setInputFiles(["正面.png", "背面.png"].map(name => ({ name, mimeType: "image/png", buffer: png })));
   await btn("AI 帮写").click();
   await page.waitForFunction(() => document.querySelector("#vv-selling")?.value === "展示杯盖开合");
@@ -121,12 +129,12 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await btn("撤销帮写").click();
   assert.equal(await selling.inputValue(), "");
   await selling.fill("重点展示杯盖");
-  const thumbs = page.locator(".ss-thumb");
+  const thumbs = page.getByLabel("商品原图列表").getByRole("group");
   await thumbs.last().dragTo(thumbs.first());
   assert.equal(await thumbs.first().locator("img").getAttribute("alt"), "背面.png");
   await btn("移除 正面.png").click();
   await btn("林青").waitFor();
-  assert.ok(await page.locator(".creator-card:visible").count() >= 4);
+  assert.ok(await page.getByLabel("出镜达人列表").getByRole("article").filter({ visible: true }).count() >= 4);
   async function checkPressedHover(button, expectedStyles) {
     assert.equal(await button.getAttribute("aria-pressed"), "true");
     await button.hover();
@@ -147,11 +155,11 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   }
   await btn("林青").click();
   await checkPressedHover(btn("林青"), { borderTopColor: "rgb(34, 115, 84)", backgroundColor: "rgb(243, 250, 246)" });
-  await page.getByLabel("目标市场", { exact: true }).selectOption("japan");
-  assert.equal(await page.getByLabel("视频语言").inputValue(), "ja");
-  await page.getByLabel("视频语言").selectOption("pure_music");
-  await page.getByLabel("目标市场", { exact: true }).selectOption("korea");
-  assert.equal(await page.getByLabel("视频语言").inputValue(), "pure_music");
+  await choose("目标市场", "日本");
+  assert.equal(await page.getByLabel("视频语言").innerText(), "日语");
+  await choose("视频语言", "纯音乐无口播");
+  await choose("目标市场", "韩国");
+  assert.equal(await page.getByLabel("视频语言").innerText(), "纯音乐无口播");
   await page.getByRole("button", { name: /^带货短剧/ }).click();
   await page.getByRole("checkbox", { name: "霸总反转", exact: true }).check();
   for (let i = 0; i < 4; i++) await btn("增加霸总反转").click();
@@ -159,9 +167,9 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   assert.ok(await btn("增加霸总反转").isDisabled());
   await page.getByText("单次最多生成 5 条视频").waitFor();
   async function checkViewTabs(selected, other) {
-    const active = btn(selected);
-    assert.equal(await active.getAttribute("aria-pressed"), "true");
-    assert.equal(await btn(other).getAttribute("aria-pressed"), "false");
+    const active = tab(selected);
+    assert.equal(await active.getAttribute("aria-selected"), "true");
+    assert.equal(await tab(other).getAttribute("aria-selected"), "false");
     const element = await active.elementHandle();
     for (const [hover, background] of [[false, "rgb(24, 24, 27)"], [true, "rgb(39, 39, 42)"]]) {
       if (hover) await active.hover();
@@ -171,20 +179,20 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
         return style.color === "rgb(255, 255, 255)" && style.backgroundColor === expected;
       }, [element, background]);
     }
-    assert.deepEqual(await btn(other).evaluate(button => {
+    assert.deepEqual(await tab(other).evaluate(button => {
       const style = getComputedStyle(button);
       return [style.color, style.backgroundColor];
     }), ["rgb(82, 82, 91)", "rgba(0, 0, 0, 0)"]);
   }
-  await btn("当前结果").click();
+  await tab("当前结果").click();
   await checkViewTabs("当前结果", "开头钩子库");
   await page.getByText("提交后可在这里查看批次进度。", { exact: true }).waitFor();
-  assert.equal(await page.locator(".vv-empty li").count(), 3);
+  assert.equal(await page.getByLabel("视频生成指引").getByRole("listitem").count(), 3);
   await btn("选择开头钩子").click();
   await checkViewTabs("开头钩子库", "当前结果");
-  await page.locator(".hook-card").last().waitFor();
-  await checkPressedHover(page.locator(".hook-filters button[aria-pressed=true]"), activePillColors);
-  const grid = page.locator(".hook-grid");
+  await page.getByLabel("钩子列表").getByRole("article").last().waitFor();
+  await checkPressedHover(page.getByLabel("钩子分类").getByRole("button", { pressed: true }), activePillColors);
+  const grid = page.getByLabel("钩子列表");
   const sources = await grid.locator("video").evaluateAll(videos => videos.map(video => video.src));
   assert.equal(sources.filter(src => /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-720\.mp4$/.test(src)).length, 18);
   for (const { id, width, height } of posters) {
@@ -196,8 +204,8 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
     });
     assert.deepEqual(size, [width, height]);
   }
-  const cardSizes = await grid.locator(".hook-card").evaluateAll(cards => cards.map(card => {
-    const cover = card.querySelector(".hook-cover").getBoundingClientRect();
+  const cardSizes = await grid.getByRole("article").evaluateAll(cards => cards.map(card => {
+    const cover = card.querySelector('button[aria-label^="预览"]').getBoundingClientRect();
     return { coverHeight: cover.height, ratio: cover.width / cover.height, cardHeight: card.getBoundingClientRect().height };
   }));
   for (const size of cardSizes) {
@@ -207,17 +215,17 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   }
   const gaps = await grid.evaluate(grid => {
     const cards = Array.from(grid.children, card => card.getBoundingClientRect());
-    const library = grid.closest(".hook-library");
+    const library = grid.closest('section[aria-label="开头钩子库"]');
     const right = grid.getBoundingClientRect().right;
     const firstRow = cards.filter(card => Math.abs(card.top - cards[0].top) < 2);
     return [
       right - firstRow.at(-1).right,
       library.getBoundingClientRect().right - right,
-      right - library.querySelector("header button").getBoundingClientRect().right,
+      right - library.querySelector('header button:not([role="switch"])').getBoundingClientRect().right,
     ];
   });
   assert.ok(gaps.every(gap => Math.abs(gap) <= 2), JSON.stringify(gaps));
-  await page.locator(".hook-card").filter({ hasText: "本地上传开头" }).getByRole("button", { name: "使用此开头" }).click();
+  await page.getByLabel("钩子列表").getByRole("article").filter({ hasText: "本地上传开头" }).getByRole("button", { name: "使用此开头" }).click();
   await page.getByText(/所选钩子需要公网 HTTPS 直链/).waitFor();
   assert.ok(await btn("生成 5 条爆款视频（10s）").isDisabled());
   await btn("使用此开头").first().click();
@@ -227,49 +235,77 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   assert.equal(await selling.inputValue(), "重点展示杯盖");
   assert.equal(await btn("林青").getAttribute("aria-pressed"), "true");
   await btn("替换").waitFor();
-  await page.waitForFunction(() => document.querySelector(".ss-thumb img")?.naturalWidth > 0);
-  await nav("/settings"); await page.getByRole("link", { name: "偏好设置" }).click();
+  await page.waitForFunction(() => document.querySelector('[aria-label="商品原图列表"] img')?.naturalWidth > 0);
+  await nav("/settings"); await page.getByRole("tab", { name: "偏好设置" }).click();
   await settingsSelect(seed);
   await nav("/create/suite"); await tool();
   await btn("1080p").click();
   assert.equal(await btn("1080p").getAttribute("aria-pressed"), "true");
-  assert.equal(await page.getByLabel("平台与比例").inputValue(), "taobao-1:1");
+  assert.equal(await page.getByLabel("平台与比例").innerText(), "淘宝主图视频 · 1:1");
   await page.getByText(/当前视频模型需要公网 HTTPS 直链/).waitFor();
   assert.ok(await btn("生成 5 条爆款视频（8s）").isDisabled());
-  await nav("/settings"); await page.getByRole("link", { name: "偏好设置" }).click(); await settingsSelect(mini);
+  await nav("/settings"); await page.getByRole("tab", { name: "偏好设置" }).click(); await settingsSelect(mini);
   await nav("/create/suite"); await tool();
   await page.getByRole("checkbox", { name: "霸总反转", exact: true }).uncheck();
   await page.getByLabel("产品演示", { exact: true }).check();
   await page.getByLabel("参考开头钩子").getByRole("button", { name: "移除" }).click();
   await btn("林青").click();
-  await page.getByLabel("平台与比例").selectOption("douyin-9:16");
+  await choose("平台与比例", "抖音 · 9:16");
   await btn("生成 1 条爆款视频（10s）").click();
   await page.waitForURL(/\/create\/viral-video\/[0-9a-f-]+$/);
   await btn("原样重试").waitFor();
   assert.equal(await btn("同步上游结果").count(), 0);
+  const failedId = new URL(page.url()).pathname.split("/").at(-1);
+  await btn("＋ 新建").click();
+  await tab("当前结果").click();
+  const guide = page.getByRole("region", { name: "视频生成指引" }).locator("ol");
+  assert.equal(await guide.evaluate(el => getComputedStyle(el).listStyleType), "decimal");
+  await btn("生成记录").click();
+  const record = page.locator(`[data-history-item="${failedId}"]`);
+  await record.getByText("失败", { exact: true }).click();
+  const retryFailed = btn("一键重试失败视频（1 条）");
+  await retryFailed.waitFor();
   await btn("原样重试").click();
   await btn("同步上游结果").waitFor();
   assert.ok(await btn("原样重试").isVisible());
+  ready = true;
+  const batchAccepted = page.waitForResponse(res => res.url().endsWith("/retry-failed"));
+  await retryFailed.click();
+  assert.equal((await batchAccepted).status(), 202);
+  await page.getByText("已完成 1 / 1 条").waitFor();
+  assert.equal(submitAttempts, 3);
+  await btn("生成记录").click();
+  await record.getByText("完成", { exact: true }).click();
+  assert.equal(await retryFailed.count(), 0);
+
+  // Simulate a later failed render to keep exercising upstream synchronization.
+  ready = false;
+  const [task] = await viralVideoRepository.listTasks(failedId);
+  const regenerate = await app.request("POST", `/api/viral-video/${failedId}/tasks/${task.id}/regenerate`, { body: { videoPrompt: "开合" } });
+  assert.equal(regenerate.status, 202);
+  await page.reload();
+  await btn("同步上游结果").waitFor();
   ready = true;
   const accepted = page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith("/sync"));
   await btn("同步上游结果").click();
   assert.equal((await accepted).status(), 202);
   await page.getByText("已完成 1 / 1 条").waitFor();
-  assert.equal(submitAttempts, 2);
-  const singleCard = page.locator(".vv-grid > .vv-card:only-child");
-  const media = singleCard.locator(".vv-media");
+  assert.equal(submitAttempts, 4);
+  const singleCard = page.getByLabel("视频结果列表").getByRole("article");
+  assert.equal(await singleCard.count(), 1);
+  const media = singleCard.getByLabel("成片画面");
   assert.equal(await media.evaluate(el => el.style.aspectRatio), "9 / 16");
   assert.ok((await media.boundingBox()).height <= 422);
   assert.ok((await singleCard.boundingBox()).width <= 340);
   const cardFooter = await singleCard.locator("footer").boundingBox();
-  const copySummary = await singleCard.locator(".vv-copy").boundingBox();
+  const copySummary = await singleCard.getByLabel("社媒文案摘要").boundingBox();
   assert.ok(copySummary.y >= 0 && cardFooter.y + cardFooter.height <= page.viewportSize().height,
     JSON.stringify({ copySummary, cardFooter }));
   await page.setViewportSize({ width: 1280, height: 720 });
-  await page.waitForFunction(() => document.querySelector(".vv-media video")?.videoWidth > 0);
+  await page.waitForFunction(() => document.querySelector('[aria-label="成片画面"] video')?.videoWidth > 0);
   const video = media.locator("video");
   await video.evaluate(el => el.play());
-  await page.waitForFunction(() => document.querySelector(".vv-media video")?.currentTime > 0);
+  await page.waitForFunction(() => document.querySelector('[aria-label="成片画面"] video')?.currentTime > 0);
   await video.evaluate(el => el.pause());
   assert.deepEqual(await video.evaluate(el => [el.videoWidth, el.videoHeight]), [90, 160]);
   const stage = await media.boundingBox();
@@ -290,8 +326,128 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await btn("增加生成条数").click();
   await btn("生成 2 条爆款视频（10s）").waitFor();
   await page.setViewportSize({ width: 375, height: 844 });
-  await btn("开头钩子库").click();
-  await page.locator(".hook-cover").first().waitFor();
+  await tab("开头钩子库").click();
+  await page.getByLabel("钩子列表").getByRole("button", { name: /^预览/ }).first().waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(errors, []);
+});
+
+test("1440×900 爆款视频访客预览、登录认领、出镜达人、钩子抽屉与成片播放", async t => {
+  const roles = await createRoleSessions();
+  const prompts = new MemoryPromptRepository();
+  for (const key of ["script-plan", "rule-demo"]) {
+    const path = "prompt/normalized/viral-video-" + key + ".md";
+    const [row] = await prompts.importRecords([parseNormalizedPromptMarkdown(await readFile(path, "utf8"), path)]);
+    await prompts.publishVersion(row.templateVersionId);
+  }
+  const clip = await readFile(new URL("./fixtures/viral-video-vertical.mp4", import.meta.url));
+  const poster = await readFile("apps/web/public/assets/gan65-product.jpg");
+  // Authenticated requests resolve the account's vision client instead of the offline actor's llmClient.
+  t.mock.method(DashScopeLlmClient.prototype, "generatePlan", async () => ({
+    schemaVersion: "viral-video-plan-v1", batchTitle: "随行杯演示", items: [{
+      slotIndex: 0, scriptType: "demo", title: "杯盖特写", storyboardSummary: "展示杯盖开合",
+      videoPrompt: "{{IMAGE_1}} 展示杯盖开合", postCopy: { title: "随行杯", description: "轻便", hashtags: ["#随行杯"] },
+    }],
+  }));
+  const { page, url, calls } = await fixture(t, {
+    authService: roles.service, viralVideoRepository: new MemoryViralVideoRepository(), promptRepository: prompts,
+    modelSettings: new ModelSettings({ read: async () => ({
+      channels: [{ id: "offline", name: "离线", apiKey: "fixture", baseUrl: "https://offline.invalid",
+        protocol: "openai-compatible", models: [{ id: "vision", capabilities: ["vision"] }, { id: "MiniMax-H3", capabilities: ["video"] }] }],
+      preferences: { vision: { channelId: "offline", modelId: "vision" }, video: { channelId: "offline", modelId: "MiniMax-H3" }, image: null },
+    }) }),
+    videoPollIntervalMs: 5, videoProvider: {
+      submitTask: async () => ({ providerTaskId: "desktop", renderedPrompt: "展示杯盖", rawStatus: "submitted" }),
+      queryTask: async () => ({ status: "completed" }),
+      downloadVideo: async () => ({ bytes: clip, mimeType: "video/mp4" }),
+    },
+  }, "node_modules/.vite-viral-desktop");
+  await page.route("https://assets.mixkit.co/**", route => route.fulfill(route.request().url().endsWith(".mp4")
+    ? { contentType: "video/mp4", body: clip } : { contentType: "image/jpeg", body: poster }));
+  const watch = watchDesktop(page);
+  const check = async (state, ...controls) => {
+    if (process.env.VIDEO_SCREENSHOTS) await page.screenshot({ path: process.env.VIDEO_SCREENSHOTS + "/" + state + ".png" });
+    await watch.check(state, ...controls);
+  };
+  const button = name => page.getByRole("button", { name, exact: true });
+  const path = new URL("/create/viral-video", url).href;
+  const submit = button("生成 1 条爆款视频（10s）");
+  const privateRequests = [];
+  page.on("request", request => {
+    const { pathname, searchParams } = new URL(request.url());
+    if (pathname.startsWith("/api/viral-video/hooks") || searchParams.get("scope") === "mine") privateRequests.push(pathname);
+  });
+  await page.goto(path);
+  const creator = button("陈默");
+  await creator.locator("img").evaluate(image => image.decode());
+  await creator.scrollIntoViewIfNeeded();
+  await check("guest", creator, button("我的达人"), page.getByText("登录后查看开头钩子库"));
+  await creator.click();
+  await button("我的达人").click();
+  await page.getByText("登录后查看我的达人").waitFor();
+  await page.getByRole("tab", { name: "当前结果" }).click();
+  await page.getByRole("tab", { name: "开头钩子库" }).click();
+  await page.getByText("登录后查看开头钩子库").waitFor();
+  await page.getByLabel(/商品卖点 & 视频要求/).fill("轻便随行杯");
+  await page.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
+  await page.getByAltText("gan65-product.jpg").waitFor();
+  await page.getByRole("checkbox", { name: "产品演示" }).check();
+  await page.reload();
+  await page.getByAltText("gan65-product.jpg").evaluate(image => image.decode());
+  await submit.click();
+  await page.waitForURL(new URL("/login?next=%2Fcreate%2Fviral-video&reason=action", url).href);
+  assert.deepEqual(privateRequests, []);
+  assert.ok(calls.some(call => {
+    const params = new URLSearchParams(call.query);
+    return call.path === "/api/viral-video/creators" && params.get("scope") === "system" && params.get("market") === "china";
+  }));
+  await page.locator('[name="username"]').fill("reader");
+  await page.locator('[name="password"]').fill("fixture-password");
+  await page.locator('[name="captchaCode"]').fill("AB2Z");
+  await button("登录工作台").click();
+  await page.waitForURL(path);
+  await page.getByAltText("gan65-product.jpg").evaluate(image => image.decode());
+  await page.getByText("768P · 原生音画同步").waitFor();
+  assert.equal(await creator.getAttribute("aria-pressed"), "true");
+  assert.equal(await button("管理预设").count(), 0);
+  assert.equal(await page.getByLabel(/商品卖点 & 视频要求/).inputValue(), "轻便随行杯");
+  assert.equal(calls.filter(call => call.method === "POST" && call.path.startsWith("/api/viral-video")).length, 0);
+  await check("config", submit, page.getByRole("combobox", { name: "目标市场" }), button("＋ 管理/新增钩子"));
+  await button("查看全部出镜达人").click();
+  const dialog = page.getByRole("dialog");
+  await check("creators", dialog.getByRole("button", { name: "陈默" }), button("关闭"));
+  await button("关闭").click();
+  await button("＋ 管理/新增钩子").click();
+  await check("hooks", dialog.getByLabel("名称", { exact: true }), button("保存钩子"));
+  await button("关闭").click();
+  await button("清除选中").click();
+  await submit.click();
+  await page.getByText("已完成 1 / 1 条").waitFor();
+  await check("result", button("刷新状态"), button("播放预览"), button("查看发布文案"));
+  await button("播放预览").click();
+  const player = dialog.locator("video");
+  await page.waitForFunction(() => document.querySelector('[aria-label="视频播放器"] video')?.readyState >= 2);
+  const editor = dialog.getByLabel("最终视频提示词");
+  await check("player", editor, button("关闭预览"), button("按修改生成新版本（v2）"));
+  const seek = await player.evaluate(async video => {
+    video.pause();
+    const target = video.duration / 2;
+    const done = new Promise(resolve => video.addEventListener("seeked", resolve, { once: true }));
+    video.currentTime = target;
+    await done;
+    return video.controls && target > 0 && Math.abs(video.currentTime - target) < 0.1;
+  });
+  assert.ok(seek);
+  assert.ok(calls.some(call => call.status === 206 && call.path.startsWith("/api/viral-video/")));
+  for (const version of [2, 3]) {
+    const prompt = "{{IMAGE_1}} 展示杯盖开合，切换机位 " + version;
+    await editor.fill(prompt);
+    await button("按修改生成新版本（v" + version + "）").click();
+    await dialog.getByRole("button", { name: "v" + version, pressed: true, exact: true }).waitFor();
+    assert.equal(await editor.inputValue(), prompt);
+  }
+  await dialog.getByRole("button", { name: "v1", exact: true }).click();
+  await dialog.getByRole("button", { name: "v1", pressed: true, exact: true }).waitFor();
+  assert.equal(await editor.inputValue(), "{{IMAGE_1}} 展示杯盖开合");
+  watch.stop();
 });

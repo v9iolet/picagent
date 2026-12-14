@@ -7,12 +7,12 @@ import {
   renderAplusImagePrompt,
   renderAplusPlanPrompt,
   resolveAplusPromptTemplate,
-} from "../server/aplus/aplus-prompt.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { APLUS_MODULES } from "../shared/aplus.js";
-import { emptyProductCardFields } from "../shared/product-card.js";
-import { resolveVisualStyle } from "../shared/selling-point-layouts.js";
+} from "@picagent/core/aplus/aplus-prompt";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { APLUS_MODULES } from "@picagent/shared/aplus";
+import { emptyProductCardFields } from "@picagent/shared/product-card";
+import { resolveVisualStyle } from "@picagent/shared/selling-point-layouts";
 
 async function readTemplate(name: string) {
   const source = `prompt/normalized/aplus-${name}.md`;

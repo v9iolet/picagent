@@ -4,15 +4,15 @@
  * high-res: three non-square 4K/2K sizes.
  * Each case makes one POST; no retries or image URL downloads.
  */
-import { runWithRequestActor } from "../server/auth/request-actor.js";
+import { runWithRequestActor } from "@picagent/core/auth/request-actor";
 import { createHash } from "node:crypto";
 import { appendFile, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { Pool } from "pg";
 import sharp from "sharp";
-import { resolveImageSize } from "../shared/model-settings.js";
-import { loadPostgresConfig } from "../server/config.js";
-import { ModelSettings, PostgresModelSettingsRepository } from "../server/model-settings.js";
+import { resolveImageSize } from "@picagent/shared/model-settings";
+import { loadPostgresConfig } from "@picagent/core/config";
+import { ModelSettings, PostgresModelSettingsRepository } from "@picagent/core/model-settings";
 
 const PROMPT = "Keep the reference image composition and aspect ratio. Add a small dark blue circle in the center; keep the background plain. Do not add text.";
 const legacyCases = [

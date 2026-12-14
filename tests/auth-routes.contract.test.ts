@@ -1,17 +1,15 @@
 import { seedVersions } from "./workspace-isolation-fixture.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSuiteStudioApp, type AppResponse } from "../server/app.js";
-import { AuthService, loadAuthServiceOptionsFromEnv } from "../server/auth/auth-service.js";
-import { authRequestMeta, trustProxyFromEnv, type ConnectionMeta } from "../server/auth/request-meta.js";
-import { dispatchJsonRequest } from "../server/http/json-request.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import { ImageEditorService, MemoryImageEditorRepository } from "../server/image-editor.js";
-import { dispatchInputImageUpload } from "../server/multipart.js";
-import { MemoryAuthRepository } from "../server/repositories/memory-auth-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createSuiteStudioApp, type AppResponse } from "@picagent/api/app";
+import { AuthService, loadAuthServiceOptionsFromEnv } from "@picagent/core/auth/auth-service";
+import { authRequestMeta, trustProxyFromEnv, type ConnectionMeta } from "@picagent/core/auth/request-meta";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
+import { MemoryAuthRepository } from "@picagent/core/repositories/memory-auth-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const listingUpload = "/api/listing-copies/draft/input-images";
@@ -56,8 +54,7 @@ async function fixture(repository?: MemorySuiteRepository) {
     return data<{ captchaId: string }>(response).captchaId;
   }
   function login(body: Record<string, unknown>, headers: Record<string, string> = {}, meta: ConnectionMeta = {}) {
-    return dispatchJsonRequest(app.request, "POST", new URL("http://localhost/api/auth/login"), headers,
-      Buffer.from(JSON.stringify({ ...credentials, ...body })), meta);
+    return app.request("POST", "/api/auth/login", { headers, body: { ...credentials, ...body }, ...meta });
   }
   return { app, captcha, login, service, suites, tasks, advance(ms: number) { time += ms; } };
 }
@@ -104,7 +101,7 @@ test("private routes require a session, including before multipart parsing and d
     assertError(await app.request("POST", path), 401, "UNAUTHORIZED");
   }
   for (const path of ["/api/suites/s/input-images", listingUpload, editorUpload]) {
-    assertError(await dispatchInputImageUpload(app, path, Buffer.alloc(0), {}), 401, "UNAUTHORIZED");
+    assertError(await app.request("POST", path, { body: Buffer.alloc(0) }), 401, "UNAUTHORIZED");
   }
   for (const response of await Promise.all([
     app.upload("s", { filename: "x", bytes: png, mimeType: "image/png" }), app.preview("s", "i", "original"),
@@ -203,7 +200,7 @@ test("the session cookie unlocks API reads, three file uploads and the original 
   const source = await seedVersions(editSuite.id, suites, tasks, new MemoryImageEditorRepository(), new MemoryStorage(), "fixture");
   const ownedUpload = `/api/image-editor/sessions/${source.taskId}/versions/${source.versionId}/restore-inputs`;
   for (const path of [listingUpload, ownedUpload]) {
-    const response = await dispatchInputImageUpload(app, path, bytes, uploadHeaders);
+    const response = await app.request("POST", path, { body: bytes, headers: uploadHeaders });
     assert.ok(response);
     data(response, 201);
   }
@@ -218,7 +215,7 @@ test("the session cookie unlocks API reads, three file uploads and the original 
   assertError(await app.request("GET", "/api/suites", { headers }), 401, "UNAUTHORIZED");
   assertError(await app.request("GET", preview, { headers }), 401, "UNAUTHORIZED");
   for (const path of [suiteUpload, listingUpload, editorUpload]) {
-    assertError(await dispatchInputImageUpload(app, path, bytes, uploadHeaders), 401, "UNAUTHORIZED");
+    assertError(await app.request("POST", path, { body: bytes, headers: uploadHeaders }), 401, "UNAUTHORIZED");
   }
 });
 

@@ -1,13 +1,14 @@
+import { watchDesktop } from "./product-viewport.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import { MemoryModelSettingsRepository, ModelSettings } from "../server/model-settings.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryPlatformRepository } from "../server/repositories/memory-platform-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
+import { MemoryModelSettingsRepository, ModelSettings } from "@picagent/core/model-settings";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryPlatformRepository } from "@picagent/core/repositories/memory-platform-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
 import { fixture } from "./offline-auth-browser-fixture.mjs";
 import { productName, startGateway } from "./offline-workspace-gateway.mjs";
 
@@ -28,12 +29,13 @@ async function configureChannel(page, gateway) {
   for (const label of ["生图", "多模态"]) await page.getByLabel(label, { exact: true }).check();
   await button(page, "保存渠道").click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
-  await page.getByRole("link", { name: "偏好设置" }).click();
+  await page.getByRole("tab", { name: "偏好设置" }).click();
   for (const capability of ["生图", "多模态"]) {
-    await page.getByLabel("默认" + capability + "模型", { exact: true }).selectOption({ label: "A 专属 · local-model" });
+    await page.getByLabel("默认" + capability + "模型", { exact: true }).click();
+    await page.getByRole("option", { name: "A 专属 · local-model", exact: true }).click();
   }
   await button(page, "保存偏好").click();
-  await page.locator(".settings-notice").filter({ hasText: "偏好设置已保存" }).waitFor();
+  await page.getByRole("status").filter({ hasText: "偏好设置已保存" }).waitFor();
 }
 
 async function createAdminAssets(admin, url) {
@@ -46,7 +48,7 @@ async function createAdminAssets(admin, url) {
     materialsCraft: "木质", audienceScenarios: "家用", packageContents: "本体" } });
   const suite = await post("/api/suites", { data: { name: "管理员素材" } });
   const image = await post("/api/suites/" + suite.id + "/input-images", { multipart: {
-    file: { name: "sample.jpg", mimeType: "image/jpeg", buffer: await readFile("public/assets/gan65-product.jpg") },
+    file: { name: "sample.jpg", mimeType: "image/jpeg", buffer: await readFile("apps/web/public/assets/gan65-product.jpg") },
   } });
   await post("/api/library/reverse-reference-assets", { data: {
     suiteId: suite.id, title: "管理员参考图", objectKey: image.originalObjectKey, mimeType: image.mimeType, promptSnapshot: { prompt: "棚拍" },
@@ -105,7 +107,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   }
   async function logout(user) {
     await button(page, user).click();
-    await button(page, "退出登录").click();
+    await page.getByRole("menuitem", { name: "退出登录", exact: true }).click();
     await page.getByText("预览模式", { exact: true }).waitFor();
   }
   const suite = "/create/suite";
@@ -118,8 +120,9 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
     const loginLink = page.locator(".guest-preview-page").getByRole("link", { name: "前往登录" });
     await loginLink.waitFor();
     assert.equal(await loginLink.getAttribute("href"), "/login?next=" + encodeURIComponent(path));
-    assert.deepEqual(await page.locator(".pa-rail-item").allInnerTexts(), standardNav);
+    assert.deepEqual(await page.locator("[aria-label=主导航] a").allInnerTexts(), standardNav);
   }
+  const guestHome = watchDesktop(page);
   const drafts = [
     ["/", "新品商品信息输入", "选择供应商参考图"],
     ["/create/aplus", "商品卖点与生成要求", "上传商品原图"],
@@ -130,18 +133,22 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
     await goto(path);
     if (path === "/create/viral-video") await button(page, "陈默").waitFor();
     await page.getByLabel(label).fill("注册前草稿 " + path);
-    await page.getByLabel(upload, { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+    await page.getByLabel(upload, { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
     await image.waitFor();
     await page.reload();
     await image.waitFor();
     assert.equal(await page.getByLabel(label).inputValue(), "注册前草稿 " + path);
+    if (path === "/") {
+      await guestHome.check("guest", page.getByLabel(label), image, button(page, "开始建档"), button(page, "添加附件"));
+      guestHome.stop();
+    }
   }
   await goto(suite);
   await page.getByText("预览模式", { exact: true }).waitFor();
   await page.getByLabel("平台", { exact: true }).selectOption({ label: "Amazon" });
   const input = "1. 产品名称：随行杯\n2. 核心卖点：轻便保温，适合办公室使用";
   await brief.fill(input);
-  await page.getByLabel("上传商品原图").setInputFiles("public/assets/gan65-product.jpg");
+  await page.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
   await image.waitFor();
   await page.reload();
   await image.waitFor();
@@ -163,7 +170,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await image.waitFor();
   assert.equal(await brief.inputValue(), input);
   assertNoGeneration();
-  assert.deepEqual(await page.locator(".pa-rail-item").allInnerTexts(), standardNav);
+  assert.deepEqual(await page.locator("[aria-label=主导航] a").allInnerTexts(), standardNav);
   for (const [path, label] of drafts) {
     await goto(path);
     await image.waitFor();
@@ -192,13 +199,18 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await resultImage.waitFor();
   await resultImage.evaluate(img => img.decode());
   assert.ok(gateway.calls.includes("/v1/images/edits"));
+  const home = watchDesktop(page);
   await goto("/");
+  await home.check("signed-in", page.getByLabel("新品商品信息输入"), image, button(page, "开始建档"));
   await page.getByLabel("新品商品信息输入").fill("随行杯 A，500ml 不锈钢保温杯，适合通勤，包装内一只杯子。");
   await button(page, "开始建档").click();
+  await home.check("conversation", page.getByLabel("补充商品信息输入框"), button(page, "保存到商品库"),
+    page.getByLabel("商品名称", { exact: true }), button(page, "添加附件"));
   await button(page, "保存到商品库").click();
   await page.getByText("商品信息卡「" + productName + "」已保存到商品库").waitFor();
+  home.stop();
   await goto("/assets");
-  await page.locator(".style-card").first().waitFor();
+  await page.getByRole("article").first().waitFor();
   await goto("/create/replica");
   const draft = page.getByLabel("统一复刻要求");
   await draft.fill("A 的私有草稿");
@@ -237,7 +249,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await goto("/create/replica");
   assert.equal(await draft.inputValue(), "A 的私有草稿");
   await button(page, "user_a").click();
-  await button(page, "修改密码").click();
+  await page.getByRole("menuitem", { name: "修改密码", exact: true }).click();
   const change = page.getByRole("dialog");
   await field(change, "currentPassword").fill(password);
   await verifyOtp(change, "change_password", email("user_a"));
@@ -270,7 +282,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await goto("/login", admin);
   await login(admin, "admin", "woshisheng_666");
   await button(admin, "admin").waitFor();
-  assert.deepEqual(await admin.locator(".pa-rail-item").allInnerTexts(), ["首页", "创建", "商品库", "图片库", "模板库", "配置", "用户"]);
+  assert.deepEqual(await admin.locator("[aria-label=主导航] a").allInnerTexts(), ["首页", "创建", "商品库", "图片库", "模板库", "配置", "用户"]);
   await createAdminAssets(admin, url);
   await goto("/products", admin);
   await admin.locator("[data-product-card-id]").filter({ hasText: "管理员商品" }).waitFor();
@@ -278,15 +290,16 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await goto("/assets", admin);
   await admin.getByLabel("全部状态").check();
   await admin.getByLabel("选择 管理员参考图").waitFor();
-  assert.equal(await admin.locator(".style-card").count(), 1);
+  assert.equal(await admin.getByRole("article").count(), 1);
   await goto("/admin/users", admin);
   const self = admin.getByRole("row").filter({ hasText: "@admin" });
   for (const action of ["禁用", "强制下线", "删除"]) assert.ok(await button(self, action).isDisabled());
   const row = admin.getByRole("row").filter({ hasText: "@user_a" });
   await row.getByText("商品卡 1 · 批次 1").waitFor();
   const dialog = admin.getByRole("dialog");
+  const confirmation = admin.getByRole("alertdialog");
   await button(row, "禁用").click();
-  await button(dialog, "确认禁用").click();
+  await button(confirmation, "确认禁用").click();
   await button(row, "启用").waitFor();
   const kicked = page.waitForResponse(r => r.url().includes("/api/suites/feed") && r.status() === 401);
   await button(page, "生成记录").click();
@@ -295,14 +308,14 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await login(page, email("user_a"), "recovered-secret");
   await page.getByRole("alert").filter({ hasText: /已被管理员禁用/ }).waitFor();
   await button(row, "启用").click();
-  await button(dialog, "确认启用").click();
+  await button(confirmation, "确认启用").click();
   await button(row, "重置密码").click();
   await button(dialog, "确认重置密码").click();
   assert.match(await dialog.locator("output").innerText(), /^[a-zA-Z0-9]{12}$/);
   await button(dialog, "完成").click();
   await button(row, "删除").click();
-  await dialog.getByLabel("输入用户名确认删除").fill("user_a");
-  await button(dialog, "确认删除").click();
+  await confirmation.getByLabel("输入用户名确认删除").fill("user_a");
+  await button(confirmation, "确认删除").click();
   await button(admin, "已删除归档").click();
   await row.getByText("已删除", { exact: true }).waitFor();
   for (const [username, address, expected] of [

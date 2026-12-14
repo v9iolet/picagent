@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { PURE_WHITE_MAIN_IMAGE_REQUIREMENTS } from "../shared/platform-main-background.js";
-import { applyStyleOverrideToPrompt } from "../shared/workbench-delivery.js";
+import { PURE_WHITE_MAIN_IMAGE_REQUIREMENTS } from "@picagent/shared/platform-main-background";
+import { applyStyleOverrideToPrompt } from "@picagent/shared/workbench-delivery";
 import {
-  buildProviderImagePrompt,
+  buildProviderImagePrompt, buildSuiteMultiImageRolePrefix, stripSuiteMultiImageRolePrefix,
   composeSuiteTaskPrompt,
   materializeCategoryPlanItems,
-} from "../server/suite-task-prompt.js";
-import type { CategoryPromptRequest, PlanSnapshot } from "../server/types.js";
+} from "@picagent/core/suite-task-prompt";
+import type { CategoryPromptRequest, PlanSnapshot } from "@picagent/core/types";
 
 test("buildProviderImagePrompt strips safety/fact/non-white platform boilerplate while preserving positive directives", () => {
   const detailFinal = composeSuiteTaskPrompt({
@@ -226,4 +226,28 @@ test("materializeCategoryPlanItems avoids dumping 1600-char human_supplement and
   const factLine = materialItem.prompt.split("\n").find((line) => line.startsWith("商品事实约束："))!;
   assert.ok(factLine.length <= "商品事实约束：".length + 160);
   assert.ok(factLine.endsWith("…"));
+});
+
+test("套图多图角色说明兼容自由提示词、单图及纯白主图，重绘只移除角色行", () => {
+  const pair = "参考图角色说明：第1张图为商品主展示视角与主体基准，第2张图仅作同一商品的背面/侧面/接口/线材等结构补充参考；整张图只生成一件该商品，不得复制辅助图的拍摄朝向或背景。";
+  const triple = pair.replace("第2张图", "第2–3张图");
+  for (const count of [0, 1]) {
+    assert.equal(buildSuiteMultiImageRolePrefix(count), "");
+    assert.equal(buildProviderImagePrompt(" 商品正面 ", { referenceImageCount: count }), "商品正面");
+  }
+  assert.equal(buildSuiteMultiImageRolePrefix(2), pair);
+  assert.equal(buildSuiteMultiImageRolePrefix(3), triple);
+  const free = buildProviderImagePrompt("商品正面", { referenceImageCount: 2 });
+  assert.equal(free, `${pair}\n商品正面`);
+  assert.equal(buildProviderImagePrompt(free, { referenceImageCount: 2 }), free);
+  assert.equal(stripSuiteMultiImageRolePrefix(free), "商品正面");
+  assert.equal(stripSuiteMultiImageRolePrefix(pair), "");
+  assert.equal(stripSuiteMultiImageRolePrefix("正文\n" + free), "正文\n" + free);
+  const main = composeSuiteTaskPrompt({ globalStyleCard: { promptPrefix: "暖光" }, categoryPrompt: "商品正面" });
+  const plain = buildProviderImagePrompt(main, { pureWhiteMain: true });
+  assert.equal(buildProviderImagePrompt(main, { pureWhiteMain: true, referenceImageCount: 1 }), plain);
+  const multi = buildProviderImagePrompt(main, { pureWhiteMain: true, referenceImageCount: 3 });
+  assert.equal(multi, [PURE_WHITE_MAIN_IMAGE_REQUIREMENTS, triple, "全局风格卡：暖光", "商品正面"].join("\n"));
+  assert.equal(stripSuiteMultiImageRolePrefix(multi), plain);
+  assert.equal(buildProviderImagePrompt("商品正面", { pureWhiteMain: true, referenceImageCount: 2 }), PURE_WHITE_MAIN_IMAGE_REQUIREMENTS + "\n" + free);
 });

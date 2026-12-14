@@ -1,0 +1,14 @@
+{
+  "name": "@picagent/worker",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@picagent/core": "workspace:*",
+    "@picagent/shared": "workspace:*",
+    "pg": "8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.2.0",
+    "@types/pg": "8.23.1"
+  }
+}

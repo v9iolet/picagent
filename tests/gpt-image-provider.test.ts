@@ -6,9 +6,9 @@ import sharp from "sharp";
 import { randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
-import { GptImageProvider } from "../server/providers/gpt-image-provider.js";
-import { createImageUrlDispatcher, downloadImageUrl } from "../server/providers/download-image-url.js";
-import type { ImageEditRequest } from "../server/types.js";
+import { GptImageProvider } from "@picagent/core/providers/gpt-image-provider";
+import { createImageUrlDispatcher, downloadImageUrl } from "@picagent/core/providers/download-image-url";
+import type { ImageEditRequest } from "@picagent/core/types";
 
 const request = (requestId: string): ImageEditRequest => ({ requestId, endpoint: "/v1/images/edits", image: Buffer.from("source"), imageMimeType: "image/png", imageFilename: "source.png", model: "gpt-image-2", prompt: "保留商品", size: "2048x3072", quality: "medium", n: 1, responseFormat: "b64_json" });
 
@@ -44,7 +44,7 @@ test("provider maps conservative size errors, bounds response reads, and redacts
 test("unrelated client errors and server failures retain the generic provider error", async (t) => {
   for (const [status, body] of [[401, "invalid credential"], [429, "rate limit"], [500, "resolution service down"]] as const) {
     t.mock.method(globalThis, "fetch", async () => new Response(body, { status }));
-    await assert.rejects(new GptImageProvider("https://example.test/v1", "test-key").edit(request("generic-error-" + randomUUID())), { message: "IMAGE_PROVIDER_FAILED" });
+    await assert.rejects(new GptImageProvider("https://example.test/v1", "test-key").edit(request("generic-error-" + randomUUID())), { message: "IMAGE_PROVIDER_FAILED", httpStatus: status });
     t.mock.restoreAll();
   }
 });

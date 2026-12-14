@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import sharp from "sharp";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import type { PlanSnapshot } from "../server/types.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import type { PlanSnapshot } from "@picagent/core/types";
 
 async function fixture() {
   const repository = new MemorySuiteRepository(); const storage = new MemoryStorage(); const plans = new MemoryPlanRepository(); const tasks = new MemoryTaskRepository(); const providerInputs: Buffer[] = [];

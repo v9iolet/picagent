@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { createSuiteStudioApp } from "../server/app.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import type { SuitePipelinePhase, SuitePipelineRun } from "../server/types.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import type { SuitePipelinePhase, SuitePipelineRun } from "@picagent/core/types";
 
 function fixture() {
   const repository = new MemorySuiteRepository();
@@ -629,7 +629,7 @@ test("GET /api/suites/feed batches preview version lookup once per page and skip
 });
 
 test("033 migration SQL creates task_result_slots(task_id) index safely and idempotently", async () => {
-  const sql = await readFile("db/migrations/033_task_result_slots_task_id_index.sql", "utf8");
+  const sql = await readFile(new URL("../db/migrations/033_task_result_slots_task_id_index.sql", import.meta.url), "utf8");
   assert.doesNotMatch(
     sql,
     /\bpublic\b"?\s*\.|\b(?:COMMIT|ROLLBACK|ABORT|END\s+(?:TRANSACTION|WORK)|SET\s+(?:LOCAL\s+|SESSION\s+)?search_path)\b|(?:^|;)\s*END\s*;/i,
@@ -638,7 +638,7 @@ test("033 migration SQL creates task_result_slots(task_id) index safely and idem
 });
 
 test("031 migration SQL defines replica tables, columns, and extended CHECK constraints safely", async () => {
-  const sql = await readFile("db/migrations/031_product_replica.sql", "utf8");
+  const sql = await readFile(new URL("../db/migrations/031_product_replica.sql", import.meta.url), "utf8");
   assert.doesNotMatch(
     sql,
     /\bpublic\b"?\s*\.|\b(?:COMMIT|ROLLBACK|ABORT|END\s+(?:TRANSACTION|WORK)|SET\s+(?:LOCAL\s+|SESSION\s+)?search_path)\b|(?:^|;)\s*END\s*;/i,

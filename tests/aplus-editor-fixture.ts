@@ -1,7 +1,7 @@
-import { imageEditProductInputs, type ImageSource, type MemoryImageEditorRepository } from "../server/image-editor.js";
-import type { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import type { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import type { MemoryStorage } from "../server/storage/memory-storage.js";
+import { imageEditProductInputs, type ImageSource, type MemoryImageEditorRepository } from "@picagent/core/image-editor";
+import type { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import type { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import type { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 export function makeAplusEditorSourceResolver(
   suites: MemorySuiteRepository,

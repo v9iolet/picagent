@@ -1,0 +1,11 @@
+packages:
+  - apps/*
+  - packages/*
+
+allowBuilds:
+  esbuild: true
+  sharp: true
+  msgpackr-extract: false
+
+patchedDependencies:
+  '@fastify/busboy@3.2.7': apps/api/patches/@fastify__busboy@3.2.7.patch

@@ -1,3 +1,5 @@
+import { createRoleSessions } from "./role-sessions-fixture.js";
+import type { ViralVersion } from "@picagent/core/repositories/viral-video-repository";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -5,25 +7,25 @@ import { buffer } from "node:stream/consumers";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import sharp from "sharp";
-import { createSuiteStudioApp } from "../server/app.js";
-import { dataOf, type AppResponse } from "../server/api-response.js";
-import { loadServerConfig } from "../server/config.js";
-import { VideoProviderError } from "../server/providers/video-protocol.js";
-import { defaultVideoOptions } from "../shared/model-settings.js";
-import { ModelSettings, type ModelSettingsState } from "../server/model-settings.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { emptyProductCardFields } from "../shared/product-card.js";
-import { MemoryProductCardRepository } from "../server/repositories/memory-product-card-repository.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { waitUntil } from "../server/suite-pipeline.js";
-import type { PlanLlmInput, VideoProvider, VideoSubmitRequest } from "../server/types.js";
-import { creatorSeeds } from "../server/viral-video/creator-seeds.js";
-import { builtinHooks } from "../server/viral-video/hook-seeds.js";
-import { readZipEntries } from "../server/zip.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { dataOf, type AppResponse } from "@picagent/core/api-response";
+import { loadServerConfig } from "@picagent/core/config";
+import { VideoProviderError } from "@picagent/core/providers/video-protocol";
+import { defaultVideoOptions } from "@picagent/shared/model-settings";
+import { ModelSettings, type ModelSettingsState } from "@picagent/core/model-settings";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { emptyProductCardFields } from "@picagent/shared/product-card";
+import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { waitUntil } from "./wait-until.js";
+import type { PlanLlmInput, VideoProvider, VideoSubmitRequest } from "@picagent/core/types";
+import { creatorSeeds } from "@picagent/core/viral-video/creator-seeds";
+import { builtinHooks } from "@picagent/core/viral-video/hook-seeds";
+import { readZipEntries } from "@picagent/core/zip";
 
 const path = "/api/viral-video";
 const png = await sharp({create: {width: 48, height: 32, channels: 3, background: "orange"}}).png().toBuffer();
@@ -68,7 +70,7 @@ async function fixture(count = 1, publicMedia = false, timeout = 3000) {
     async downloadVideo({providerTaskId}) { return {bytes: Buffer.from("video-" + providerTaskId), mimeType:"video/mp4"}; },
   };
   const deps = { productCardRepository: new MemoryProductCardRepository(), repository: new MemorySuiteRepository(), storage: new MemoryStorage(publicMedia), pipelineRepository: new MemoryPipelineRepository(),
-    viralVideoRepository: repo, modelSettings, promptRepository, videoProvider: provider, videoPollIntervalMs: 5, videoTaskTimeoutMs: timeout,
+    viralVideoRepository: repo, modelSettings, promptRepository, videoProvider: provider, imageRetryDelayMs: 5, videoPollIntervalMs: 5, videoTaskTimeoutMs: timeout,
     llmClient: {provider:"offline",model:"offline",isFake:true, async generatePlan(input: PlanLlmInput) {
       scripts.push(input);
       return controls.invalidPlan ? "invalid" : {schemaVersion:"viral-video-plan-v1",batchTitle:"编剧批次",items:Array.from({length:count}, (_,slotIndex) =>
@@ -198,7 +200,7 @@ test("新增系统达人的肖像随批次提交到视频模型", async t => {
   const creator = creatorSeeds.at(-1)!;
   const { suiteId } = data<{ suiteId: string }>(await f.post({ creatorId: creator.id }), 201);
   await f.until(suiteId, "completed");
-  const portrait = await readFile("public" + creator.externalImageUrl);
+  const portrait = await readFile("apps/web/public" + creator.externalImageUrl);
   assert.equal(f.submits[0].images[1], "data:image/webp;base64," + portrait.toString("base64"));
 });
 
@@ -515,4 +517,140 @@ test("轮询配置允许正整数和留空，并标明无效的环境变量", t 
     }
     delete process.env[key];
   }
+});
+
+test("受理后数据库连续写入失败，重试从回执恢复，不重新提交", async t => {
+  const f = await fixture();
+  t.after(() => f.app.dispose());
+  let attempts = 0, reads = 0;
+  const get = f.deps.storage.get.bind(f.deps.storage);
+  t.mock.method(f.deps.storage, "get", async (key: string) => {
+    if (key.endsWith(".submission.json") && ++reads === 1) throw new Error("OBJECT_READ_FAILED");
+    return get(key);
+  });
+  const mark = f.repo.markSubmitted.bind(f.repo);
+  t.mock.method(f.repo, "markSubmitted", async v => {
+    if (++attempts <= 4) throw new Error("offline database");
+    await mark(v);
+  });
+  const { suiteId } = data<{ suiteId: string }>(await f.post(), 201);
+  await f.until(suiteId, "completed");
+  assert.deepEqual([attempts, reads, f.submits.length, f.queries.length], [5, 2, 1, 1]);
+  assert.ok(!f.deps.storage.keys().some(key => key.endsWith(".submission.json")));
+});
+
+test("版本刷新与定时查询共用互斥保护，同步返回最新状态且只下载一次", async t => {
+  const f = await fixture();
+  const app = createSuiteStudioApp({ ...f.deps, videoPollIntervalMs: 180 });
+  t.after(() => app.dispose());
+  const { suiteId } = data<{ suiteId: string }>(await app.request("POST", path, { body: form }), 201);
+  const [v] = await waitUntil(() => f.repo.listInFlightVersions(f.deps.repository), rows => rows.length === 1, 2000);
+  const download = t.mock.method(f.deps.videoProvider, "downloadVideo", async () => {
+    await app.resumeInFlightViralVideoTasks();
+    await delay(240);
+    return { bytes: Buffer.from("video"), mimeType: "video/mp4" };
+  });
+  const url = path + "/" + suiteId + "/versions/" + v.id + "/sync";
+  const results = await Promise.all([app.request("POST", url), app.request("POST", url)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  assert.equal(data<{ status: string }>(results.find(r => r.status === 200)!, 200).status, "completed");
+  assert.equal((await app.request("POST", url)).status, 200);
+  assert.deepEqual([f.queries.length, download.mock.callCount(), f.submits.length], [1, 1, 1]);
+});
+
+test("版本同步拒绝只有空白字符的上游任务 ID", async t => {
+  const f = await fixture();
+  t.after(() => f.app.dispose());
+  const { suiteId } = data<{ suiteId: string }>(await f.post(), 201);
+  await f.until(suiteId, "completed");
+  const [task] = await f.repo.listTasks(suiteId);
+  const [v] = await f.repo.listVersions(task.id);
+  t.mock.method(f.repo, "listVersions", async () => [{ ...v, providerTaskId: "   " }]);
+  const response = await f.app.request("POST", path + "/" + suiteId + "/versions/" + v.id + "/sync");
+  assert.equal(response.status, 409);
+  assert.equal(f.queries.length, 1);
+});
+
+test("批次重试失败视频只为可重试卡创建新渠道 v2，跳过成功、在途与提交结果未知的任务", async t => {
+  const f = await fixture(4);
+  t.after(() => f.app.dispose());
+  const submit = f.deps.videoProvider.submitTask;
+  f.deps.videoProvider.submitTask = async request => {
+    if (request.prompt.endsWith("0")) return submit(request);
+    if (request.prompt.endsWith("1")) throw new VideoProviderError("VIDEO_SUBMISSION_UNKNOWN", "结果未知");
+    throw new Error("离线提交失败");
+  };
+  const { suiteId } = data<{ suiteId: string }>(await f.post(), 201);
+  await f.until(suiteId, "partial_failed");
+  const url = path + "/" + suiteId + "/retry-failed";
+  const retry = () => f.app.request("POST", url);
+  const { service, reader } = await createRoleSessions();
+  const foreign = createSuiteStudioApp({ ...f.deps, authService: service });
+  t.after(() => foreign.dispose());
+  assert.equal((await foreign.request("POST", url, { headers: reader })).status, 404);
+  f.settings.preferences.video = null;
+  assert.equal((await retry()).status, 503);
+  f.settings.preferences.video = { channelId: "local", modelId: "seedance" };
+  assert.equal((await retry()).status, 400);
+  f.settings.channels.push({ ...f.settings.channels[0], id: "new", name: "新渠道" });
+  f.settings.preferences.video = { channelId: "new", modelId: "minimax-h3" };
+  f.deps.videoProvider.submitTask = submit;
+  f.controls.pending = true;
+  const result = data<{ retriedCount: number; skippedUnknownCount: number; versions: ViralVersion[] }>(await retry(), 202);
+  assert.deepEqual([result.retriedCount, result.skippedUnknownCount, result.versions.length], [2, 1, 2]);
+  assert.ok(result.versions.every(v => v.versionNo === 2 && v.status === "pending" && v.channelSnapshot?.channelId === "new"));
+  assert.equal((await retry()).status, 409);
+  f.controls.pending = false;
+  await f.until(suiteId, "partial_failed");
+  for (const task of await f.repo.listTasks(suiteId)) {
+    const versions = await f.repo.listVersions(task.id);
+    const [first, second] = versions;
+    if (first.status === "completed" || first.errorCode === "VIDEO_SUBMISSION_UNKNOWN") assert.equal(versions.length, 1);
+    else {
+      assert.equal(second.status, "completed");
+      for (const key of ["videoPrompt", "inputSnapshot", "promptTemplateSnapshot", "durationSeconds", "aspectRatio", "resolution"] as const)
+        assert.deepEqual(second[key], first[key]);
+    }
+  }
+  assert.equal(f.scripts.length, 1);
+  assert.deepEqual(f.submits.map(req => req.channel.source.channelId), ["local", "new", "new"]);
+  const unknown = await retry();
+  assert.equal(unknown.status, 409);
+  assert.equal((unknown.body as any).error.code, "VIDEO_SUBMISSION_UNKNOWN");
+});
+
+test("批次重试失败视频拒绝编剧阶段和已完成批次", async t => {
+  const f = await fixture();
+  t.after(() => f.app.dispose());
+  f.controls.invalidPlan = true;
+  const { suiteId } = data<{ suiteId: string }>(await f.post(), 201);
+  const url = path + "/" + suiteId;
+  for (const status of ["failed", "completed"]) {
+    await f.until(suiteId, status);
+    const response = await f.app.request("POST", url + "/retry-failed");
+    assert.equal(response.status, 409);
+    assert.equal((response.body as any).error.code, "INVALID_VIDEO_RETRY");
+    if (status === "failed") {
+      f.controls.invalidPlan = false;
+      assert.equal((await f.app.request("POST", url + "/retry-script")).status, 202);
+    }
+  }
+});
+
+test("整个批次提交结果未知时，一键重试返回 409 且不重复提交", async t => {
+  const f = await fixture(2);
+  t.after(() => f.app.dispose());
+  let submissions = 0;
+  f.deps.videoProvider.submitTask = async () => {
+    submissions++;
+    throw new VideoProviderError("VIDEO_SUBMISSION_UNKNOWN", "提交结果未知");
+  };
+  const { suiteId } = data<{ suiteId: string }>(await f.post(), 201);
+  await f.until(suiteId, "failed");
+  const response = await f.app.request("POST", path + "/" + suiteId + "/retry-failed");
+  assert.equal(response.status, 409);
+  assert.ok("error" in response.body);
+  assert.equal(response.body.error.code, "VIDEO_SUBMISSION_UNKNOWN");
+  assert.equal(submissions, 2);
+  for (const task of await f.repo.listTasks(suiteId)) assert.equal((await f.repo.listVersions(task.id)).length, 1);
 });

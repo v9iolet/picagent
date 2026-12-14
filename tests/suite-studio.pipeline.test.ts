@@ -1,26 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { createSuiteStudioApp } from "../server/app.js";
-import type { AuthService } from "../server/auth/auth-service.js";
-import { getCurrentActor, runWithOwnerUserId, type RequestActor } from "../server/auth/request-actor.js";
+import { ModelSettings, type ModelSettingsState } from "@picagent/core/model-settings";
+import { GptImageProvider } from "@picagent/core/providers/gpt-image-provider";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { InlineTestQueueAdapter } from "@picagent/core/queue/inline";
+import type { AuthService } from "@picagent/core/auth/auth-service";
+import { getCurrentActor, runWithOwnerUserId, type RequestActor } from "@picagent/core/auth/request-actor";
 import { createRoleSessions } from "./role-sessions-fixture.js";
-import { waitUntil } from "../server/suite-pipeline.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryCategoryPromptRepository } from "../server/repositories/memory-category-prompt-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
+import { waitUntil } from "./wait-until.js";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryCategoryPromptRepository } from "@picagent/core/repositories/memory-category-prompt-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 import pg from "pg";
-import { PostgresPipelineRepository } from "../server/repositories/postgres-pipeline-repository.js";
-import { readZipEntries } from "../server/zip.js";
-import type { AppResponse, SuiteStudioApp } from "../server/app.js";
-import type { CategoryPromptLlmInput, PlanLlmInput, SuitePipelineRun } from "../server/types.js";
+import { PostgresPipelineRepository } from "@picagent/core/repositories/postgres-pipeline-repository";
+import { readZipEntries } from "@picagent/core/zip";
+import type { AppResponse, SuiteStudioApp } from "@picagent/api/app";
+import type { VisualQcLlmInput, CategoryPromptLlmInput, ImageEditRequest, PlanLlmInput, SuitePipelineRun } from "@picagent/core/types";
 
 const originalFact = "轻量化铝合金机身";
 const addedFact = "支持 IP67 防水";
@@ -29,9 +32,11 @@ const twoCards = { ...oneCard, counts: { ...oneCard.counts, selling_points: 1 } 
 
 
 async function pipelineFixture(options: {
+  modelSettings?: ModelSettings;
   missingFacts?: boolean;
   maxMissingFacts?: boolean;
   providerFails?: boolean;
+  inspectGeneratedImage?: (input: VisualQcLlmInput) => Promise<unknown>;
   beforeImage?: (call: number) => Promise<void>;
   providerEdit?: (call: number, defaultResult: { bytes: Buffer; mimeType: string }) => Promise<{ bytes: Buffer; mimeType: string }>;
   imageGenerationConcurrency?: number;
@@ -41,6 +46,8 @@ async function pipelineFixture(options: {
   beforePlan?: (input: PlanLlmInput) => void;
   publishCategoryTemplate?: boolean;
   imageCount?: number;
+  multiReference?: boolean;
+  supportsMultipleImages?: boolean;
   materialCount?: number;
   legacyVisualInputs?: "both" | "structure";
 } = {}) {
@@ -50,7 +57,7 @@ async function pipelineFixture(options: {
   for (const name of [
     options.structureTemplate ?? "general-structure-plan-groups.md",
     ...(options.publishCategoryTemplate === false ? [] : ["general-category-prompt-groups.md"]),
-    "general-base-refine.md",
+    "general-base-refine.md", "general-listing-copy.md",
   ]) {
     const record = parseNormalizedPromptMarkdown(await readFile(new URL(`../prompt/normalized/${name}`, import.meta.url), "utf8"), name);
     if (options.legacyVisualInputs === "both" || (options.legacyVisualInputs === "structure" && record.stage === "structure_plan")) {
@@ -72,18 +79,21 @@ async function pipelineFixture(options: {
   }
   const pipeline = new MemoryPipelineRepository();
   let providerFails = Boolean(options.providerFails);
+  const imageRequests: ImageEditRequest[] = [];
   let providerCalls = 0;
   const planRepository = new MemoryPlanRepository();
   const categoryPromptRepository = new MemoryCategoryPromptRepository();
   const taskRepository = new MemoryTaskRepository();
   const supplements: string[] = [];
-  let categoryCalls = 0;
-  const createApp = (authService?: AuthService) => createSuiteStudioApp({
+  let categoryCalls = 0, listingCalls = 0;
+  const createApp = (authService?: AuthService, modelSettings = options.modelSettings) => createSuiteStudioApp({
+    modelSettings,
     authService, repository, storage, pipelineRepository: pipeline, promptRepository: prompts,
     planRepository, categoryPromptRepository, taskRepository,
     imageGenerationConcurrency: options.imageGenerationConcurrency,
     imageRetryDelayMs: options.imageRetryDelayMs ?? 0,
-    provider: { async edit() {
+    provider: { supportsMultipleImages: options.supportsMultipleImages, async edit(request) {
+      imageRequests.push(request);
       providerCalls += 1;
       if (options.providerEdit) return options.providerEdit(providerCalls, { bytes, mimeType: "image/png" });
       await options.beforeImage?.(providerCalls);
@@ -94,24 +104,35 @@ async function pipelineFixture(options: {
       find: async (value) => ({
         code: value, name: value, marketScope: value === "eBay" ? "overseas" : "domestic",
         mainImageBackground: value === "Amazon" ? "pure_white_required" : "white_preferred",
+        listingCopyRules: { titleMaxLength: 80, maxBulletPoints: 5, supportsSearchTerms: false, forbiddenWords: [] },
         mainImageStrategy: "", galleryStrategy: "", textStrategy: "", modelStrategy: "", sourceNote: "", sortOrder: 1,
       }),
       listEnabled: async () => [],
     },
     llmClient: {
       provider: "fake", model: "fake", isFake: true,
+      inspectGeneratedImage: options.inspectGeneratedImage,
       async generatePlan(input) {
+        if (input.flow === "listing-copy") {
+          listingCalls++;
+          return { schemaVersion: "listing-copy-v1", title: "杯子", description: "", bulletPoints: [], missingFacts: [] };
+        }
         options.beforePlan?.(input);
         const supplement = String(input.dynamicInput.human_supplement ?? "");
         supplements.push(supplement);
         const missing = options.missingFacts && ![originalFact, addedFact].every((fact) => supplement.includes(fact));
         const imageId = input.inputImageIds[0];
+        const sourceImageIds = options.multiReference ? input.inputImageIds : [imageId];
         const groups = input.dynamicInput.category_groups ? JSON.parse(String(input.dynamicInput.category_groups)) : null;
         const details = groups?.selling_points.count ?? 0;
         const materialCount = options.materialCount ?? 0;
         return {
           schemaVersion: "suite-structure-plan-v2", status: missing ? "NEEDS_HUMAN_INPUT" : "READY_FOR_REVIEW",
-          mainAllocation: { category: "main", count: Number(input.dynamicInput.main_image_count), reason: "主图", sourceImageIds: [imageId], factRefs: [], missingFacts: [] },
+          ...(options.multiReference && { productTopology: {
+            imageRoles: sourceImageIds.map(id => ({ imageId: id, view: id === imageId ? "正面" : "细节", isHeroCandidate: id === imageId })),
+            structuralAnchors: ["接口在背面"],
+          } }),
+          mainAllocation: { category: "main", count: Number(input.dynamicInput.main_image_count), reason: "主图", sourceImageIds, factRefs: [], missingFacts: [] },
           detailImageCount: details,
           categoryAllocations: ["feature_benefit", "material_detail", "lifestyle_use", "comparison", "size_scale", "appearance_angles", "included_items", "compatibility_application", "variant_bundle", "packaging_unboxing", "care_instruction"].map((category) => ({
             category, requirement: "optional", count: category === "feature_benefit" ? details - materialCount : category === "material_detail" ? materialCount : 0, reason: "", sourceImageIds: [imageId], factRefs: [],
@@ -127,7 +148,7 @@ async function pipelineFixture(options: {
           schemaVersion: "suite-category-prompt-v1", category: input.categoryCode,
           items: Array.from({ length: input.requestedCount }, (_, index) => ({
             stableId: `${input.categoryCode}-${index}`, category: input.categoryCode, title: "图片", purpose: "展示商品",
-            referenceImageIds: [input.inputImageIds[0]], factRefs: [], prompt: "生成", allowsTextOverlay: "no", textContent: [], aspectRatio: "1:1", suggestedParams: {},
+            referenceImageIds: input.inputImageIds, factRefs: [], prompt: "生成", allowsTextOverlay: "no", textContent: [], aspectRatio: "1:1", suggestedParams: {},
           })),
         };
       },
@@ -135,8 +156,8 @@ async function pipelineFixture(options: {
   });
   return {
     app: createApp(), newApp: createApp, repository, pipeline, suite, inputId: imageIds[0], imageIds, taskRepository, categoryPromptRepository, planRepository, prompts, storage,
-    supplements, planCallCount: () => supplements.length, categoryPromptCallCount: () => categoryCalls,
-    providerCallCount: () => providerCalls, setProviderFails: (value: boolean) => { providerFails = value; },
+    listingCalls: () => listingCalls, supplements, planCallCount: () => supplements.length, categoryPromptCallCount: () => categoryCalls,
+    imageRequests, providerCallCount: () => providerCalls, setProviderFails: (value: boolean) => { providerFails = value; },
   };
 }
 
@@ -547,6 +568,80 @@ test("max group can generate fewer images and studio state reports missing reaso
   assert.ok((state.body as any).data.planning.notGeneratedReasons.some((item: any) => item.category === "comparison" && item.reasons.includes("缺少对比事实")));
 });
 
+test("套图生图 Flow 遇 ECONNRESET 后标记中断，手动恢复用新批次出图", async t => {
+  const f = await pipelineFixture();
+  t.after(() => f.app.dispose());
+  const submission = t.mock.method(InlineTestQueueAdapter.prototype, "enqueueFlow", async () => {
+    throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+  });
+  assert.equal((await start(f.app, f.suite.id, "flow-reset", twoCards)).status, 202);
+  const failed = await waitPipeline(f.app, f.suite.id, ["failed"]);
+  assert.equal(failed.errorCode, "PIPELINE_INTERRUPTED");
+  assert.equal(failed.currentPhase, "image_generating");
+  assert.equal(f.providerCallCount(), 0);
+  const [batch] = await f.taskRepository.listBatches(f.suite.id);
+  assert.equal(batch.status, "failed");
+  for (const id of batch.taskIds) {
+    const { attempts } = await f.taskRepository.listTaskVersions(id);
+    assert.deepEqual(attempts.map(a => [a.status, a.errorCode]), [["failed", "PIPELINE_INTERRUPTED"]]);
+  }
+  submission.mock.restore();
+  assert.equal((await resume(f.app, f.suite.id, "resume_after_interrupt", "resume-flow")).status, 202);
+  const completed = await waitPipeline(f.app, f.suite.id, ["completed"]);
+  assert.equal(completed.resumeCount, 1);
+  assert.equal(f.planCallCount(), 1);
+  assert.equal(f.providerCallCount(), 2);
+  const batches = await f.taskRepository.listBatches(f.suite.id);
+  assert.deepEqual(Object.fromEntries(batches.map(b => [b.idempotencyKey, b.status])), {
+    "flow-reset:r0:images": "failed", "flow-reset:r1:images": "completed",
+  });
+});
+
+test("历史精修后的结构规划遇瞬态错误，重试和下游任务沿用冻结的白底图", async t => {
+  const plans: PlanLlmInput[] = [];
+  const categories: CategoryPromptLlmInput[] = [];
+  const f = await pipelineFixture({
+    beforePlan(input) {
+      plans.push(input);
+      if (plans.length === 1) throw new Error("LLM_HTTP_503");
+    },
+    beforeCategory: async (_, input) => { categories.push(input); },
+  });
+  t.after(() => f.app.dispose());
+  await seedLegacyRefinePause(f, "Amazon");
+  assert.equal((await resume(f.app, f.suite.id, "retry_base_refine", "refine")).status, 202);
+  const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
+  const baseId = (await f.repository.getInputImage(f.suite.id, f.inputId))?.currentBaseVersionId;
+  assert.ok(baseId);
+  assert.deepEqual(plans.map(input => input.visionImages?.[0].sourceVersionId), [baseId, baseId]);
+  const snapshot = await f.planRepository.getSnapshot(run.structureSnapshotId);
+  assert.deepEqual(snapshot?.baseVersionIds, [baseId]);
+  assert.notEqual(snapshot?.requestSummary.useOriginalImages, true);
+  assert.deepEqual(categories.map(input => input.visionImages?.[0].sourceVersionId), [baseId]);
+  const { attempts } = await f.taskRepository.listTaskVersions(run.taskIds[0]);
+  assert.equal(attempts[0].sourceBaseVersionId, baseId);
+});
+
+test("failed refinement Flow submission releases every reservation and allows resume", async t => {
+  const fixture = await pipelineFixture({ imageCount: 2 });
+  const { app, suite, repository, imageIds } = fixture;
+  await seedLegacyRefinePause(fixture, "Amazon");
+  const submission = t.mock.method(InlineTestQueueAdapter.prototype, "enqueueFlow", async () => {
+    throw new Error("queue unavailable");
+  });
+  assert.equal((await resume(app, suite.id, "retry_base_refine", "first")).status, 202);
+  assert.equal((await waitPipeline(app, suite.id, ["failed"])).errorCode, "PIPELINE_INTERRUPTED");
+  for (const id of imageIds) {
+    const [attempt] = await repository.listGenerationAttempts(suite.id, id);
+    assert.equal(attempt.status, "failed");
+    assert.equal(attempt.errorCode, "GENERATION_INTERRUPTED");
+  }
+  submission.mock.restore();
+  assert.equal((await resume(app, suite.id, "resume_after_interrupt", "second")).status, 202);
+  await waitPipeline(app, suite.id, ["completed"]);
+  await app.dispose();
+});
+
 test("legacy refinement pauses still allow retries and flexible platforms may skip", async () => {
   const amazon = await pipelineFixture();
   await seedLegacyRefinePause(amazon, "Amazon");
@@ -613,9 +708,8 @@ test("category_prompting restart reuses the confirmed snapshot after an in-fligh
   const fixture = await pipelineFixture({ beforeCategory: async (call) => { if (call === 1) await stopped(); } });
   const { app, suite, categoryPromptRepository } = fixture;
   const readRequests = categoryPromptRepository.listRequests.bind(categoryPromptRepository);
-  const oldPoll = t.mock.method(categoryPromptRepository, "listRequests", stopped);
   assert.equal((await start(app, suite.id, "category-interrupt")).status, 202);
-  await eventually(async () => fixture.categoryPromptCallCount() === 1 && oldPoll.mock.callCount() > 0);
+  await eventually(async () => fixture.categoryPromptCallCount() === 1);
   const run = await markInterrupted(fixture, "category_prompting");
   assert.ok(run.structureSnapshotId);
   assert.equal((await fixture.planRepository.getSnapshot(run.structureSnapshotId))?.confirmationStatus, "confirmed");
@@ -623,7 +717,6 @@ test("category_prompting restart reuses the confirmed snapshot after an in-fligh
   const [pending] = await readRequests(run.structureSnapshotId);
   assert.equal(pending.status, "running");
   await categoryPromptRepository.failRequest(pending.id, "GENERATION_INTERRUPTED", "模拟重启");
-  oldPoll.mock.restore();
   const plans = fixture.planCallCount();
   assert.equal(plans, 1);
   const restarted = fixture.newApp();
@@ -642,11 +735,10 @@ test("image_generating restart completes a partial batch by rendering only the m
     if (call === 2) await secondImage.promise;
   } });
   const { app, suite, taskRepository } = fixture;
-  const oldPoll = t.mock.method(taskRepository, "getBatch", stopped);
   assert.equal((await start(app, suite.id, "image-interrupt", twoCards)).status, 202);
   await eventually(async () => {
     const rows = await taskRepository.listTasks(suite.id);
-    return oldPoll.mock.callCount() > 0 && fixture.providerCallCount() === 2 &&
+    return fixture.providerCallCount() === 2 &&
       rows.length === 2 && rows[0].status === "generated" && rows[1].status === "generating";
   });
   const run = await markInterrupted(fixture, "image_generating");
@@ -659,7 +751,6 @@ test("image_generating restart completes a partial batch by rendering only the m
   assert.deepEqual((await taskRepository.listTaskVersions(second.id)).versions, []);
   secondImage.reject(new Error("provider disconnected"));
   await eventually(async () => (await taskRepository.listBatches(suite.id))[0].status === "partial");
-  oldPoll.mock.restore();
   const plans = fixture.planCallCount(), categories = fixture.categoryPromptCallCount(), images = fixture.providerCallCount();
   assert.equal(plans, 1);
   assert.equal(categories, 2);
@@ -679,6 +770,53 @@ test("image_generating restart completes a partial batch by rendering only the m
   assert.deepEqual(batches.map((batch) => batch.status), ["completed", "partial"]);
   assert.deepEqual(batches[0].taskIds, [second.id]);
 });
+
+for (const status of ["failed", "partial_failed"]) {
+  test(`retry_failed 从 ${status} 原位补图，复用规划、提示词和文案，使用新渠道`, async t => {
+    const settings: ModelSettingsState = {
+      channels: ["old", "new"].map(id => ({
+        id, name: id, protocol: "openai-compatible", apiKey: "test", baseUrl: "https://offline.invalid",
+        models: [{ id, capabilities: ["image"] }],
+      })),
+      preferences: { vision: null, video: null, image: { channelId: "old", modelId: "old" } },
+    };
+    const models: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const bytes = await sharp({ create: { width: 16, height: 16, channels: 3, background: "white" } }).png().toBuffer();
+    t.mock.method(GptImageProvider.prototype, "edit", async ({ model }: { model: string }) => {
+      models.push(model);
+      if (model === "old" && (status === "failed" || models.length > 1)) throw Error("IMAGE_PROVIDER_FAILED");
+      if (model === "new") await gate.promise;
+      return { bytes, mimeType: "image/png" };
+    });
+    const f = await pipelineFixture({ modelSettings: new ModelSettings({ async read() { return settings; }, async update() { throw Error(); } }) });
+    t.after(() => f.app.dispose());
+    const id = f.suite.id;
+    assert.equal((await start(f.app, id, "initial", { ...twoCards, listingCopy: true })).status, 202);
+    const failed = await waitPipeline(f.app, id, [status]);
+    assert.equal(failed.currentPhase, "done");
+    const calls = () => [f.planCallCount(), f.categoryPromptCallCount(), f.listingCalls()];
+    assert.deepEqual(calls(), [1, 2, 1]);
+    const missing = status === "failed" ? 2 : 1;
+    const cards = async () => ((await f.app.request("GET", `/api/suites/${id}/studio-state`)).body as any).data.cards;
+    const oldCards = await cards();
+    settings.preferences.image = { channelId: "new", modelId: "new" };
+    const retry = (key = "retry") => resume(f.app, id, "retry_failed", key);
+    const responses = await Promise.all([retry(), retry()]);
+    for (const r of responses) assert.equal(r.status, 202, JSON.stringify(r.body));
+    assert.equal((responses[0].body as any).data.pipeline.currentPhase, "image_generating");
+    expectError(await retry("other"), 409, "PIPELINE_ACTION_NOT_ALLOWED");
+    gate.resolve();
+    const completed = await waitPipeline(f.app, id, ["completed"]);
+    assert.equal(completed.id, failed.id);
+    assert.equal(completed.resumeCount, 1);
+    assert.equal((await retry()).status, 202);
+    assert.deepEqual(calls(), [1, 2, 1]);
+    assert.deepEqual(models, ["old", "old", ...Array(missing).fill("new")]);
+    assert.equal(oldCards.filter((c: any) => c.errorCode === "TASK_IMAGE_PROVIDER_FAILED" && c.errorMessage === "套图图片生成失败").length, missing);
+    assert.ok((await cards()).every((c: any) => c.previewUrl && c.errorCode === null && c.errorMessage === null));
+  });
+}
 
 test("current task versions distinguish partial from complete image failure and preserve attempt errors", async () => {
   for (const expected of ["partial_failed", "failed"]) {
@@ -1099,3 +1237,301 @@ test("selling-point categories lift main-image text ban on eBay and provider.edi
     assert.doesNotMatch(String(attempts[0].promptSnapshot.providerPrompt), /系统安全约束：/);
   }
 });
+
+test("retry_failed 从规划或品类提示词失败处恢复，复用已确认结构", async t => {
+  for (const phase of ["structure_planning", "category_prompting"]) {
+    let fail = true, plans = 0;
+    const f = await pipelineFixture({
+      beforePlan() {
+        plans++;
+        if (fail && phase === "structure_planning") throw Error("LLM_TIMEOUT");
+      },
+      async beforeCategory() { if (fail) throw Error("LLM_TIMEOUT"); },
+    });
+    t.after(() => f.app.dispose());
+    const id = f.suite.id;
+    await start(f.app, id, "plan");
+    const failed = await waitPipeline(f.app, id, ["failed"]);
+    assert.equal(failed.currentPhase, phase);
+    const previousPlans = plans;
+    fail = false;
+    const r = await resume(f.app, id, "retry_failed", "recover");
+    assert.equal(r.status, 202);
+    assert.equal((r.body as any).data.pipeline.currentPhase, phase);
+    const completed = await waitPipeline(f.app, id, ["completed"]);
+    assert.equal(plans - previousPlans, phase === "category_prompting" ? 0 : 1);
+    if (phase === "category_prompting") assert.equal(completed.structureSnapshotId, failed.structureSnapshotId);
+  }
+});
+
+test("retry_failed 校验所属账号和断点所需模型，归档后不重建任务", async t => {
+  const { service, reader, admin } = await createRoleSessions();
+  const session = await service.authenticateHeaders(reader);
+  assert.ok(session.authenticated);
+  const f = await runWithOwnerUserId(session.user.id, () => pipelineFixture({ providerFails: true }));
+  const app = f.newApp(service);
+  const empty = new ModelSettings({ async read() {
+    return { channels: [], preferences: { image: null, vision: null, video: null } };
+  }, async update() { throw Error(); } });
+  const unconfigured = f.newApp(service, empty);
+  t.after(() => Promise.all([app.dispose(), unconfigured.dispose(), f.app.dispose()]));
+  const id = f.suite.id;
+  await app.request("POST", "/api/suites/one-click-generate", {
+    headers: { ...reader, "Idempotency-Key": "initial" }, body: { suiteId: id, config: oneCard },
+  });
+  const failed = await waitPipeline(app, id, ["failed"], reader);
+  const retry = (headers = reader) => unconfigured.request("POST", `/api/suites/${id}/one-click-generate/resume`, {
+    headers: { ...headers, "Idempotency-Key": "retry" }, body: { action: "retry_failed" },
+  });
+  expectError(await retry(admin), 404, "INVALID_SUITE_ID");
+  expectError(await retry(), 503, "IMAGE_MODEL_NOT_CONFIGURED");
+  await f.taskRepository.updateTask(failed.taskIds[0], { status: "archived" });
+  expectError(await retry(), 409, "NO_TASKS_TO_GENERATE");
+  await f.pipeline.updateRun(failed.id, { taskIds: [] });
+  expectError(await retry(), 503, "VISION_MODEL_NOT_CONFIGURED");
+  await f.pipeline.updateRun(failed.id, { structureSnapshotId: null, currentPhase: "base_refining" });
+  expectError(await retry(), 503, "IMAGE_MODEL_NOT_CONFIGURED");
+});
+
+test("单张重试逐步将整批失败推进到部分失败和已完成", async t => {
+  const f = await pipelineFixture({ providerFails: true });
+  t.after(() => f.app.dispose());
+  await start(f.app, f.suite.id, "initial", twoCards);
+  const run = await waitPipeline(f.app, f.suite.id, ["failed"]);
+  f.setProviderFails(false);
+  for (const [index, status] of ["partial_failed", "completed"].entries()) {
+    const r = await f.app.request("POST", `/api/suite-tasks/${run.taskIds[index]}/generation`, {
+      headers: { "Idempotency-Key": "single-" + index }, body: {},
+    });
+    assert.equal(r.status, 202);
+    await eventually(async () => (await f.pipeline.getRun(run.id))?.status === status);
+  }
+});
+
+test("套图按序冻结最多三张参考图，纯白主图重绘继承全部商品图并移除旧角色声明", async t => {
+  const f = await pipelineFixture({
+    imageCount: 4, multiReference: true, supportsMultipleImages: true,
+    async beforeCategory(_, input) {
+      const topology = JSON.parse(String(input.dynamicInput.product_topology));
+      assert.deepEqual(topology.structuralAnchors, ["接口在背面"]);
+      assert.deepEqual(topology.imageRoles.map((role: { imageId: string }) => role.imageId), input.inputImageIds);
+    },
+  });
+  t.after(() => f.app.dispose());
+  await start(f.app, f.suite.id, "multi", { ...oneCard, platform: "eBay" });
+  await waitPipeline(f.app, f.suite.id, ["completed"]);
+  const [task] = await f.taskRepository.listTasks(f.suite.id);
+  const { attempts: [attempt], versions: [version] } = await f.taskRepository.listTaskVersions(task.id);
+  assert.deepEqual(task.referenceImageIds, f.imageIds);
+  assert.equal(attempt.sourceInputImageId, f.inputId);
+  assert.equal(attempt.requestSummary.imageCount, 3);
+  const roles = ["product_primary", "product_detail", "product_detail"];
+  assert.deepEqual(attempt.requestSummary.inputRoles, roles);
+  const [request] = f.imageRequests;
+  assert.deepEqual(request.images?.map(image => image.role), roles);
+  assert.deepEqual(request.images?.map(image => image.filename), ["product-1.png", "product-2.png", "product-3.png"]);
+  const keys = f.imageIds.slice(0, 3).map(id => `suites/${f.suite.id}/inputs/${id}/original`);
+  assert.deepEqual((attempt.contextSnapshot.inputImages as { objectKey: string }[]).map(image => image.objectKey), keys);
+  assert.equal(request.prompt, attempt.promptSnapshot.providerPrompt);
+  assert.match(request.prompt, /^主图必须使用纯白背景.*\n参考图角色说明：.*第2–3张图/);
+  assert.equal(attempt.promptSnapshot.finalPrompt, task.promptDraft);
+  assert.doesNotMatch(task.promptDraft, /参考图角色说明/);
+  const redraw = await f.app.request("POST", `/api/suite-tasks/${task.id}/generation`, {
+    headers: { "idempotency-key": "multi-edit" }, body: { editSourceVersionId: version.id, additionalPrompt: "增强反光" },
+  });
+  assert.equal(redraw.status, 202);
+  await eventually(async () => (await f.taskRepository.getBatch(redraw.body.data.batchId))?.status === "completed");
+  const edit = f.imageRequests[1];
+  assert.deepEqual(edit.images?.map(image => image.role), ["source", "product", "product", "product"]);
+  assert.match(edit.prompt, /^第 1 张为待编辑图.*\n主图必须使用纯白背景/);
+  assert.match(edit.prompt, /增强反光/);
+  assert.doesNotMatch(edit.prompt, /参考图角色说明/);
+  const current = (await f.taskRepository.listTaskVersions(task.id)).versions.find(v => v.isCurrent)!;
+  assert.deepEqual((current.contextSnapshot.inputImages as { objectKey: string }[]).map(image => image.objectKey), [version.objectKey, ...keys]);
+});
+
+test("画布改选套图主图后优先新主图，原主图作为辅助图且不重复", async t => {
+  const f = await pipelineFixture({ imageCount: 2, multiReference: true });
+  t.after(() => f.app.dispose());
+  await start(f.app, f.suite.id, "pair");
+  await waitPipeline(f.app, f.suite.id, ["completed"]);
+  const [task] = await f.taskRepository.listTasks(f.suite.id);
+  const url = `/api/suite-tasks/${task.id}`;
+  const patch = await f.app.request("PATCH", url, { body: { sourceInputImageId: f.imageIds[1] } });
+  assert.equal(patch.status, 200);
+  const submitted = await f.app.request("POST", url + "/generation", { headers: { "idempotency-key": "reorder" } });
+  assert.equal(submitted.status, 202);
+  await eventually(async () => (await f.taskRepository.getBatch(submitted.body.data.batchId))?.status === "completed");
+  const { attempts } = await f.taskRepository.listTaskVersions(task.id);
+  assert.equal(attempts.length, 2);
+  for (const [i, request] of f.imageRequests.entries()) {
+    const attempt = attempts.find(a => a.id === request.requestId)!;
+    assert.equal(attempt.sourceInputImageId, f.imageIds[i]);
+    assert.equal(attempt.requestSummary.imageCount, 2);
+    assert.deepEqual(request.images?.map(image => image.role), ["product_primary", "product_detail"]);
+    assert.match(request.prompt, /^参考图角色说明：.*第2张图/);
+    const keys = [f.imageIds[i], f.imageIds[1 - i]].map(id => `suites/${f.suite.id}/inputs/${id}/original`);
+    assert.equal(attempt.sourceObjectKey, keys[0]);
+    assert.deepEqual((attempt.contextSnapshot.inputImages as { objectKey: string }[]).map(item => item.objectKey), keys);
+  }
+});
+
+for (const mode of ["单图", "渠道不支持多图", "辅助图记录被删除且另一张对象缺失"]) {
+  test(`套图${mode}时保留单图角色和文件名`, async t => {
+    const f = await pipelineFixture({
+      imageCount: mode === "单图" ? 1 : 3, multiReference: true,
+      supportsMultipleImages: mode !== "渠道不支持多图",
+      async beforeCategory() {
+        if (mode !== "辅助图记录被删除且另一张对象缺失") return;
+        await f.repository.removeInputImage(f.suite.id, f.imageIds[1]);
+        await f.storage.delete(`suites/${f.suite.id}/inputs/${f.imageIds[2]}/original`);
+      },
+    });
+    t.after(() => f.app.dispose());
+    await start(f.app, f.suite.id, "single");
+    await waitPipeline(f.app, f.suite.id, ["completed"]);
+    const [task] = await f.taskRepository.listTasks(f.suite.id);
+    const [attempt] = (await f.taskRepository.listTaskVersions(task.id)).attempts;
+    assert.equal(attempt.requestSummary.imageCount, 1);
+    assert.deepEqual(attempt.requestSummary.inputRoles, ["product"]);
+    const [request] = f.imageRequests;
+    assert.deepEqual(request.images?.map(image => image.role), ["product"]);
+    assert.equal(request.imageFilename, "_.png");
+    assert.doesNotMatch(request.prompt, /参考图角色说明/);
+  });
+}
+
+test("历史精修批次对每个视角分别使用白底基图，来源字段只记录第一张", async t => {
+  const f = await pipelineFixture({ imageCount: 2, multiReference: true });
+  t.after(() => f.app.dispose());
+  await seedLegacyRefinePause(f, "Amazon");
+  assert.equal((await resume(f.app, f.suite.id, "retry_base_refine", "multi-refine")).status, 202);
+  const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
+  const bases = await Promise.all(f.imageIds.map(async id => {
+    const [base] = await f.repository.listBaseImageVersions(f.suite.id, id);
+    return base;
+  }));
+  const { attempts: [attempt] } = await f.taskRepository.listTaskVersions(run.taskIds[0]);
+  assert.equal(attempt.sourceKind, "base");
+  assert.equal(attempt.sourceInputImageId, f.imageIds[0]);
+  assert.equal(attempt.sourceBaseVersionId, bases[0].id);
+  assert.equal(attempt.sourceObjectKey, bases[0].objectKey);
+  assert.deepEqual((attempt.contextSnapshot.inputImages as { objectKey: string }[]).map(i => i.objectKey), bases.map(b => b.objectKey));
+});
+
+test("中间辅助图丢失时，后续有效图片按实际顺序重新编号", async t => {
+  const f = await pipelineFixture({
+    imageCount: 3, multiReference: true,
+    async beforeCategory() {
+      await f.storage.delete(`suites/${f.suite.id}/inputs/${f.imageIds[1]}/original`);
+    },
+  });
+  t.after(() => f.app.dispose());
+  await start(f.app, f.suite.id, "missing-middle");
+  const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
+  const [request] = f.imageRequests;
+  assert.deepEqual(request.images?.map(i => [i.filename, i.role]), [
+    ["product-1.png", "product_primary"], ["product-2.png", "product_detail"],
+  ]);
+  assert.match(request.prompt, /第2张图仅作/);
+  const { attempts: [attempt] } = await f.taskRepository.listTaskVersions(run.taskIds[0]);
+  const refs = attempt.contextSnapshot.inputImages as { objectKey: string }[];
+  assert.equal(refs[1].objectKey, `suites/${f.suite.id}/inputs/${f.imageIds[2]}/original`);
+});
+
+const cableQc = {
+  schemaVersion: "visual-qc-v1", verdict: "repair", repairDirective: "只保留原出线口的一根线",
+  issues: [{ kind: "extra_cable", severity: "severe", description: "多出第二根线" }],
+};
+
+test("视觉质检只用原始多角度输入纠偏，版本与任务同时记入快照，人工重绘清空质检", async t => {
+  const inspections: VisualQcLlmInput[] = [];
+  const faulty = await sharp({ create: { width: 20, height: 20, channels: 3, background: "red" } }).png().toBuffer();
+  const f = await pipelineFixture({
+    imageCount: 2, multiReference: true,
+    async providerEdit(call, result) { return call === 1 ? { ...result, bytes: faulty } : result; },
+    async inspectGeneratedImage(input) {
+      inspections.push(input);
+      return inspections.length === 1 ? cableQc : { schemaVersion: "visual-qc-v1", verdict: "pass", issues: [] };
+    },
+  });
+  t.after(() => f.app.dispose());
+  await start(f.app, f.suite.id, "qc", { ...oneCard, visualQc: true });
+  const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
+  const [taskId] = run.taskIds;
+  const state = async () => (await f.app.request("GET", `/api/suites/${f.suite.id}/studio-state`)).body.data;
+  const { attempts: [attempt], versions: [version] } = await f.taskRepository.listTaskVersions(taskId);
+  assert.equal(f.imageRequests.length, 2);
+  assert.equal(inspections.length, 2);
+  assert.deepEqual(inspections[0].productTopology?.structuralAnchors, ["接口在背面"]);
+  assert.equal(inspections[0].categoryCode, "main");
+  assert.equal(inspections[0].referenceImages.length, 2);
+  assert.equal(inspections[0].generatedImage.mimeType, "image/jpeg");
+  assert.deepEqual(f.imageRequests[1].images, f.imageRequests[0].images);
+  assert.ok(f.imageRequests[1].images?.every(image => !image.bytes.equals(faulty)));
+  assert.match(f.imageRequests[1].prompt, /【拓扑纠偏修正】/);
+  assert.equal(version.width, 16);
+  assert.equal(attempt.contextSnapshot.visualQcEnabled, true);
+  assert.deepEqual(attempt.contextSnapshot, version.contextSnapshot);
+  assert.deepEqual(attempt.promptSnapshot, version.promptSnapshot);
+  assert.equal(version.promptSnapshot.providerPrompt, f.imageRequests[0].prompt);
+  assert.equal(version.promptSnapshot.repairedProviderPrompt, f.imageRequests[1].prompt);
+  const card = (await state()).cards[0];
+  assert.equal(card.visualQc.status, "repaired");
+  assert.deepEqual(card.visualQc, version.contextSnapshot.visualQc);
+  const redraw = await f.app.request("POST", `/api/suite-tasks/${taskId}/generation`, {
+    headers: { "idempotency-key": "qc-edit" }, body: { editSourceVersionId: version.id, additionalPrompt: "增加亮度" },
+  });
+  assert.equal(redraw.status, 202);
+  await eventually(async () => (await f.taskRepository.getBatch(redraw.body.data.batchId))?.status === "completed");
+  const [current] = (await f.taskRepository.listTaskVersions(taskId)).versions;
+  assert.equal(current.contextSnapshot.visualQcEnabled, false);
+  assert.equal(current.promptSnapshot.repairedProviderPrompt, undefined);
+  assert.equal((await state()).cards[0].visualQc, null);
+  assert.equal(inspections.length, 2);
+  assert.equal(f.imageRequests.length, 3);
+});
+
+for (const disabled of ["config", "env"]) {
+  test(`关闭视觉质检（${disabled}）时不请求视觉模型`, async t => {
+    const old = process.env.VISUAL_QC_ENABLED;
+    t.after(() => {
+      if (old === undefined) delete process.env.VISUAL_QC_ENABLED;
+      else process.env.VISUAL_QC_ENABLED = old;
+    });
+    process.env.VISUAL_QC_ENABLED = disabled === "env" ? " false " : "true";
+    let checks = 0;
+    const f = await pipelineFixture({ async inspectGeneratedImage() { checks++; return cableQc; } });
+    t.after(() => f.app.dispose());
+    await start(f.app, f.suite.id, "disabled", { ...oneCard, visualQc: disabled !== "config" });
+    const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
+    const [attempt] = (await f.taskRepository.listTaskVersions(run.taskIds[0])).attempts;
+    assert.equal(attempt.contextSnapshot.visualQcEnabled, false);
+    assert.equal(checks, 0);
+    assert.equal(f.providerCallCount(), 1);
+  });
+}
+
+for (const failure of ["timeout", "invalid-image"]) {
+  test(`纠偏重绘异常（${failure}）时完成套图并保留首图`, async t => {
+    const f = await pipelineFixture({
+      async inspectGeneratedImage() { return cableQc; },
+      async providerEdit(call, image) {
+        if (call === 1) return image;
+        if (failure === "timeout") throw new Error("IMAGE_TIMEOUT");
+        return { ...image, bytes: Buffer.from("broken") };
+      },
+    });
+    t.after(() => f.app.dispose());
+    await start(f.app, f.suite.id, "fallback");
+    const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
+    const { attempts: [attempt], versions: [version] } = await f.taskRepository.listTaskVersions(run.taskIds[0]);
+    assert.equal(f.providerCallCount(), 2);
+    assert.equal(attempt.status, "succeeded");
+    assert.equal(version.width, 16);
+    assert.equal(version.promptSnapshot.repairedProviderPrompt, undefined);
+    const state = await f.app.request("GET", `/api/suites/${f.suite.id}/studio-state`);
+    assert.equal(state.body.data.cards[0].visualQc.status, "warning");
+    assert.deepEqual(state.body.data.cards[0].visualQc.finalIssues, cableQc.issues);
+  });
+}

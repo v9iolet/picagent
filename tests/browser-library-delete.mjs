@@ -1,22 +1,23 @@
-// Run with: npx tsx --test tests/browser-library-delete.mjs (offline, no DB or external API calls).
+import { injectApi } from "./offline-http.mjs";
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-library-delete.mjs (offline, no DB or external API calls).
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryReplicaRepository } from "../server/repositories/memory-replica-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryReplicaRepository } from "@picagent/core/repositories/memory-replica-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 async function offlineAssetsApp(t, { extraImages = 0 } = {}) {
-  const sampleProduct = await readFile("public/assets/gan65-product.jpg");
-  const sampleResult = await readFile("public/assets/tokyo-desk-v3.jpg");
+  const sampleProduct = await readFile("apps/web/public/assets/gan65-product.jpg");
+  const sampleResult = await readFile("apps/web/public/assets/tokyo-desk-v3.jpg");
 
   const repository = new MemorySuiteRepository();
   const taskRepository = new MemoryTaskRepository();
@@ -228,21 +229,14 @@ async function offlineAssetsApp(t, { extraImages = 0 } = {}) {
       name: "offline-library-delete-api",
       configureServer(server) {
         server.middlewares.use(async (req, res, next) => {
-          const method = req.method;
           const reqPath = req.url ?? "/";
           if (!reqPath.startsWith("/api/")) return next();
           try {
-            const chunks = [];
-            for await (const chunk of req) chunks.push(chunk);
-            const payload = Buffer.concat(chunks);
             let result;
             if (reqPath === "/api/model-settings") {
               result = { status: 200, body: { data: settings } };
             } else {
-              result = await api.request(method, reqPath, {
-                headers: req.headers,
-                body: payload.length ? JSON.parse(payload.toString()) : undefined,
-              });
+              result = await injectApi(api, req);
             }
             res.writeHead(result.status, result.raw ? result.headers : { "Content-Type": "application/json" });
             res.end(result.raw ?? JSON.stringify(result.body));
@@ -275,25 +269,25 @@ test("图片资源库：超过 24 张图片分页翻页批量删除、真实 tot
   page.on("pageerror", (error) => errors.push(error.message));
 
   await page.goto(url + "assets");
-  await page.locator(".style-card").first().waitFor();
+  await page.getByRole("article").first().waitFor();
   assert.equal(await page.getByRole("radio", { name: "全部生成图", exact: true }).count(), 1);
   assert.equal(await page.getByRole("radio", { name: "商品实拍原图", exact: true }).count(), 0);
-  assert.equal(await page.locator(".style-card", { hasText: "不应展示的实拍原图" }).count(), 0);
-  assert.equal(await page.locator(".style-card").count(), 24);
+  assert.equal(await page.getByRole("article").filter({ hasText: "不应展示的实拍原图" }).count(), 0);
+  assert.equal(await page.getByRole("article").count(), 24);
   await page.getByText("第 1 / 2 页 · 共 27 项").waitFor();
   await page.getByText("当前共 27 项").waitFor();
 
   // Navigate to page 2 -> 3 items visible (extra-03, extra-02, extra-01)
   await page.getByRole("button", { name: "下一页" }).click();
   await page.getByText("第 2 / 2 页 · 共 27 项").waitFor();
-  await page.locator(".style-card", { hasText: "分页图片 01" }).waitFor();
-  assert.equal(await page.locator(".style-card").count(), 3);
+  await page.getByRole("article").filter({ hasText: "分页图片 01" }).waitFor();
+  assert.equal(await page.getByRole("article").count(), 3);
 
   // Select 2 items on page 2 and batch delete
   await page.getByLabel("选择 分页图片 01").check();
   await page.getByLabel("选择 分页图片 02").check();
   await page.getByRole("button", { name: "批量删除 (2)" }).click();
-  const confirm = page.getByRole("dialog");
+  const confirm = page.getByRole("alertdialog");
   await confirm.waitFor();
   assert.match(await confirm.innerText(), /删除后不会影响已生成的任务和历史记录/);
   await confirm.getByRole("button", { name: "确认删除" }).click();
@@ -301,25 +295,25 @@ test("图片资源库：超过 24 张图片分页翻页批量删除、真实 tot
 
   // Still on page 2 with 1 remaining item and updated total = 25
   await page.getByText("第 2 / 2 页 · 共 25 项").waitFor();
-  await page.locator(".style-card", { hasText: "分页图片 03" }).waitFor();
-  assert.equal(await page.locator(".style-card").count(), 1);
+  await page.getByRole("article").filter({ hasText: "分页图片 03" }).waitFor();
+  assert.equal(await page.getByRole("article").count(), 1);
 
   // Select-all current page (the last 1 item on page 2) and delete -> auto-fallback to page 1 (24 items)
   await page.getByLabel("全选当前页").check();
   await page.getByRole("button", { name: "批量删除 (1)" }).click();
-  const confirmLast = page.getByRole("dialog");
+  const confirmLast = page.getByRole("alertdialog");
   await confirmLast.waitFor();
   await confirmLast.getByRole("button", { name: "确认删除" }).click();
   await page.getByText("已删除 1 张图片").waitFor();
   await page.getByText("第 1 / 1 页 · 共 24 项").waitFor();
-  await page.locator(".style-card", { hasText: "可删除白底图 A" }).waitFor();
-  assert.equal(await page.locator(".style-card").count(), 24);
+  await page.getByRole("article").filter({ hasText: "可删除白底图 A" }).waitFor();
+  assert.equal(await page.getByRole("article").count(), 24);
 
   // Filter by resourceType=base_image -> server returns only the 3 base images (lib-a, lib-b, lib-c)
   await page.getByRole("radio", { name: "白底底图", exact: true }).check();
   await page.getByText("第 1 / 1 页 · 共 3 项").waitFor();
-  await page.locator(".style-card", { hasText: "可删除白底图 A" }).waitFor();
-  assert.equal(await page.locator(".style-card").count(), 3);
+  await page.getByRole("article").filter({ hasText: "可删除白底图 A" }).waitFor();
+  assert.equal(await page.getByRole("article").count(), 3);
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join("; ")}`);
 });
@@ -338,9 +332,9 @@ test("画布已绑资源软删除后：节点预览正常、选择器仅展示�
 
   // 2. Delete base:lib-a from /assets detail panel
   await page.goto(url + "assets");
-  await page.locator(".style-card", { hasText: "可删除白底图 A" }).click();
+  await page.getByRole("article").filter({ hasText: "可删除白底图 A" }).click();
   await page.getByRole("button", { name: "删除图片" }).click();
-  const singleConfirm = page.getByRole("dialog");
+  const singleConfirm = page.getByRole("alertdialog");
   await singleConfirm.waitFor();
   assert.match(await singleConfirm.innerText(), /删除后不会影响已生成的任务和历史记录/);
   await singleConfirm.getByRole("button", { name: "确认删除" }).click();
@@ -368,7 +362,7 @@ test("画布已绑资源软删除后：节点预览正常、选择器仅展示�
   // Select two base_image items, test explicit "移除" button on order list, then confirm rebind with 保留白底图 C
   await canvasPicker.getByRole("button", { name: /可删除白底图 B/ }).click();
   await canvasPicker.getByRole("button", { name: /保留白底图 C/ }).click();
-  const orderSection = canvasPicker.locator(".rp-picker-order");
+  const orderSection = canvasPicker.locator("[data-testid=material-order]");
   await orderSection.getByText("1. 可删除白底图 B").waitFor();
   await orderSection.getByRole("button", { name: "移除" }).first().click();
   assert.equal(await orderSection.getByText("可删除白底图 B").count(), 0);
@@ -385,8 +379,8 @@ test("画布已绑资源软删除后：节点预览正常、选择器仅展示�
   // 5. Replica studio: no "从资源库选择" button; local upload product + submit succeeds with 201
   await page.goto(url + "create/replica");
   assert.equal(await page.getByRole("button", { name: /资源库选择/ }).count(), 0);
-  await page.getByLabel("上传参考图", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
-  await page.getByLabel("上传产品原图", { exact: true }).setInputFiles("public/assets/tokyo-desk-v3.jpg");
+  await page.getByLabel("上传参考图", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
+  await page.getByLabel("上传产品原图", { exact: true }).setInputFiles("apps/web/public/assets/tokyo-desk-v3.jpg");
 
   const createReq = page.waitForResponse(
     (res) => res.request().method() === "POST" && res.url().endsWith("/api/replicas"),
@@ -406,8 +400,8 @@ test("复刻结果区删除一张单卡后：/assets 中该卡生成图消失，
 
   await page.goto(url + "create/replica");
   await page.getByLabel("上传参考图", { exact: true }).setInputFiles([
-    "public/assets/gan65-product.jpg",
-    "public/assets/tokyo-desk-v3.jpg",
+    "apps/web/public/assets/gan65-product.jpg",
+    "apps/web/public/assets/tokyo-desk-v3.jpg",
   ]);
   await page.getByRole("button", { name: "一键复刻（2张）", exact: true }).click();
   await page.waitForURL(/\/create\/replica\?suite=[^&]+/);
@@ -441,7 +435,7 @@ test("复刻结果区删除一张单卡后：/assets 中该卡生成图消失，
   await page.goto(url + "assets");
   await page.getByRole("radio", { name: "AI 生成结果", exact: true }).check();
   await page.getByText("第 1 / 1 页 · 共 1 项").waitFor();
-  assert.equal(await page.locator(".style-card").count(), 1);
+  assert.equal(await page.getByRole("article").count(), 1);
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join("; ")}`);
 });

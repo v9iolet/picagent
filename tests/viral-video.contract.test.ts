@@ -1,20 +1,19 @@
-import { createServer, get } from "node:http";
+import { get } from "node:http";
 import { PassThrough } from "node:stream";
 import { once } from "node:events";
-import { writeResponse } from "../server/http/write-response.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { buffer } from "node:stream/consumers";
 import test from "node:test";
-import { createSuiteStudioApp } from "../server/app.js";
-import { storageRangeResponse } from "../server/http/storage-range.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { storageRangeResponse } from "@picagent/api/http/storage-range";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import { exerciseViralBatch } from "./viral-video-repository.js";
-import { parseViralPlatformRatio, validateViralVideoForm, VIRAL_DURATION_PRESETS, VIRAL_MARKET_DEFAULT_LANGUAGE, type ViralVideoForm } from "../shared/viral-video.js";
+import { parseViralPlatformRatio, validateViralVideoForm, VIRAL_DURATION_PRESETS, VIRAL_MARKET_DEFAULT_LANGUAGE, type ViralVideoForm } from "@picagent/shared/viral-video";
 
 test("市场默认语言、平台比例与批次提交边界", () => {
   assert.deepEqual(VIRAL_MARKET_DEFAULT_LANGUAGE, { china: "zh-Hans", north_america: "en", europe: "en",
@@ -137,37 +136,30 @@ test("空视频可完整读取，任何字节范围都返回 416", async () => {
 });
 
 for (const disconnect of ["client", "storage"] as const) {
-  test(`视频流由 ${disconnect} 中断时关闭响应，仅记录存储错误`, { timeout: 5000 }, async t => {
-    const log = t.mock.method(console, "error", () => {});
+  test(`视频流由 ${disconnect} 中断时 Fastify 关闭响应与上游流`, { timeout: 5000 }, async t => {
     const source = new PassThrough();
-    const finished = Promise.withResolvers<void>();
-    const server = createServer((_req, res) => {
-      writeResponse(res, { status: 206, body: { data: null, requestId: "video" },
-        headers: { "content-range": "bytes 0-1023/2048", "content-length": "1024" }, stream: source })
-        .then(finished.resolve, finished.reject);
+    const finished = new Promise<void>(resolve => source.once("close", resolve));
+    const app = createSuiteStudioApp({ repository: new MemorySuiteRepository(), storage: new MemoryStorage() });
+    app.fastify.get("/video", (_request, reply) => {
       source.write(Buffer.alloc(128));
+      return reply.code(206).headers({ "content-range": "bytes 0-1023/2048", "content-length": "1024" }).send(source);
     });
-    server.listen(0, "127.0.0.1");
-    t.after(() => { server.closeAllConnections(); server.close(); });
-    await once(server, "listening");
-    const address = server.address();
-    assert.ok(address && typeof address === "object");
-    const req = get(`http://127.0.0.1:${address.port}/video`, { headers: { range: "bytes=0-1023" } });
+    const address = await app.fastify.listen({ port: 0, host: "127.0.0.1" });
+    t.after(() => app.dispose());
+    const req = get(address + "/video", { headers: { range: "bytes=0-1023" } });
     const [res] = await once(req, "response");
     await once(res, "data");
     if (disconnect === "client") req.destroy();
     else source.destroy(new Error("storage read failed"));
-    await finished.promise;
+    await finished;
     assert.equal(source.destroyed, true);
-    assert.equal(log.mock.callCount(), disconnect === "client" ? 0 : 1);
-    if (disconnect === "storage") assert.ok(log.mock.calls[0].arguments.includes("storage read failed"));
   });
 }
 
 test("MinIO 仅请求选中的字节并原样返回可读流", async () => {
   const { Readable } = await import("node:stream");
   const { Client } = await import("minio");
-  const { MinioStorage } = await import("../server/storage/minio-storage.js");
+  const { MinioStorage } = await import("@picagent/core/storage/minio-storage");
   const stream = Readable.from([Buffer.alloc(1024)]);
   class FakeMinio extends Client {
     override async statObject(_bucket: string, key: string) {

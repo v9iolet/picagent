@@ -1,22 +1,22 @@
-// Run with: npx tsx --test tests/browser-suite-progress.mjs (offline, in-memory only)
+import { injectApi } from "./offline-http.mjs";
+// Run with: pnpm exec tsx --conditions=development --test tests/browser-suite-progress.mjs (offline, in-memory only)
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { dispatchInputImageUpload } from "../server/multipart.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryCategoryPromptRepository } from "../server/repositories/memory-category-prompt-repository.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPlanRepository } from "../server/repositories/memory-plan-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { DETAIL_CATEGORIES } from "../shared/suite-categories.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryCategoryPromptRepository } from "@picagent/core/repositories/memory-category-prompt-repository";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPlanRepository } from "@picagent/core/repositories/memory-plan-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { DETAIL_CATEGORIES } from "@picagent/shared/suite-categories";
 
-const PHOTO_PATH = "public/assets/gan65-product.jpg";
+const PHOTO_PATH = "apps/web/public/assets/gan65-product.jpg";
 const LAST_SUITE_STORAGE_KEY = "picagent:suite-studio:last-suite-id:offline";
 
 async function offlineProgressFixture(t, { imageGate, copyGate, providerEdit, imageRetryDelayMs = 0, interceptApi } = {}) {
@@ -179,28 +179,16 @@ async function offlineProgressFixture(t, { imageGate, copyGate, providerEdit, im
               const chunks = [];
               for await (const chunk of req) chunks.push(chunk);
               const buf = Buffer.concat(chunks);
-              const upload =
-                req.method === "POST" && (await dispatchInputImageUpload(app, path, buf, req.headers));
-              const inputPreview = path.match(
-                /^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/preview\/(original|thumbnail)$/,
-              );
-              const versionPreview = path.match(
-                /^\/api\/suite-tasks\/([^/]+)\/versions\/([^/]+)\/preview$/,
-              );
               let response;
-              if (upload) {
-                response = upload;
-              } else if (inputPreview) {
-                response = await app.preview(inputPreview[1], inputPreview[2], inputPreview[3]);
-              } else if (versionPreview) {
-                response = await app.previewTaskVersion(versionPreview[1], versionPreview[2]);
+              if (path.includes("/preview/") || path.endsWith("/preview") || path.endsWith("/input-images")) {
+                response = await injectApi(app, req, buf);
               } else {
                 const body = buf.length ? JSON.parse(buf.toString()) : undefined;
                 calls.push({ method: req.method, path, body });
                 const execute = async () =>
                   path === "/api/model-settings"
                     ? { status: 200, body: { data: { channels: [], preferences: { image: null, vision: null, video: null } } } }
-                    : app.request(req.method, path, { headers: req.headers, body });
+                    : injectApi(app, req, buf);
                 response = interceptApi ? await interceptApi({ method: req.method, path, body, next: execute }) : await execute();
               }
               res.writeHead(
@@ -292,7 +280,7 @@ test("商品套图：切到生图画布再切回自动恢复记录、展示多�
     copyGate.resolve();
     await batch.locator('[data-copy-status="succeeded"]').waitFor({ timeout: 12000 });
     assert.equal(await batch.locator('[data-copy-status="succeeded"]').textContent(), "文案已生成");
-    await batch.locator(".ss-progress").waitFor({ state: "detached" });
+    await batch.getByRole("progressbar", { name: "套图生成进度" }).waitFor({ state: "detached" });
 
     // 点击「文案已生成」胶囊可打开文案抽屉
     await batch.locator('[data-copy-status="succeeded"]').click();
@@ -467,11 +455,11 @@ test("冷进入无运行中批次时展示空态真实套图示例，抽屉点�
   assert.equal(await page.getByRole("button", { name: "加载更多历史批次" }).count(), 0);
   assert.equal(await page.getByRole("alert").count(), 0);
 
-  const showcaseBoard = page.locator(".ss-showcase-board");
+  const showcaseBoard = page.getByRole("group", { name: "AI 商品套图生成实例" });
   await showcaseBoard.waitFor({ state: "visible" });
   await page.waitForFunction(
     () => {
-      const imgs = Array.from(document.querySelectorAll(".ss-showcase-board img"));
+      const imgs = Array.from(document.querySelectorAll('[aria-label="AI 商品套图生成实例"] img'));
       return imgs.length === 5 && imgs.every((img) => img.complete && img.naturalWidth > 0);
     },
     undefined,
@@ -630,10 +618,12 @@ test("partial_failed 批次单卡点击失败重试成功后，批次徽标立�
   const batch = page.getByRole("region", { name: "生成批次" });
   await batch.locator('[data-status="partial_failed"]').waitFor();
   assert.equal(await batch.locator('[data-status="partial_failed"]').textContent(), "部分失败");
-  await batch.getByText("套图图片生成失败", { exact: true }).waitFor();
+  assert.equal(await batch.getByText("套图图片生成失败", { exact: true }).count(), 2);
   assert.equal(await batch.locator("[data-result-card] img").count(), 1);
 
-  const failedCard = batch.locator("[data-result-card]").filter({ hasText: "未生成" });
+  const failedCard = batch.locator("[data-result-card]").filter({ hasNot: page.locator("img") });
+  await failedCard.getByText("生成失败", { exact: true }).waitFor();
+  await failedCard.getByText("套图图片生成失败", { exact: true }).waitFor();
   assert.equal(await failedCard.getByRole("button", { name: "下载", exact: true }).isDisabled(), true);
   await failedCard.getByRole("button", { name: "重绘", exact: true }).click();
   await page.getByRole("dialog", { name: "重绘图片" }).getByRole("button", { name: "确认重绘" }).click();
@@ -646,4 +636,132 @@ test("partial_failed 批次单卡点击失败重试成功后，批次徽标立�
   assert.equal(await batch.locator('[data-status="completed"]').textContent(), "已完成");
   assert.equal(await batch.getByText("套图图片生成失败", { exact: true }).count(), 0);
   assert.equal(await batch.locator("[data-result-card] img").count(), 2);
+});
+
+test("1440×900 套图工作台：访客预览、补录恢复、后台暂停、历史与文案抽屉", async t => {
+  const { app, page, sample, url, calls } = await offlineProgressFixture(t);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push([message.text(), message.location().url]); });
+  async function checkView(name, control) {
+    await control.waitFor();
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await Promise.all(Array.from(document.images, image => image.decode()));
+    });
+    const issues = await control.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      const center = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      const overflow = [...document.querySelectorAll("html, main, fieldset, [role=dialog], [role=tooltip], [role=region]")]
+        .filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.getAttribute("aria-label") || node.tagName);
+      return { overflow, covered: !element.contains(center), transparent: +style.opacity === 0 || style.color === "rgba(0, 0, 0, 0)" };
+    });
+    assert.deepEqual(issues, { overflow: [], covered: false, transparent: false }, name);
+    await page.screenshot({ path: "tests/browser/suite-studio-1440-" + name + ".png", animations: "disabled" });
+  }
+
+  await page.route("**/api/auth/session", route => route.fulfill({
+    json: { data: { authEnabled: true, authenticated: false, user: null } },
+  }));
+  await page.goto(url + "create/suite");
+  await page.getByText("预览模式", { exact: true }).waitFor();
+  await checkView("guest", page.getByRole("heading", { name: "AI 商品套图" }));
+  const guide = page.getByRole("button", { name: "商品原图上传说明" });
+  await guide.focus();
+  await guide.press("Enter");
+  await checkView("guide", page.getByRole("tooltip").getByText(/^1\.可上传/));
+  await page.keyboard.press("Escape");
+  await page.getByRole("tooltip").waitFor({ state: "hidden" });
+  await page.getByLabel("商品卖点与生成要求").fill("磨砂杯身，容量 350 ml");
+  await page.getByLabel("上传商品原图").setInputFiles(PHOTO_PATH);
+  await page.getByAltText("gan65-product.jpg").waitFor();
+  await checkView("config", page.getByRole("button", { name: /^一键生成套图/ }));
+  assert.ok(calls.every(call => call.path === "/api/platforms"));
+  await page.unroute("**/api/auth/session");
+
+  const id = await seedSuiteBatch(app, sample, {
+    name: "便携保温杯", idempotencyKey: "desktop-resume",
+    counts: { main: 1, selling_points: 1, lifestyle: 0, other: 0 },
+  });
+  const completed = (await app.request("GET", "/api/suites/" + id + "/studio-state")).body.data;
+  let status = "waiting_human_input";
+  let requests = 0;
+  let resume;
+  await page.route("**/api/suites/" + id + "/studio-state", route => {
+    requests++;
+    const data = structuredClone(completed);
+    if (status !== "completed") {
+      data.pipeline.status = status;
+      data.pipeline.currentPhase = "structure_planning";
+      data.cards = [];
+      data.progress.completed = 0;
+      data.planning.snapshot.structure.mainAllocation.missingFacts = ["请补充杯身材质"];
+    }
+    return route.fulfill({ json: { data } });
+  });
+  await page.route("**/api/suites/" + id + "/one-click-generate/resume", route => {
+    resume = route.request().postDataJSON();
+    status = "running";
+    return route.fulfill({ status: 202, json: { data: { suiteId: id } } });
+  });
+  await page.goto(url + "create/suite/" + id);
+  const supplement = page.getByLabel("补充商品事实", { exact: true });
+  await supplement.fill("杯身材质为不锈钢");
+  await page.reload();
+  assert.equal(await supplement.inputValue(), "杯身材质为不锈钢");
+  const submit = page.getByRole("button", { name: "提交补录并继续" });
+  await checkView("paused", submit);
+  const paused = requests;
+  await page.waitForTimeout(2800);
+  assert.equal(requests, paused, "补录前暂停轮询");
+  await submit.click();
+  const progress = page.getByRole("progressbar", { name: "套图生成进度" });
+  await checkView("running", progress);
+  assert.deepEqual(resume, { action: "submit_missing_facts", supplementText: "杯身材质为不锈钢" });
+
+  // Headless Chromium keeps all open tabs visible. Exercise the same visibility event Query observes.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  const hidden = requests;
+  status = "completed";
+  await page.waitForTimeout(2800);
+  assert.equal(requests, hidden, "切到后台不应继续轮询");
+  await page.evaluate(() => {
+    delete document.visibilityState;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.locator('[data-status="completed"]').waitFor();
+  assert.equal(await page.locator("[data-result-card] img").count(), 2);
+  await checkView("results", page.getByRole("button", { name: "上架文案", exact: true }));
+  await page.getByRole("button", { name: "生成记录", exact: true }).click();
+  const history = page.getByRole("dialog", { name: "生成记录" });
+  await checkView("history", history.getByText("便携保温杯", { exact: true }));
+  await history.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "上架文案", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "商品上架文案" });
+  await drawer.getByRole("button", { name: "一键生成上架文案" }).click();
+  await drawer.getByText("文案生成成功").waitFor();
+  await checkView("listing", drawer.getByLabel("标题", { exact: true }));
+  await drawer.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.unroute("**/api/suites/" + id + "/studio-state");
+  const menu = page.getByRole("button", { name: "批次菜单" });
+  await menu.click();
+  await page.getByRole("menuitem", { name: "重命名" }).click();
+  await page.getByLabel("新的批次名称").fill("改名后的保温杯");
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("heading", { name: "改名后的保温杯" }).waitFor();
+  await page.getByRole("button", { name: "生成记录", exact: true }).click();
+  await history.getByText("改名后的保温杯", { exact: true }).waitFor();
+  await history.getByRole("button", { name: "关闭" }).click();
+  await menu.click();
+  await page.getByRole("menuitem", { name: "删除", exact: true }).click();
+  await page.getByRole("button", { name: "确认删除" }).click();
+  await page.getByRole("heading", { name: "AI 商品套图" }).waitFor();
+  await page.getByRole("button", { name: "生成记录", exact: true }).click();
+  await history.getByText("暂无生成记录").waitFor();
+  assert.deepEqual(errors, []);
 });

@@ -3,21 +3,22 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import sharp from "sharp";
-import { createSuiteStudioApp, type AppResponse, type SuiteStudioApp } from "../server/app.js";
-import { ImageEditorService, MemoryImageEditorRepository } from "../server/image-editor.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import { REPLICA_MAX_BASE64_CHARS } from "../server/replica/replica-pipeline.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryReplicaRepository } from "../server/repositories/memory-replica-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { PostgresLibraryRepository } from "../server/repositories/postgres-library-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { readZipEntries } from "../server/zip.js";
-import type { ImageEditRequest, LlmClient, ReplicaPromptLlmInput } from "../server/types.js";
+import { createSuiteStudioApp, type AppResponse, type SuiteStudioApp } from "@picagent/api/app";
+import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { REPLICA_MAX_BASE64_CHARS } from "@picagent/core/replica/replica-pipeline";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { InlineTestQueueAdapter } from "@picagent/core/queue/inline";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryReplicaRepository } from "@picagent/core/repositories/memory-replica-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { PostgresLibraryRepository } from "@picagent/core/repositories/postgres-library-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { readZipEntries } from "@picagent/core/zip";
+import type { ImageEditRequest, LlmClient, ReplicaPromptLlmInput } from "@picagent/core/types";
 
 async function makePng(width: number, height: number, color: { r: number; g: number; b: number }): Promise<Buffer> {
   return sharp({ create: { width, height, channels: 3, background: color } }).png().toBuffer();
@@ -916,6 +917,37 @@ test("analysis failure can be resumed via POST /api/replicas/:suiteId/resume and
   assert.equal(completedState.suite.name, "陶瓷马克杯");
   assert.equal(completedState.cards.length, 1);
   assert.equal(f.llmCalls.length, 2);
+  assert.equal(f.providerCalls.length, 1);
+});
+
+test("复刻生图 Flow 遇 ECONNRESET 后标记中断，手动恢复复用已分析的提示词", async t => {
+  const f = await replicaFixture();
+  t.after(() => f.app.dispose());
+  const submission = t.mock.method(InlineTestQueueAdapter.prototype, "enqueueFlow", async () => {
+    throw Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+  });
+  const created = await f.app.request("POST", "/api/replicas", {
+    headers: { "Idempotency-Key": "replica-reset" },
+    body: {
+      references: [{ filename: "ref.png", mimeType: "image/png", bytesBase64: f.defaultResultPng.toString("base64") }],
+      products: [], sceneType: "ecommerce_product", cloneLevel: "high", language: "zh", ratio: "1:1", size: "1K",
+    },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const { suiteId } = (created.body as any).data;
+  const failed = await waitStudioState(f.app, suiteId, data => data.pipeline?.status === "failed");
+  assert.equal(failed.pipeline.errorCode, "PIPELINE_INTERRUPTED");
+  assert.equal(failed.pipeline.currentPhase, "image_generating");
+  assert.equal(f.providerCalls.length, 0);
+  assert.equal((await f.taskRepository.listBatches(suiteId))[0].status, "failed");
+  submission.mock.restore();
+  const resumed = await f.app.request("POST", `/api/replicas/${suiteId}/resume`, {
+    headers: { "Idempotency-Key": "resume-replica" },
+  });
+  assert.equal(resumed.status, 202);
+  const completed = await waitStudioState(f.app, suiteId, data => data.pipeline?.status === "completed");
+  assert.equal(completed.pipeline.resumeCount, 1);
+  assert.equal(f.llmCalls.length, 1);
   assert.equal(f.providerCalls.length, 1);
 });
 

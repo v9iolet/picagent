@@ -3,20 +3,19 @@ import http from "node:http";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import sharp from "sharp";
-import { waitUntil } from "../server/suite-pipeline.js";
-import { computeOutpaintCanvas } from "../shared/image-editor.js";
-import { buildImageEditPrompt, imageEditProductInputs, ImageEditorService, MemoryImageEditorRepository, type EditOperation, type ImageEditCommand, type ImageEditProvider, type ImageSource } from "../server/image-editor.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import { createSuiteStudioApp } from "../server/app.js";
-import { dispatchInputImageUpload } from "../server/multipart.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { DashScopeOcrProvider } from "../server/providers/dashscope-ocr-provider.js";
-import { GptImageProvider } from "../server/providers/gpt-image-provider.js";
-import { requestImageEditorEdit, supportedImageEditorOutpaintRatios } from "../server/providers/image-editor-provider.js";
-import type { ImageEditRequest } from "../server/types.js";
-import { defaultImageOptions } from "../shared/model-settings.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { waitUntil } from "./wait-until.js";
+import { computeOutpaintCanvas } from "@picagent/shared/image-editor";
+import { buildImageEditPrompt, imageEditProductInputs, ImageEditorService, MemoryImageEditorRepository, type EditOperation, type ImageEditCommand, type ImageEditProvider, type ImageSource } from "@picagent/core/image-editor";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { DashScopeOcrProvider } from "@picagent/core/providers/dashscope-ocr-provider";
+import { GptImageProvider } from "@picagent/core/providers/gpt-image-provider";
+import { requestImageEditorEdit, supportedImageEditorOutpaintRatios } from "@picagent/core/providers/image-editor-provider";
+import type { ImageEditRequest } from "@picagent/core/types";
+import { defaultImageOptions } from "@picagent/shared/model-settings";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 const source: ImageSource = { bytes: Buffer.from("source"), mimeType: "image/png", width: 100, height: 100 };
 const operation = (type: EditOperation["type"] = "re_edit"): EditOperation => ({ operationId: "op-1", type, order: 1, sourceCardId: "parent", sourceVersionId: "version-1", parentVersionId: "version-1", summary: "调整背景", payload: type === "redraw" ? { prompt: "局部重绘", strokes: [{ points: [{ x: 0.1, y: 0.2 }], width: 0.1 }] } : { prompt: "调整背景" } });
@@ -837,8 +836,8 @@ test("product restoration defaults to all originals, accepts one candidate or a 
   const form = new FormData();
   form.append("file", new Blob([Uint8Array.from(png)], { type: "image/png" }), "依据图.png");
   const request = new Request("http://local.test", { method: "POST", body: form });
-  const upload = await dispatchInputImageUpload(app, uploadPath, Buffer.from(await request.arrayBuffer()), {
-    "content-type": request.headers.get("content-type") ?? "",
+  const upload = await app.request("POST", uploadPath, {
+    body: Buffer.from(await request.arrayBuffer()), headers: { "content-type": request.headers.get("content-type") ?? "" },
   });
   assert.equal(upload?.status, 201);
   const uploaded = (upload?.body as { data: { objectKey: string; thumbnailUrl: string } }).data;

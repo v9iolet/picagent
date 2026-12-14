@@ -1,20 +1,20 @@
+import { injectApi } from "./offline-http.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
 import { chromium } from "playwright";
-import { createServer } from "vite";
-import { createSuiteStudioApp } from "../server/app.js";
-import { ImageEditorService, MemoryImageEditorRepository } from "../server/image-editor.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import { dispatchInputImageUpload } from "../server/multipart.js";
-import { supportedImageEditorOutpaintRatios } from "../server/providers/image-editor-provider.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+import { createServer } from "./offline-vite.mjs";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { supportedImageEditorOutpaintRatios } from "@picagent/core/providers/image-editor-provider";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 export async function offlineCanvas(t, sizes = ["1K", "2K"], aspectRatios = ["1:1", "3:2"]) {
-  const sample = await readFile("public/assets/gan65-product.jpg");
+  const sample = await readFile("apps/web/public/assets/gan65-product.jpg");
   const libraryRepository = new MemoryLibraryRepository();
   const storage = new MemoryStorage();
   const taskRepository = new MemoryTaskRepository();
@@ -75,23 +75,9 @@ export async function offlineCanvas(t, sizes = ["1K", "2K"], aspectRatios = ["1:
           const path = req.url ?? "/";
           if (!path.startsWith("/api/")) return next();
           try {
-            const data = [];
-            for await (const chunk of req) data.push(chunk);
-            const payload = Buffer.concat(data);
-            const upload = path.match(/^\/api\/suites\/([^/]+)\/input-images$/);
-            const input = path.match(/^\/api\/suites\/([^/]+)\/input-images\/([^/]+)\/preview\/(original|thumbnail)$/);
-            const version = path.match(/^\/api\/suite-tasks\/([^/]+)\/versions\/([^/]+)\/preview$/);
-            const edited = path.match(/^\/api\/image-editor\/tasks\/([^/]+)\/versions\/([^/]+)\/preview$/);
-            let result;
-            if (method === "POST" && path.endsWith("/restore-inputs")) {
-              result = await dispatchInputImageUpload(api, path, payload, req.headers);
-            } else if (upload && method === "POST") {
-              const form = await new Response(payload, { headers: { "content-type": req.headers["content-type"] } }).formData();
-              const file = form.get("file");
-              result = await api.upload(upload[1], {
-                filename: file.name, mimeType: file.type, bytes: Buffer.from(await file.arrayBuffer()),
-                idempotencyKey: req.headers["idempotency-key"],
-              });
+            const result = path === "/api/model-settings"
+              ? { status: 200, body: { data: settings } } : await injectApi(api, req);
+            if (method === "POST" && path.endsWith("/input-images")) {
               const image = result.body?.data;
               // Seed both an input_image (must stay hidden from picker) and a published base_image (must appear in picker).
               if (image) {
@@ -108,14 +94,7 @@ export async function offlineCanvas(t, sizes = ["1K", "2K"], aspectRatios = ["1:
                   status: "published", createdAt: image.createdAt, updatedAt: image.createdAt,
                 });
               }
-            } else if (input) result = await api.preview(input[1], input[2], input[3]);
-            else if (version) result = await api.previewTaskVersion(version[1], version[2]);
-            else if (edited) {
-              const found = (await editorRepository.listVersions(edited[1])).find((v) => v.id === edited[2]);
-              const obj = found ? await storage.get(found.objectKey) : null;
-              result = obj ? { status: 200, raw: obj.bytes, headers: { "content-type": obj.contentType } } : { status: 404, body: { error: { code: "NOT_FOUND", message: "not found" } } };
-            } else if (path === "/api/model-settings") result = { status: 200, body: { data: settings } };
-            else result = await api.request(method, path, { headers: req.headers, body: payload.length ? JSON.parse(payload.toString()) : undefined });
+            }
             res.writeHead(result.status, result.raw ? result.headers : { "Content-Type": "application/json" });
             res.end(result.raw ?? JSON.stringify(result.body));
           } catch (error) {
@@ -143,7 +122,7 @@ export async function seedGeneratedCanvas(api, taskCount) {
   const created = await api.request("POST", "/api/suites", { body: { name: "桌面交付测试", origin: "canvas" } });
   assert.equal(created.status, 201);
   const suiteId = created.body.data.id;
-  const upload = await api.upload(suiteId, { filename: "产品.jpg", mimeType: "image/jpeg", bytes: await readFile("public/assets/gan65-product.jpg") });
+  const upload = await api.upload(suiteId, { filename: "产品.jpg", mimeType: "image/jpeg", bytes: await readFile("apps/web/public/assets/gan65-product.jpg") });
   assert.equal(upload.status, 201);
   const inputId = upload.body.data.id;
   const tasks = [];

@@ -1,15 +1,15 @@
 import { readFile } from "node:fs/promises";
 import sharp from "sharp";
-import { createSuiteStudioApp } from "../server/app.js";
-import type { AuthService } from "../server/auth/auth-service.js";
-import type { ModelSettings } from "../server/model-settings.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryViralVideoRepository } from "../server/repositories/memory-viral-video-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import type { ImageEditRequest, PlanLlmInput } from "../server/types.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import type { AuthService } from "@picagent/core/auth/auth-service";
+import type { ModelSettings } from "@picagent/core/model-settings";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import type { ImageEditRequest, PlanLlmInput } from "@picagent/core/types";
 
 export const base = "/api/viral-video/creators";
 export const form = { gender: "female", ethnicity: "mixed", age: "mature", bodyType: "athletic", market: "japan", appearanceDetail: "圆眼镜" };

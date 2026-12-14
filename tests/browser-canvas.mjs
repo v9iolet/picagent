@@ -1,4 +1,4 @@
-// Run with npx tsx --test tests/browser-canvas.mjs. All application data and generation are local.
+// Run with pnpm exec tsx --conditions=development --test tests/browser-canvas.mjs. All application data and generation are local.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { offlineCanvas, seedGeneratedCanvas, cardDescription, longStyle } from "./offline-canvas-fixture.mjs";
@@ -40,6 +40,11 @@ test("成品展示板：直达链接、折叠并复制冻结快照、窄桌面�
   await page.getByRole("tab", { name: "成品展示板", selected: true }).waitFor();
   const gallery = page.getByRole("region", { name: "成品交付视图" });
   await gallery.waitFor();
+  await page.getByRole("tab", { name: "创作板", exact: true }).click();
+  await page.waitForURL(url + `create/canvas/${suiteId}?view=board`);
+  await page.getByRole("tab", { name: "成品展示板" }).click();
+  await page.waitForURL(url + `create/canvas/${suiteId}?view=gallery`);
+  await gallery.waitFor();
   assert.equal(await page.getByRole("dialog").count(), 0);
   const inspector = gallery.getByRole("complementary", { name: "交付坑位只读详情" });
   const snapshot = inspector.locator("pre");
@@ -59,12 +64,12 @@ test("成品展示板：直达链接、折叠并复制冻结快照、窄桌面�
   await inspector.getByRole("button", { name: "复制提示词", exact: true }).click();
   assert.equal(await page.evaluate(() => window.copiedSnapshot), frozenPrompt);
 
-  await gallery.locator(".dg-export-field select").nth(1).selectOption("jpeg");
+  await gallery.getByRole("combobox", { name: "导出格式" }).selectOption("jpeg");
   for (const width of [1920, 1440, 1280, 1180, 1024, 768]) {
     await page.setViewportSize({ width, height: 900 });
     const galleryBox = await gallery.boundingBox();
     assert.ok(galleryBox.x + galleryBox.width <= width + 1, `gallery exceeds ${width}px viewport`);
-    for (const [container, children] of [[".dg-toolbar", "button"], [".dg-export-bar", ":scope > *"]]) {
+    for (const [container, children] of [["[data-testid=delivery-actions]", "button"], ["[aria-label=多平台导出规格配置]", ":scope > *"]]) {
       const region = gallery.locator(container);
       const boundary = await region.boundingBox();
       assert.ok(boundary.x + boundary.width <= width + 1, `${container} exceeds ${width}px viewport`);
@@ -80,7 +85,7 @@ test("成品展示板：直达链接、折叠并复制冻结快照、窄桌面�
     const hero = gallery.getByRole("region", { name: "主图轮播预览" });
     assert.equal(await hero.evaluate((element) => element.scrollWidth <= element.clientWidth + 1), true);
   }
-  const mainBox = await gallery.locator(".dg-main").boundingBox();
+  const mainBox = await gallery.locator("[data-testid=delivery-main]").boundingBox();
   const inspectorBox = await inspector.boundingBox();
   assert.ok(mainBox.y + mainBox.height <= inspectorBox.y, "窄屏下检查器排列在内容区之后");
   await page.getByRole("button", { name: "返回画布列表", exact: true }).click();
@@ -101,13 +106,13 @@ test("创作画布：任务摘要显示核心提示词，整理后所有卡片�
   assert.equal(initialLayout.status, 200);
   await page.goto(url + `create/canvas/${suiteId}`);
   const nodes = page.locator(".react-flow__node");
-  await page.locator(".wb-task-card").last().waitFor();
+  await page.locator("[data-testid=task-card]").last().waitFor();
   assert.equal(await nodes.count(), 7);
-  const cards = page.locator(".wb-task-prompt");
+  const cards = page.locator("[data-testid=task-prompt]");
   const previews = await cards.allTextContents();
   assert.equal(previews.length, 5);
   for (const text of previews) assert.ok(text === cardDescription, "卡片仅显示核心画面描述");
-  assert.equal(await page.locator(".wb-task-stats").first().getByText(`${cardDescription.length} 字`, { exact: true }).count(), 1);
+  assert.equal(await page.locator("[data-testid=task-stats]").first().getByText(`${cardDescription.length} 字`, { exact: true }).count(), 1);
   assert.match(await page.getByRole("textbox", { name: "提示词草稿", exact: true }).inputValue(), /系统安全约束/);
 
   const edgePath = (taskId) => page.getByTestId(`rf__edge-input:${inputId}->task:${taskId}`).locator(".react-flow__edge-path");
@@ -131,7 +136,7 @@ test("创作画布：任务摘要显示核心提示词，整理后所有卡片�
   assert.equal(inputY - styleY, styleHeight + 40);
   await page.getByText("已按三泳道自动整理画布布局", { exact: true }).waitFor();
   await page.waitForFunction(() => {
-    const canvas = document.querySelector(".wb-canvas").getBoundingClientRect();
+    const canvas = document.querySelector("[data-testid=canvas]").getBoundingClientRect();
     const cards = [...document.querySelectorAll(".react-flow__node")];
     return cards.length === 7 && cards.every((card) => {
       const box = card.getBoundingClientRect();
@@ -143,7 +148,7 @@ test("创作画布：任务摘要显示核心提示词，整理后所有卡片�
   assert.deepEqual(await edgeStyle(edgePath(tasks[0])), ["rgb(37, 99, 235)", "2.6px", "1"]);
   assert.equal((await edgeStyle(edgePath(tasks[1])))[2], "0.28");
   await page.reload();
-  await page.locator(".wb-task-card").last().waitFor();
+  await page.locator("[data-testid=task-card]").last().waitFor();
   assert.equal(await nodes.count(), 7);
   assertDisjoint(await Promise.all((await nodes.all()).map((node) => node.boundingBox())), "重新打开后的画布卡片");
 });
@@ -162,7 +167,7 @@ test("生图画布：新建、上传、绑定、选择 2K 后用选定尺寸出�
 
   const fileChooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "上传商品图", exact: true }).click();
-  await (await fileChooser).setFiles("public/assets/gan65-product.jpg");
+  await (await fileChooser).setFiles("apps/web/public/assets/gan65-product.jpg");
   await page.getByRole("heading", { name: "原图 1", exact: true }).waitFor();
   await page.getByRole("button", { name: "新建任务卡" }).click();
   const modal = page.getByRole("dialog", { name: "自由新增画布任务卡" });
@@ -194,7 +199,7 @@ test("生图画布：新建、上传、绑定、选择 2K 后用选定尺寸出�
   await page.getByRole("button", { name: "从图片库选择" }).click();
   const library = page.getByRole("dialog", { name: "选择图片库参考图" });
   await library.getByRole("button", { name: /白底底图 · gan65-product\.jpg.*白底底图/ }).waitFor();
-  assert.equal(await library.locator(".rp-picker-item").count(), 1);
+  assert.equal(await library.locator("[data-testid=material]").count(), 1);
   await library.getByRole("button", { name: "取消", exact: true }).click();
 
   const size = page.getByRole("combobox", { name: /^分辨率/ });
@@ -206,7 +211,7 @@ test("生图画布：新建、上传、绑定、选择 2K 后用选定尺寸出�
   await size.selectOption("2K");
   await card.getByText("2K", { exact: true }).waitFor();
   await generateInspector.click();
-  await card.locator(".wb-card-state").filter({ hasText: /^已生成$/ }).waitFor();
+  await card.locator("[data-testid=task-status]").filter({ hasText: /^已生成$/ }).waitFor();
   await card.getByRole("img", { name: "棚拍商品" }).evaluate((image) => image.decode());
   const after = await api.request("GET", `/api/suites/${suiteId}/workbench`);
   assert.equal(after.body.data.batches[0].status, "completed");
@@ -303,12 +308,12 @@ test("创作画布：AI 改图支持空输入重绘和按指令修改", async (t
 
   const dialog = page.getByRole("dialog", { name: "图片编辑器" });
   const area = dialog.getByLabel("调整要求");
-  const sourceBody = dialog.locator(".wb-editor-source-prompt p");
-  const editButton = page.locator(".wb-task-card:not(.wb-edit-child-card) .wb-card-edit");
+  const sourceBody = dialog.locator("[data-testid=source-prompt] p");
+  const editButton = page.locator("[data-testid=task-card][data-derived=false] [data-testid=edit-image]");
   const instruction = "商品向左移动一点，换成浅灰色背景";
   for (const [index, input] of ["", instruction].entries()) {
     await editButton.click();
-    await dialog.locator(".wb-editor-tools").getByRole("button", { name: /^AI 改图/ }).waitFor();
+    await dialog.locator("[data-testid=editor-tools]").getByRole("button", { name: /^AI 改图/ }).waitFor();
     assert.equal(await area.inputValue(), "");
     assert.equal(await area.getAttribute("placeholder"), "输入调整要求（选填，空着将按原提示词重绘）。如：商品向左移动一点，换成浅灰色背景…");
     assert.equal(await sourceBody.isVisible(), false);
@@ -331,7 +336,7 @@ test("创作画布：AI 改图支持空输入重绘和按指令修改", async (t
       assert.equal(attempt.command.prompt, sourcePrompt);
     }
     await dialog.waitFor({ state: "hidden" });
-    await page.locator(".wb-edit-child-card .wb-card-state").filter({ hasText: /^已生成$/ }).nth(index).waitFor();
+    await page.locator("[data-testid=task-card][data-derived=true] [data-testid=task-status]").filter({ hasText: /^已生成$/ }).nth(index).waitFor();
   }
 });
 
@@ -340,7 +345,7 @@ test("创作画布：扩图仅可选择渠道支持的比例，无可用比例�
   const { api, url, page } = await offlineCanvas(t, ["1K"], aspectRatios);
   const { suiteId } = await seedGeneratedCanvas(api, 1);
   await page.goto(url + `create/canvas/${suiteId}`);
-  const edit = page.locator(".wb-task-card:not(.wb-edit-child-card) .wb-card-edit");
+  const edit = page.locator("[data-testid=task-card][data-derived=false] [data-testid=edit-image]");
   const dialog = page.getByRole("dialog", { name: "图片编辑器" });
   const expand = dialog.getByRole("button", { name: /^扩图/ });
   await edit.click();
@@ -367,10 +372,10 @@ test("创作画布：未配 OCR 时可手工编辑文字，切换工具保留草
   const { api, url, page } = await offlineCanvas(t);
   const { suiteId } = await seedGeneratedCanvas(api, 2);
   await page.goto(url + `create/canvas/${suiteId}`);
-  await page.locator(".wb-task-card").first().waitFor();
+  await page.locator("[data-testid=task-card]").first().waitFor();
 
   assert.equal(await page.getByRole("button", { name: "卖点排版" }).count(), 0);
-  assert.equal(await page.locator(".wb-card-vector-overlay").count(), 0);
+  assert.equal(await page.locator("[data-testid=task-card] svg:not(:has(use)), [data-testid=task-card] canvas").count(), 0);
 
   const capabilitiesGate = Promise.withResolvers();
   await page.route("**/api/image-editor/capabilities", async (route) => {
@@ -382,14 +387,14 @@ test("创作画布：未配 OCR 时可手工编辑文字，切换工具保留草
   page.on("request", (request) => {
     if (request.url().endsWith("/ocr")) ocrRequests.push(request.url());
   });
-  await page.locator(".wb-task-card:not(.wb-edit-child-card) .wb-card-edit").first().click();
+  await page.locator("[data-testid=task-card][data-derived=false] [data-testid=edit-image]").first().click();
   const dialog = page.getByRole("dialog", { name: "图片编辑器" });
   await dialog.waitFor();
   await dialog.getByLabel("调整要求").fill("保留在 AI 改图里的草稿");
   await dialog.getByRole("button", { name: "添加到对话" }).click();
   await dialog.getByRole("button", { name: "更新对话操作" }).waitFor();
 
-  const changeTextTool = dialog.locator(".wb-editor-tools button", { hasText: "编辑文字" });
+  const changeTextTool = dialog.locator("[data-testid=editor-tools] button", { hasText: "编辑文字" });
   await changeTextTool.click();
   try {
     await dialog.getByRole("status").filter({ hasText: "正在检查文字识别能力" }).waitFor();
@@ -405,7 +410,7 @@ test("创作画布：未配 OCR 时可手工编辑文字，切换工具保留草
   assert.doesNotMatch(await dialog.innerText(), /fetch failed/);
 
   await addManualTextEdit(page, dialog, "旧卖点标题", "65W 便携快充");
-  const reEditTool = dialog.locator(".wb-editor-tools").getByRole("button", { name: /^AI 改图/ });
+  const reEditTool = dialog.locator("[data-testid=editor-tools]").getByRole("button", { name: /^AI 改图/ });
   await reEditTool.click();
   assert.equal(await dialog.getByLabel("调整要求").inputValue(), "保留在 AI 改图里的草稿");
   await changeTextTool.click();
@@ -428,8 +433,8 @@ test("创作画布：未配 OCR 时可手工编辑文字，切换工具保留草
   }
   await dialog.waitFor({ state: "hidden" });
 
-  await page.locator(".wb-edit-child-card").first().waitFor();
-  await page.locator(".wb-edit-child-card").first().locator(".wb-card-state").filter({ hasText: /^已生成$/ }).waitFor();
+  await page.locator("[data-testid=task-card][data-derived=true]").first().waitFor();
+  await page.locator("[data-testid=task-card][data-derived=true]").first().locator("[data-testid=task-status]").filter({ hasText: /^已生成$/ }).waitFor();
   assert.deepEqual(ocrRequests, []);
 });
 
@@ -453,9 +458,9 @@ test("创作画布：将新文字手工改回原文会清理已存草稿", async
   assert.equal(savedDraft.status, 200);
 
   await page.goto(url + `create/canvas/${suiteId}`);
-  const edit = page.locator(".wb-task-card:not(.wb-edit-child-card) .wb-card-edit");
+  const edit = page.locator("[data-testid=task-card][data-derived=false] [data-testid=edit-image]");
   const dialog = page.getByRole("dialog", { name: "图片编辑器" });
-  const textTool = dialog.locator(".wb-editor-tools button", { hasText: "编辑文字" });
+  const textTool = dialog.locator("[data-testid=editor-tools] button", { hasText: "编辑文字" });
   await edit.click();
   await textTool.click();
   const replacement = dialog.getByLabel("新文字：旧标题", { exact: true });
@@ -480,13 +485,13 @@ test("创作画布：没有商品原图时上传依据图并完成商品还原",
   const { api, url, page } = await offlineCanvas(t);
   const { suiteId } = await seedGeneratedCanvas(api, 1);
   await page.goto(url + `create/canvas/${suiteId}`);
-  await page.locator(".wb-task-card .wb-card-edit").first().click();
+  await page.locator("[data-testid=task-card] [data-testid=edit-image]").first().click();
   const dialog = page.getByRole("dialog", { name: "图片编辑器" });
   await dialog.getByRole("button", { name: /^商品还原/ }).click();
   await dialog.getByText("当前图片没有商品原图，请上传一张依据图。").waitFor();
   const restore = dialog.getByRole("button", { name: "还原商品", exact: true });
   assert.equal(await restore.isDisabled(), true);
-  await dialog.getByLabel("上传", { exact: true }).setInputFiles("public/assets/gan65-product.jpg");
+  await dialog.getByLabel("上传", { exact: true }).setInputFiles("apps/web/public/assets/gan65-product.jpg");
   const preview = dialog.getByRole("img", { name: "已上传的商品外观依据图" });
   await preview.waitFor();
   await preview.evaluate((image) => image.decode());
@@ -499,7 +504,7 @@ test("创作画布：没有商品原图时上传依据图并完成商品还原",
   assert.equal(snapshot.attachedInputs.length, 1);
   assert.match(snapshot.attachedInputs[0].objectKey, /\/restore-inputs\//);
   await dialog.waitFor({ state: "hidden" });
-  await page.locator(".wb-edit-child-card .wb-card-state").filter({ hasText: /^已生成$/ }).waitFor();
+  await page.locator("[data-testid=task-card][data-derived=true] [data-testid=task-status]").filter({ hasText: /^已生成$/ }).waitFor();
 });
 
 test("图片资源库联动：画布单卡归档后 /assets 隐藏且预览仍 200；编辑器派生图进入 /assets 标注编辑生成并可软删除", async (t) => {
@@ -511,8 +516,8 @@ test("图片资源库联动：画布单卡归档后 /assets 隐藏且预览仍 2
   // 1. Open /assets -> both generated task cards (商品视图 1, 商品视图 2) appear under AI 生成结果
   await page.goto(url + "assets");
   await page.getByRole("radio", { name: "AI 生成结果", exact: true }).check();
-  await page.locator(".style-card", { hasText: "商品视图 1" }).waitFor();
-  await page.locator(".style-card", { hasText: "商品视图 2" }).waitFor();
+  await page.getByRole("article").filter({ hasText: "商品视图 1" }).waitFor();
+  await page.getByRole("article").filter({ hasText: "商品视图 2" }).waitFor();
   await page.getByText("第 1 / 1 页 · 共 2 项").waitFor();
 
   // Record task 1's version preview URL before archiving
@@ -528,42 +533,42 @@ test("图片资源库联动：画布单卡归档后 /assets 隐藏且预览仍 2
   await page.goto(url + "assets");
   await page.getByRole("radio", { name: "AI 生成结果", exact: true }).check();
   await page.getByText("第 1 / 1 页 · 共 1 项").waitFor();
-  await page.locator(".style-card", { hasText: "商品视图 2" }).waitFor();
-  assert.equal(await page.locator(".style-card", { hasText: "商品视图 1" }).count(), 0);
+  await page.getByRole("article").filter({ hasText: "商品视图 2" }).waitFor();
+  assert.equal(await page.getByRole("article").filter({ hasText: "商品视图 1" }).count(), 0);
   const archivedPreview = await page.request.get(url + `api/library/resources/${encodeURIComponent(`task-version:${task1VersionId}`)}/preview`);
   assert.equal(archivedPreview.status(), 200);
 
   // 3. Open canvas -> edit remaining card (商品视图 2) in image editor -> child card generated
   await page.goto(url + `create/canvas/${suiteId}`);
-  await page.locator(".wb-task-card:not(.wb-edit-child-card) .wb-card-edit").first().click();
+  await page.locator("[data-testid=task-card][data-derived=false] [data-testid=edit-image]").first().click();
   const editorDialog = page.getByRole("dialog", { name: "图片编辑器" });
   await editorDialog.waitFor();
-  await editorDialog.locator(".wb-editor-tools button", { hasText: "编辑文字" }).click();
+  await editorDialog.locator("[data-testid=editor-tools] button", { hasText: "编辑文字" }).click();
   await addManualTextEdit(page, editorDialog, "旧标题", "新品主图");
   await editorDialog.getByRole("button", { name: "开始生成（新建编辑子卡）" }).click();
   await editorDialog.waitFor({ state: "hidden" });
-  await page.locator(".wb-edit-child-card").first().locator(".wb-card-state").filter({ hasText: /^已生成$/ }).waitFor();
+  await page.locator("[data-testid=task-card][data-derived=true]").first().locator("[data-testid=task-status]").filter({ hasText: /^已生成$/ }).waitFor();
 
   // 4. Open /assets -> editor-derived image appears under AI 生成结果 with 编辑生成 source label, loads cleanly, and can be soft-deleted
   await page.goto(url + "assets");
   await page.getByRole("radio", { name: "AI 生成结果", exact: true }).check();
   await page.getByText("第 1 / 1 页 · 共 2 项").waitFor();
-  const editedCard = page.locator(".style-card", { hasText: "商品视图 2 · 编辑版本 1" });
+  const editedCard = page.getByRole("article").filter({ hasText: "商品视图 2 · 编辑版本 1" });
   await editedCard.waitFor();
   await editedCard.click();
-  const inspector = page.locator(".style-inspector");
+  const inspector = page.getByRole("complementary", { name: "图片详情" });
   await inspector.getByText("编辑生成", { exact: true }).waitFor();
-  const detailImg = inspector.locator(".style-detail-image img");
+  const detailImg = inspector.getByRole("img");
   await detailImg.waitFor();
   assert.equal(await detailImg.evaluate((el) => el.complete && el.naturalWidth > 0), true);
 
   await inspector.getByRole("button", { name: "删除图片" }).click();
-  const confirm = page.getByRole("dialog");
+  const confirm = page.getByRole("alertdialog");
   await confirm.waitFor();
   await confirm.getByRole("button", { name: "确认删除" }).click();
   await page.getByText("图片已从资源库删除").waitFor();
   await page.getByText("第 1 / 1 页 · 共 1 项").waitFor();
-  assert.equal(await page.locator(".style-card", { hasText: "商品视图 2 · 编辑版本 1" }).count(), 0);
+  assert.equal(await page.getByRole("article").filter({ hasText: "商品视图 2 · 编辑版本 1" }).count(), 0);
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join("; ")}`);
 });
@@ -573,7 +578,7 @@ test("爆款视频直达画布时提示返回，列表也过滤混入的视频�
   const video = await repository.createSuite("耳机视频", undefined, "viral_video");
   const canvas = await repository.createSuite("耳机画布", undefined, "canvas");
   await page.goto(url + `create/canvas/${video.id}`);
-  await page.locator(".flow-loading").getByText("爆款视频批次暂不支持在生图画布中打开").waitFor();
+  await page.getByRole("main").getByText("爆款视频批次暂不支持在生图画布中打开", { exact: true }).waitFor();
   await page.route("**/api/suites?view=canvas", route => route.fulfill({ json: { data: [video, canvas] } }));
   await page.getByRole("button", { name: "返回画布列表" }).click();
   const list = page.getByRole("list", { name: "画布列表" });

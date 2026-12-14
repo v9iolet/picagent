@@ -1,11 +1,15 @@
-import { PostgresReverseRepository } from "../server/repositories/postgres-reverse-repository.js";
-import { runWithRequestActor, runWithOwnerUserId } from "../server/auth/request-actor.js";
-import { createModelChannelNetwork } from "../server/providers/model-channel-network.js";
+import { redisFixture, until } from "./queue-fixture.js";
+import { createStudioServices } from "@picagent/core/services/studio-services";
+import { InlineTestQueueAdapter } from "@picagent/core/queue/inline";
+import { workspacePath } from "@picagent/core/workspace-path";
+import { PostgresReverseRepository } from "@picagent/core/repositories/postgres-reverse-repository";
+import { runWithRequestActor, runWithOwnerUserId } from "@picagent/core/auth/request-actor";
+import { createModelChannelNetwork } from "@picagent/core/providers/model-channel-network";
 import { exerciseAdminUsers } from "./admin-users-contract.js";
 import { exerciseWorkspaceIsolation } from "./workspace-isolation-fixture.js";
-import { VIRAL_TYPES, VIRAL_SHORT_DRAMA_TYPES, isViralLeafType } from "../shared/viral-video.js";
+import { VIRAL_TYPES, VIRAL_SHORT_DRAMA_TYPES, isViralLeafType } from "@picagent/shared/viral-video";
 import { exerciseViralBatch } from "./viral-video-repository.js";
-import { PostgresViralVideoRepository } from "../server/repositories/postgres-viral-video-repository.js";
+import { PostgresViralVideoRepository } from "@picagent/core/repositories/postgres-viral-video-repository";
 import { verifyGenerationConcurrency } from "./image-generation-concurrency.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -13,33 +17,33 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { Client, Pool, escapeIdentifier, type PoolClient, type QueryResultRow } from "pg";
 import sharp from "sharp";
-import { defaultImageOptions } from "../shared/model-settings.js";
-import { createSuiteStudioApp } from "../server/app.js";
-import { loadPostgresConfig } from "../server/config.js";
-import { ImageEditorService } from "../server/image-editor.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import type { ListingImage, ListingJob, ListingVersion } from "../server/listing-copy.js";
-import { ModelSettings, PostgresModelSettingsRepository } from "../server/model-settings.js";
-import { backfillDefaultAdminWorkspace, runMigrations } from "../server/migrations.js";
-import { initializeServerAuth } from "../server/auth/startup.js";
-import { AuthService } from "../server/auth/auth-service.js";
-import { PostgresAuthRepository } from "../server/repositories/postgres-auth-repository.js";
-import { requestImageEditorEdit } from "../server/providers/image-editor-provider.js";
-import { PostgresImageEditorRepository } from "../server/repositories/postgres-image-editor-repository.js";
-import { PostgresLibraryRepository } from "../server/repositories/postgres-library-repository.js";
-import { PostgresTaskRepository } from "../server/repositories/postgres-task-repository.js";
-import { PostgresListingRepository } from "../server/repositories/postgres-listing-copy-repository.js";
-import { PostgresPipelineRepository } from "../server/repositories/postgres-pipeline-repository.js";
-import { PostgresReplicaRepository } from "../server/repositories/postgres-replica-repository.js";
-import { PostgresPromptRepository } from "../server/repositories/postgres-prompt-repository.js";
-import { importPromptRecordsWithPolicy, parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
-import { PostgresPlatformRepository } from "../server/repositories/postgres-platform-repository.js";
-import { PostgresSuiteRepository } from "../server/repositories/postgres-suite-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
-import { waitUntil } from "../server/suite-pipeline.js";
-import type { ImageEditRequest, SuitePipelineRun } from "../server/types.js";
-import { APLUS_MODULES } from "../shared/aplus.js";
-import { resolveAplusPromptTemplate } from "../server/aplus/aplus-prompt.js";
+import { defaultImageOptions, type ModelChannelInput } from "@picagent/shared/model-settings";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { loadPostgresConfig } from "@picagent/core/config";
+import { ImageEditorService } from "@picagent/core/image-editor";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import type { ListingImage, ListingJob, ListingVersion } from "@picagent/core/listing-copy";
+import { ModelSettings, PostgresModelSettingsRepository } from "@picagent/core/model-settings";
+import { backfillDefaultAdminWorkspace, runMigrations } from "@picagent/core/migrations";
+import { initializeServerAuth } from "@picagent/core/auth/startup";
+import { AuthService } from "@picagent/core/auth/auth-service";
+import { PostgresAuthRepository } from "@picagent/core/repositories/postgres-auth-repository";
+import { requestImageEditorEdit } from "@picagent/core/providers/image-editor-provider";
+import { PostgresImageEditorRepository } from "@picagent/core/repositories/postgres-image-editor-repository";
+import { PostgresLibraryRepository } from "@picagent/core/repositories/postgres-library-repository";
+import { PostgresTaskRepository } from "@picagent/core/repositories/postgres-task-repository";
+import { PostgresListingRepository } from "@picagent/core/repositories/postgres-listing-copy-repository";
+import { PostgresPipelineRepository } from "@picagent/core/repositories/postgres-pipeline-repository";
+import { PostgresReplicaRepository } from "@picagent/core/repositories/postgres-replica-repository";
+import { PostgresPromptRepository } from "@picagent/core/repositories/postgres-prompt-repository";
+import { importPromptRecordsWithPolicy, parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
+import { PostgresPlatformRepository } from "@picagent/core/repositories/postgres-platform-repository";
+import { PostgresSuiteRepository } from "@picagent/core/repositories/postgres-suite-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { waitUntil } from "./wait-until.js";
+import type { ImageEditRequest, SuitePipelineRun } from "@picagent/core/types";
+import { APLUS_MODULES } from "@picagent/shared/aplus";
+import { resolveAplusPromptTemplate } from "@picagent/core/aplus/aplus-prompt";
 
 const skip = process.env.PG_CONTRACT_TEST !== "1";
 const timestamp = "2026-01-01T00:00:00.000Z";
@@ -196,7 +200,7 @@ test("066 文案从来源方案继承归属，同键历史反推回填后仍可�
     const plans = new PostgresReverseRepository(pool);
     const legacy = await plans.createPlan("shared");
     const existing = await runWithOwnerUserId(admin, () => plans.createPlan("shared"));
-    await pool.query(await readFile("db/migrations/066_studio_workspace.sql", "utf8"));
+    await pool.query(await readFile(workspacePath("db/migrations/066_studio_workspace.sql"), "utf8"));
     for (let pass = 0; pass < 2; pass++) {
       await backfillDefaultAdminWorkspace(pool, admin);
       await runWithOwnerUserId(admin, async () => {
@@ -311,7 +315,7 @@ test("063 将历史私有记录及渠道归属配置的管理员，保留共享�
       assert.equal(await copyKey(table, columns, other.id), 0, table);
     }
     const beforeRestart = await migrationData(pool, schemas);
-    await pool.query(await readFile("db/migrations/063_workspace_ownership.sql", "utf8"));
+    await pool.query(await readFile(workspacePath("db/migrations/063_workspace_ownership.sql"), "utf8"));
     assert.equal(await auth.ensureDefaultAdmin(), adminId);
     await backfillDefaultAdminWorkspace(pool, adminId);
     assert.deepEqual(await migrationData(pool, schemas), beforeRestart);
@@ -381,7 +385,7 @@ test("030 idempotently allows commercial selling-point text on ebay and tiktok_s
     for (const row of before.rows.filter((entry) => entry.code !== "ebay" && entry.code !== "tiktok_shop")) {
       assert.doesNotMatch(row.source_note, /\[副图卖点文字规范 v1\]/);
     }
-    const migration030 = await readFile("db/migrations/030_platform_detail_selling_point_text.sql", "utf8");
+    const migration030 = await readFile(workspacePath("db/migrations/030_platform_detail_selling_point_text.sql"), "utf8");
     await pool.query(migration030);
     const after = await pool.query<{ code: string; text_strategy: string; source_note: string; updated_at: Date }>(
       "SELECT code, text_strategy, source_note, updated_at FROM suite_workbench.platform_profiles ORDER BY code",
@@ -504,7 +508,7 @@ test("029 upgrades all 16 listing-copy rules, preserves custom banned words and 
       "UPDATE suite_workbench.platform_profiles SET listing_copy_rules = $1 WHERE code = 'etsy'",
       [{ titleMaxLength: 120, maxBulletPoints: 5, supportsSearchTerms: true, searchTermsMaxBytes: 20, forbiddenWords: ["handmade claim"] }],
     );
-    const sql = await readFile("db/migrations/029_listing_copy_platform_rules_v2.sql", "utf8");
+    const sql = await readFile(workspacePath("db/migrations/029_listing_copy_platform_rules_v2.sql"), "utf8");
     await pool.query(sql);
     await pool.query(sql);
     const expected = Object.fromEntries(Object.entries(platformLimits).map(([code, [titleMaxLength, maxBulletPoints, limits]]) => [
@@ -613,6 +617,118 @@ test("027 accepts image ordinals 1 through 6 and rolls back jobs with out-of-ran
         { code: "23514", constraint: "listing_copy_input_images_ordinal_check" },
       );
       assert.equal(await jobs.get(rejected.id), null);
+    }
+  });
+});
+
+test("BullMQ recovery preserves pending listings and reconciles only old orphaned revisions", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const jobs = new PostgresListingRepository(pool);
+    const active: ListingJob = { ...listingJob(), status: "running", revision: 2, updatedAt: "2020-01-01T00:00:00.000Z" };
+    const orphan = { ...active, id: randomUUID() };
+    const recent = { ...active, id: randomUUID(), updatedAt: new Date().toISOString() };
+    for (const job of [active, orphan, recent]) assert.ok(await jobs.save(job, null));
+    await runMigrations(pool, { recoverStaleAttempts: true, listingPending: async (id, revision) => {
+      assert.equal(revision, 2);
+      assert.notEqual(id, recent.id);
+      return id === active.id;
+    } });
+    assert.equal((await jobs.summary(active.id))?.status, "running");
+    assert.equal((await jobs.summary(recent.id))?.status, "running");
+    assert.equal((await jobs.summary(orphan.id))?.errorCode, "LISTING_GENERATION_INTERRUPTED");
+  });
+});
+
+test("BullMQ migration replay and reconciliation protect live runs, fresh submissions and pending flows", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const pipelines = new PostgresPipelineRepository(pool);
+    const suites = new PostgresSuiteRepository(pool);
+    const create = async (updatedAt = "2020-01-01T00:00:00Z") => (await pipelines.createRun({
+      ...runningPipeline((await suites.createSuite("recovery")).id), updatedAt,
+    })).run;
+    const active = await create(), orphan = await create(), fresh = await create(new Date().toISOString());
+    await runMigrations(pool, { recoverStaleAttempts: true, queueMode: "bullmq" });
+    assert.equal((await pipelines.getRun(orphan.id))?.status, "running");
+    await runMigrations(pool, { recoverStaleAttempts: true, queueMode: "bullmq", maxAgeMs: 60_000,
+      pending: async (queue, key) => queue === "llm-plan" && key === "suite-plan:" + active.id + ":0" });
+    assert.equal((await pipelines.getRun(orphan.id))?.errorCode, "PIPELINE_INTERRUPTED");
+    for (const run of [active, fresh]) assert.equal((await pipelines.getRun(run.id))?.status, "running");
+  });
+});
+
+test("migration 015 replay leaves long-running category prompts to queue-aware recovery", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const suite = await new PostgresSuiteRepository(pool).createSuite("类别提示词");
+    const [template] = await new PostgresPromptRepository(pool).importRecords([parseNormalizedPromptMarkdown(
+      await readFile(workspacePath("prompt/normalized/general-category-prompt-groups.md"), "utf8"), "category.md",
+    )]);
+    const group = randomUUID();
+    await pool.query(`WITH plan AS (
+        INSERT INTO suite_workbench.plan_snapshots
+          (id,suite_id,revision_number,revision_kind,template_version_id,dynamic_input_json,human_input_json,
+           input_image_ids_json,base_version_ids_json,provider,model,is_fake,request_summary_json,
+           raw_output_summary_json,schema_version,created_at)
+        VALUES (gen_random_uuid(),$1,1,'llm',$2,'{}','{}','[]','[]','test','test',true,'{}','{}','suite-structure-plan-v2',now())
+        RETURNING id
+      )
+      INSERT INTO suite_workbench.plan_category_requests
+        (id,suite_id,plan_snapshot_id,category_code,requested_count,status,idempotency_key,template_version_id,
+         provider,model,request_summary_json,created_at)
+      SELECT gen_random_uuid(),$1,id,'main',1,'running','category',$2,'test','test',
+        jsonb_build_object('groupId',$3::text),now()-interval '2 days' FROM plan`, [suite.id, template.templateVersionId, group]);
+    const read = async () => (await pool.query("SELECT status,error_code FROM suite_workbench.plan_category_requests")).rows[0];
+    await runMigrations(pool, { queueMode: "bullmq", recoverStaleAttempts: true,
+      pending: async (queue, key) => queue === "llm-plan" && key === "category-prompts:" + group });
+    assert.deepEqual(await read(), { status: "running", error_code: null });
+    await runMigrations(pool, { queueMode: "bullmq", recoverStaleAttempts: true, pending: async () => false });
+    assert.deepEqual(await read(), { status: "failed", error_code: "GENERATION_INTERRUPTED" });
+  });
+});
+
+test("PG migration replay while a worker holds a live image preserves the attempt and permits the final commit", { skip }, async t => {
+  const queues = process.env.REDIS_CONTRACT_TEST === "1" ? await redisFixture(t, false) : null;
+  const queue = queues?.producer ?? new InlineTestQueueAdapter();
+  if (!queues) t.after(() => queue.close());
+  await withMigratedSchemas(async ({ pool }) => {
+    const repository = new PostgresSuiteRepository(pool), taskRepository = new PostgresTaskRepository(pool);
+    const suite = await repository.createSuite("重启后继续出图");
+    const gate = Promise.withResolvers<void>();
+    let active = false;
+    const bytes = await sharp({ create: { width: 32, height: 32, channels: 3, background: "red" } }).png().toBuffer();
+    const deps = { repository, taskRepository, storage: new MemoryStorage(), provider: {
+      async edit() { active = true; await gate.promise; return { bytes, mimeType: "image/png" }; },
+    } };
+    const app = createSuiteStudioApp({ ...deps, queue });
+    if (queues) {
+      createStudioServices({ ...deps, queue: queues.worker }, "worker");
+      await queues.worker.startWorkers();
+    }
+    const upload = await app.upload(suite.id, { bytes, mimeType: "image/png", filename: "product.png" });
+    assert.equal(upload.status, 201);
+    const { task } = await taskRepository.createCustomTask({
+      suiteId: suite.id, planSnapshotId: null, imageType: "main", title: "主图", purpose: "展示", promptDraft: "生成",
+      sourceInputImageId: upload.body.data.id, generationParams: { size: "1K", ratio: "1:1" },
+    });
+    try {
+      const receipt = await app.request("POST", "/api/suite-tasks/" + task.id + "/generation", {
+        headers: { "idempotency-key": "restart" }, body: {},
+      });
+      assert.equal(receipt.status, 202, JSON.stringify(receipt.body));
+      await until(async () => active);
+      await app.dispose();
+      const [attempt] = (await taskRepository.listTaskVersions(task.id)).attempts;
+      await pool.query("UPDATE suite_workbench.task_generation_attempts SET started_at=now()-interval '2 days' WHERE id=$1", [attempt.id]);
+      await runMigrations(pool, { recoverStaleAttempts: true, queueMode: "bullmq",
+        pending: queues ? queues.producer.hasPendingJob.bind(queues.producer)
+          : async (name, key) => name === "image-gen" && key === "task-image:" + attempt.id && active,
+      });
+      assert.equal((await taskRepository.getAttempt(attempt.id))?.status, "running");
+      gate.resolve();
+      await until(async () => (await queue.getQueueMetrics())["llm-plan"].completed === 1);
+      assert.equal((await taskRepository.getAttempt(attempt.id))?.status, "succeeded");
+      assert.equal((await taskRepository.listTaskVersions(task.id)).versions.length, 1);
+    } finally {
+      gate.resolve();
     }
   });
 });
@@ -1141,6 +1257,14 @@ test("PG 保存 A+ 商品还原交付图与图片库来源，044–046 启动重
       slots: [{ ...initialReservation.slots[0], batchId: orphanBatchId, id: orphanSlotId }],
       attempts: [{ ...initialReservation.attempts[0], slotId: orphanSlotId, id: orphanAttemptId }],
     });
+    await pool.query("UPDATE suite_workbench.task_generation_attempts SET started_at=now()-interval '48 hours' WHERE id=$1", [orphanAttemptId]);
+    let checked = false;
+    await runMigrations(pool, { recoverStaleAttempts: true, queueMode: "bullmq", pending: async (queue, key) => {
+      if (queue === "image-gen" && key === "task-image:" + orphanAttemptId) checked = true;
+      return true;
+    } });
+    assert.ok(checked);
+    assert.equal((await tasks.getAttempt(orphanAttemptId))?.status, "running");
     await runMigrations(pool, { recoverStaleAttempts: true });
     assert.equal((await tasks.getAttempt(orphanAttemptId))?.errorCode, "PIPELINE_INTERRUPTED");
     assert.equal((await tasks.getBatch(orphanBatchId))?.status, "failed");
@@ -1205,7 +1329,7 @@ test("043 and 050–053 publish all 19 A+ Markdown templates and preserve user p
     const records = await Promise.all(published.map(async ({ template, file }) => {
       assert.ok(template, file);
       const sourceFile = `prompt/normalized/${file}`;
-      const record = parseNormalizedPromptMarkdown(await readFile(sourceFile, "utf8"), sourceFile);
+      const record = parseNormalizedPromptMarkdown(await readFile(workspacePath(sourceFile), "utf8"), sourceFile);
       const versionNo = versionThreeCodes.has(record.code) ? 3 : 2;
       assert.deepEqual(template, { ...record, status: "published", versionNo, usedBy: template.usedBy });
       assert.ok(template.usedBy?.length, file);
@@ -1255,19 +1379,18 @@ test("053 fills the missing video preference and preserves configured defaults o
   await withMigratedSchemas(({ pool }) => runWithRequestActor({ kind: "offline_test" }, async () => {
     const repository = new PostgresModelSettingsRepository(pool);
     const settings = new ModelSettings(repository, createModelChannelNetwork({ allowPrivateBaseUrl: true }));
-    const path = "/api/model-settings";
-    const created = await settings.request("POST", path + "/channels", {
+    const created = await settings.saveChannel({
       name: "商品视频", protocol: "openai-compatible", baseUrl: "https://channel.test", apiKey: "offline",
       models: [{ id: "multimedia", capabilities: ["image", "video"] }],
     });
-    assert.equal(created.status, 201);
+    assert.equal(created.channels[0].hasApiKey, true);
     const ref = { channelId: (await repository.read()).channels[0].id, modelId: "multimedia" };
-    await settings.request("PATCH", path + "/preferences", { image: ref });
+    await settings.updatePreferences({ image: ref });
     await pool.query("UPDATE suite_workbench.model_settings SET state = state #- '{preferences,video}'");
-    const migration = await readFile("db/migrations/053_aplus_ai_write_tighten.sql", "utf8");
+    const migration = await readFile(workspacePath("db/migrations/053_aplus_ai_write_tighten.sql"), "utf8");
     await pool.query(migration);
     assert.deepEqual((await repository.read()).preferences, { image: ref, vision: null, video: null });
-    assert.equal((await settings.request("PATCH", path + "/preferences", { video: ref })).status, 200);
+    assert.deepEqual((await settings.updatePreferences({ video: ref })).preferences.video, ref);
     await pool.query(migration);
     assert.deepEqual((await repository.read()).preferences, { image: ref, vision: null, video: ref });
     assert.equal((await settings.resolve("video"))?.model, "multimedia");
@@ -1365,11 +1488,11 @@ test("PG replica repository normalizes null remark, creates replica tasks, recov
 
     // Importing unchanged replica markdown after 036 v2 seed must match published v2 without creating duplicate v3 drafts
     const composeRecord = parseNormalizedPromptMarkdown(
-      await readFile("prompt/normalized/replica-compose.md", "utf8"),
+      await readFile(workspacePath("prompt/normalized/replica-compose.md"), "utf8"),
       "prompt/normalized/replica-compose.md",
     );
     const highRecord = parseNormalizedPromptMarkdown(
-      await readFile("prompt/normalized/replica-high.md", "utf8"),
+      await readFile(workspacePath("prompt/normalized/replica-high.md"), "utf8"),
       "prompt/normalized/replica-high.md",
     );
     const imported = await prompts.importRecords([composeRecord, highRecord]);
@@ -2078,7 +2201,7 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
       "prompt/normalized/general-repair-design.md",
     ];
     const records = await Promise.all(
-      files.map(async (file) => parseNormalizedPromptMarkdown(await readFile(file, "utf8"), file)),
+      files.map(async (file) => parseNormalizedPromptMarkdown(await readFile(workspacePath(file), "utf8"), file)),
     );
     await importPromptRecordsWithPolicy(prompts, records, { publish: true });
 
@@ -3085,7 +3208,7 @@ test("037 adds source_card_id index and drops created_at index idempotently; PG 
 
 test("038 migration enforces product library and onboarding constraints, cascades, and PostgresProductCardRepository CRUD", { skip }, async () => {
   const { PostgresProductCardRepository } = await import(
-    "../server/repositories/postgres-product-card-repository.js"
+    "@picagent/core/repositories/postgres-product-card-repository"
   );
 
   await withMigratedSchemas(async ({ pool }) => {
@@ -3352,12 +3475,12 @@ test("038 migration enforces product library and onboarding constraints, cascade
 
 test("039 migration extends prompt stages, seeds product.onboarding idempotently, and supports PostgresProductOnboardingRepository", { skip }, async () => {
   const { PostgresProductCardRepository } = await import(
-    "../server/repositories/postgres-product-card-repository.js"
+    "@picagent/core/repositories/postgres-product-card-repository"
   );
   const { PostgresProductOnboardingRepository } = await import(
-    "../server/product-onboarding/index.js"
+    "@picagent/core/product-onboarding/index"
   );
-  const { importPromptRecordsWithPolicy } = await import("../server/prompt-library.js");
+  const { importPromptRecordsWithPolicy } = await import("@picagent/core/prompt-library");
 
   await withMigratedSchemas(async ({ pool }) => {
     const prompts = new PostgresPromptRepository(pool);
@@ -3374,7 +3497,7 @@ test("039 migration extends prompt stages, seeds product.onboarding idempotently
 
     // 2. source_sha256 strictly matches prompt/normalized/product-onboarding.md and import-prompts is idempotent
     const sourcePath = "prompt/normalized/product-onboarding.md";
-    const markdown = await readFile(sourcePath, "utf8");
+    const markdown = await readFile(workspacePath(sourcePath), "utf8");
     const parsedRecord = parseNormalizedPromptMarkdown(markdown, sourcePath);
     const seededRuntime = await prompts.getPublishedVersion(
       published[0].templateVersionId,
@@ -3550,7 +3673,7 @@ test("040 migration upgrades legacy 001..039 database, drops category/sku_code, 
   const { readdir } = await import("node:fs/promises");
   const path = await import("node:path");
   const { PostgresProductCardRepository } = await import(
-    "../server/repositories/postgres-product-card-repository.js"
+    "@picagent/core/repositories/postgres-product-card-repository"
   );
 
   const client = new Client({ ...loadPostgresConfig(), connectionTimeoutMillis: 10_000 });
@@ -3616,7 +3739,7 @@ test("040 migration upgrades legacy 001..039 database, drops category/sku_code, 
     } as unknown as Pool;
 
     // 1. Run migrations 001..039 only, then simulate legacy pre-040 product_cards row and legacy v1 prompt seed
-    const migrationDir = path.resolve("db/migrations");
+    const migrationDir = workspacePath("db/migrations");
     const pre040Files = (await readdir(migrationDir))
       .filter((file) => /^\d{3}_.+\.sql$/.test(file) && file < "040_")
       .sort();
@@ -3672,7 +3795,7 @@ test("040 migration upgrades legacy 001..039 database, drops category/sku_code, 
     // Verify product.onboarding v1 was upgraded in-place to the latest 6+3 prompt & sha256
     const prompts = new PostgresPromptRepository(pool);
     const sourcePath = "prompt/normalized/product-onboarding.md";
-    const parsedRecord = parseNormalizedPromptMarkdown(await readFile(sourcePath, "utf8"), sourcePath);
+    const parsedRecord = parseNormalizedPromptMarkdown(await readFile(workspacePath(sourcePath), "utf8"), sourcePath);
     const published = await prompts.listPublished("product_onboarding");
     assert.equal(published.length, 1);
     assert.equal(published[0].versionNo, 1);
@@ -3759,12 +3882,14 @@ test("055 preserves video batches and template stages on replay and recovers onl
 
     const activeIndex = await pool.query("SELECT indexdef FROM pg_indexes WHERE schemaname=$1 AND indexname='viral_video_versions_active_idx'", [schemas[0]]);
     assert.match(activeIndex.rows[0].indexdef, /WHERE .*status.*'pending'.*'running'/);
-    const migration = await readFile("db/migrations/055_viral_video_foundation.sql", "utf8");
+    const migration = await readFile(workspacePath("db/migrations/055_viral_video_foundation.sql"), "utf8");
     const before = await migrationData(pool, schemas);
     await pool.query(migration);
     await pool.query(migration);
     await runMigrations(pool);
     assert.deepEqual(await migrationData(pool, schemas), before);
+    await runMigrations(pool, { queueMode: "bullmq", recoverStaleAttempts: true, pending: async () => true });
+    assert.deepEqual(await migrationData(pool, schemas), before, "queue-managed videos survive API startup");
     const tables = before.filter(t => t.table.includes(".\"viral_video_"));
     assert.equal(tables.length, 6);
     await runMigrations(pool, { recoverStaleAttempts: true });
@@ -3808,7 +3933,7 @@ test("056 publishes the 16 normalized viral video templates byte-for-byte and pr
       assert.equal(published.length, stage === "viral_video_type_rule" ? 13 : 1);
       for (const item of published) {
         const path = "prompt/normalized/" + item.code.replaceAll(".", "-") + ".md";
-        const record = parseNormalizedPromptMarkdown(await readFile(path, "utf8"), path);
+        const record = parseNormalizedPromptMarkdown(await readFile(workspacePath(path), "utf8"), path);
         const template = await prompts.getPublishedVersion(item.templateVersionId, stage);
         assert.deepEqual(template, { ...record, versionNo: 1, status: "published", usedBy: item.usedBy });
         records.push(record);
@@ -3831,14 +3956,14 @@ test("056 publishes the 16 normalized viral video templates byte-for-byte and pr
 
 test("057 seeds match memory and replay preserves edits and soft deletion", { skip }, async () => {
   await withMigratedSchemas(async ({pool}) => {
-    const { builtinHooks } = await import("../server/viral-video/hook-seeds.js");
+    const { builtinHooks } = await import("@picagent/core/viral-video/hook-seeds");
     const repo = new PostgresViralVideoRepository(pool);
     const seeds = await repo.listHooks("all", null, 50);
     assert.deepEqual(seeds.map(({ createdAt, ...row }) => row), builtinHooks.map(({ createdAt, ...row }) => row));
     const [edited, removed] = seeds;
     await repo.updateHook(edited.id, {name:"管理员修改"});
     assert.ok(await repo.deleteHook(removed.id));
-    const sql = await readFile("db/migrations/057_viral_video_hook_seeds.sql","utf8");
+    const sql = await readFile(workspacePath("db/migrations/057_viral_video_hook_seeds.sql"),"utf8");
     await pool.query(sql);
     await pool.query(sql);
     assert.equal((await repo.getHook(edited.id))?.name, "管理员修改");
@@ -3848,7 +3973,7 @@ test("057 seeds match memory and replay preserves edits and soft deletion", { sk
 });
 
 test("达人种子与内存一致，重放保留预设维护结果", { skip }, async () => {
-  const { creatorSeeds } = await import("../server/viral-video/creator-seeds.js");
+  const { creatorSeeds } = await import("@picagent/core/viral-video/creator-seeds");
   await withMigratedSchemas(async ({ pool }) => {
     const repo = new PostgresViralVideoRepository(pool);
     const query = { scope: "system" as const, market: null, afterId: null, afterTime: null, limit: 50 };
@@ -3865,7 +3990,7 @@ test("达人种子与内存一致，重放保留预设维护结果", { skip }, a
     await repo.deleteCreator(initial[0].id);
     await pool.query("UPDATE suite_workbench.viral_video_creators SET name='已编辑',external_image_url=$2 WHERE id=$1",
       [initial[1].id, "/viral-video/creators/portrait-2.svg"]);
-    await pool.query(await readFile("db/migrations/058_viral_video_creator_seeds.sql", "utf8"));
+    await pool.query(await readFile(workspacePath("db/migrations/058_viral_video_creator_seeds.sql"), "utf8"));
     assert.equal(await repo.getCreator(initial[0].id), null);
     const edited = await repo.getCreator(initial[1].id);
     assert.equal(edited?.name, "已编辑");
@@ -3892,7 +4017,12 @@ test("爆款视频批次提交、版本写入和重出在 PG 中保持原子性"
       videoPrompt: "展示", inputSnapshot: {}, promptTemplateSnapshot: {} };
     assert.equal(await repo.savePlan(suiteId, {}, [{ task, version }], { run, title: null, suites, pipelines }), true);
     assert.equal(await repo.savePlan(suiteId, {}, [{ task, version }], { run, title: null, suites, pipelines }), false);
+    const claims = await Promise.all([repo.claimSubmission(version.id, true), repo.claimSubmission(version.id, true)]);
+    assert.deepEqual(claims.sort(), [false, true]);
     await repo.markSubmitted({ ...version, providerTaskId: "remote-id", submittedAt: timestamp });
+    const cursors = await Promise.all(["first", "second"].map(key => repo.changePollKey(version.id, null, key)));
+    assert.deepEqual(cursors.sort(), [false, true]);
+    assert.ok(["first", "second"].includes((await repo.pollKey(version.id))!));
     assert.equal((await repo.listInFlightVersions())[0]?.providerTaskId, "remote-id");
     const second = { ...version, id: randomUUID(), versionNo: 2 };
     assert.equal(await repo.beginNextVersion(second), false);
@@ -3911,7 +4041,7 @@ test("爆款视频批次提交、版本写入和重出在 PG 中保持原子性"
 async function loadTicket10Seeds(pool: Pool) {
   await pool.query("DELETE FROM suite_workbench.viral_video_hooks");
   await pool.query("DELETE FROM suite_workbench.viral_video_creators");
-  await pool.query(await readFile("tests/fixtures/viral-video-ticket-10-seeds.sql", "utf8"));
+  await pool.query(await readFile(workspacePath("tests/fixtures/viral-video-ticket-10-seeds.sql"), "utf8"));
 }
 
 test("059 upgrades legacy media and summaries, preserving uploaded and non-builtin records on replay", { skip }, async () => {
@@ -3936,7 +4066,7 @@ test("059 upgrades legacy media and summaries, preserving uploaded and non-built
         is_builtin=(id <> $3), source_kind=CASE WHEN id=$4 THEN 'personal_upload' ELSE source_kind END
         WHERE id=$1`, [seed.id, summary, customCreator.id, personal.id]);
     }
-    const migration = await readFile("db/migrations/059_viral_video_real_seeds.sql", "utf8");
+    const migration = await readFile(workspacePath("db/migrations/059_viral_video_real_seeds.sql"), "utf8");
     await pool.query(migration);
     for (const seed of hooks) {
       const row = await repo.getHook(seed.id);
@@ -3972,13 +4102,13 @@ test("059 upgrades legacy media and summaries, preserving uploaded and non-built
 });
 
 test("060 upgrades Ticket 10 defaults and preserves admin edits across replays", { skip }, async () => {
-  const { builtinHooks } = await import("../server/viral-video/hook-seeds.js");
-  const { creatorSeeds } = await import("../server/viral-video/creator-seeds.js");
+  const { builtinHooks } = await import("@picagent/core/viral-video/hook-seeds");
+  const { creatorSeeds } = await import("@picagent/core/viral-video/creator-seeds");
   await withMigratedSchemas(async ({ pool, schemas }) => {
     const repo = new PostgresViralVideoRepository(pool);
     const query = { scope: "system" as const, market: null, afterId: null, afterTime: null, limit: 50 };
-    const upgrade = await readFile("db/migrations/060_viral_video_vertical_hooks_and_creators.sql", "utf8");
-    const mediaUpgrade = await readFile("db/migrations/059_viral_video_real_seeds.sql", "utf8");
+    const upgrade = await readFile(workspacePath("db/migrations/060_viral_video_vertical_hooks_and_creators.sql"), "utf8");
+    const mediaUpgrade = await readFile(workspacePath("db/migrations/059_viral_video_real_seeds.sql"), "utf8");
     await loadTicket10Seeds(pool);
     await pool.query(mediaUpgrade);
     await pool.query(upgrade);
@@ -4056,12 +4186,12 @@ test("重启按两个在途批次的所属账号恢复轮询与取片", { skip }
       const userId = randomUUID();
       await pool.query("INSERT INTO suite_workbench.auth_users(id,username,password_hash,role) VALUES($1,$2,'unused','user')", [userId, username]);
       await runWithOwnerUserId(userId, async () => {
-        const channel = { name: username, protocol: "openai-compatible", apiKey: "key-" + username,
+        const channel: ModelChannelInput = { name: username, protocol: "openai-compatible", apiKey: "key-" + username,
           baseUrl: "https://1.1.1.1", models: [{ id: "movie", capabilities: ["video"] }] };
         // Two simultaneous first writes must keep both channels.
         const replies = await Promise.all([channel, { ...channel, name: "备用" }].map(
-          input => settings.request("POST", "/api/model-settings/channels", input)));
-        assert.ok(replies.every(reply => reply.status === 201));
+          input => settings.saveChannel(input)));
+        assert.ok(replies.every(reply => reply.channels.some(c => c.hasApiKey)));
         const saved = await new PostgresModelSettingsRepository(pool).read();
         assert.equal(saved.channels.length, 2);
         const primary = saved.channels.find(c => c.name === username)!;
@@ -4105,4 +4235,95 @@ test("商品建档与图片库 HTTP 接口按 PG 工作区隔离", { skip }, asy
 test("创作工作台、视频素材及编辑幂等键按 PG 工作区隔离", { skip }, async () => {
   const { exerciseStudioIsolation } = await import("./studio-isolation-fixture.js");
   await withConcurrentMigratedSchemas(({ pool }) => exerciseStudioIsolation(pool));
+});
+
+test("BullMQ checks the exact script and submit jobs before settling stale video orphans", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const suites = new PostgresSuiteRepository(pool);
+    const runs = new PostgresPipelineRepository(pool);
+    const videos = new PostgresViralVideoRepository(pool);
+    const stale = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    const script = await suites.createSuite("编剧", undefined, "viral_video");
+    const { run } = await runs.createRun({ ...runningPipeline(script.id), currentPhase: "viral_scripting",
+      resumeCount: 3, updatedAt: stale });
+    async function batch(claimed: boolean, aged: boolean) {
+      const suite = await suites.createSuite("视频", undefined, "viral_video");
+      await runs.createRun({ ...runningPipeline(suite.id), currentPhase: "video_generating", updatedAt: stale });
+      const { version } = await exerciseViralBatch(videos, suite.id, true);
+      const [, task] = await videos.listTasks(suite.id);
+      const id = randomUUID();
+      await videos.addVersion({ ...version, id, taskId: task.id, status: "pending" });
+      if (claimed) assert.ok(await videos.claimSubmission(id, true));
+      if (aged) await pool.query("UPDATE suite_workbench.viral_video_versions SET created_at=$2 WHERE id=$1", [id, stale]);
+      return {
+        key: `viral-submit:${task.id}:${id}`,
+        version: async () => (await videos.listVersions(task.id))[0],
+        status: async () => (await runs.getLatestRun(suite.id))?.status,
+      };
+    }
+    const queued = await batch(false, true);
+    const orphan = await batch(false, true);
+    const claimed = await batch(true, true);
+    const fresh = await batch(true, false);
+    const seen: string[] = [];
+    const scriptKey = "viral-script:" + run.id + ":3";
+    await runMigrations(pool, { recoverStaleAttempts: true, queueMode: "bullmq", maxAgeMs: 60_000,
+      pending: async (lane, key) => {
+        seen.push(lane + "/" + key);
+        return key === scriptKey || key === queued.key;
+      } });
+    assert.deepEqual(seen.sort(), ["llm-plan/" + scriptKey, "video-submit/" + queued.key, "video-submit/" + orphan.key].sort());
+    assert.equal((await runs.getRun(run.id))?.status, "running");
+    assert.equal(await queued.status(), "running");
+    assert.equal((await orphan.version()).errorCode, "GENERATION_INTERRUPTED");
+    assert.equal(await orphan.status(), "partial_failed");
+    assert.equal((await claimed.version()).status, "pending");
+    const app = createSuiteStudioApp({ repository: suites, storage: new MemoryStorage(),
+      pipelineRepository: runs, viralVideoRepository: videos });
+    try {
+      await app.resumeInFlightViralVideoTasks();
+      assert.equal((await claimed.version()).errorCode, "VIDEO_SUBMISSION_UNKNOWN");
+      assert.equal(await claimed.status(), "partial_failed");
+      assert.equal((await fresh.version()).status, "pending");
+      assert.equal(await fresh.status(), "running");
+    } finally { await app.dispose(); }
+    await runMigrations(pool, { recoverStaleAttempts: true, queueMode: "bullmq", pending: async () => false });
+    assert.equal((await runs.getRun(run.id))?.errorCode, "PIPELINE_INTERRUPTED");
+    assert.equal(await queued.status(), "partial_failed");
+    assert.equal((await fresh.version()).status, "pending");
+  });
+});
+
+test("PG completeAttempt merges visual QC patches into both persisted snapshots", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const tasks = new PostgresTaskRepository(pool);
+    const { id: suiteId } = await new PostgresSuiteRepository(pool).createSuite("视觉质检");
+    const { task } = await tasks.createCustomTask({
+      suiteId, planSnapshotId: null, imageType: "main", title: "主图", purpose: "展示", promptDraft: "原提示词",
+      sourceInputImageId: null, generationParams: {},
+    });
+    const taskId = task.id, batchId = randomUUID(), slotId = randomUUID(), attemptId = randomUUID();
+    await tasks.beginBatch({
+      batch: { id: batchId, suiteId, kind: "single", requestedCount: 1, taskIds: [taskId], status: "running", idempotencyKey: "visual-qc", createdAt: timestamp, startedAt: timestamp, finishedAt: null },
+      slots: [{ id: slotId, batchId, taskId, slotOrdinal: 1, retryOfSlotId: null, status: "generating", selectedVersionId: null, createdAt: timestamp, completedAt: null }],
+      attempts: [{
+        id: attemptId, slotId, attemptNo: 1, provider: "fake", model: "fake", endpoint: "/v1/images/edits",
+        requestSummary: {}, promptSnapshot: { providerPrompt: "原提示词" }, promptSha256: "a".repeat(64),
+        contextSnapshot: { visualQcEnabled: true }, sourceKind: "original", sourceObjectKey: "product.png",
+        sourceInputImageId: null, sourceBaseVersionId: null, status: "running", errorCode: null, errorMessage: null,
+        externalRequestId: null, startedAt: timestamp, finishedAt: null,
+      }],
+    });
+    const visualQc = { status: "repaired", attemptsChecked: 2 };
+    await tasks.completeAttempt({
+      attemptId, slotId, taskId, completedAt: timestamp, processObjectKeys: [], sha256: "b".repeat(64),
+      objectKey: "generated.png", mimeType: "image/png", width: 512, height: 512,
+      contextSnapshotPatch: { visualQc }, promptSnapshotPatch: { repairedProviderPrompt: "纠偏提示词" },
+    });
+    const { attempts: [attempt], versions: [version] } = await tasks.listTaskVersions(taskId);
+    for (const item of [attempt, version]) {
+      assert.deepEqual(item.contextSnapshot, { visualQcEnabled: true, visualQc });
+      assert.deepEqual(item.promptSnapshot, { providerPrompt: "原提示词", repairedProviderPrompt: "纠偏提示词" });
+    }
+  });
 });

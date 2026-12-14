@@ -107,6 +107,12 @@ fields:
 
 提供 `selling_point_layouts` 时，可参考其构图差异规划卖点图组的展示节奏；版式不提供商品事实，也不改变分组数量约束，具体版式由第二阶段落实到单卡。
 
+### 商品视角识别与物理拓扑锚点
+
+1. 先按输入原图顺序与标识核对全部 1–6 张附图。`index` 从 1 开始，对应附图顺序，`id` 是该图的 UUID。在 `productTopology.imageRoles` 中逐图写出 `imageId`（原样复制 id）、`view`（视角和可见部件）与布尔值 `isHeroCandidate`。干净、完整的正面或前侧主体图标为 true，纯背面图、纯包装盒图和纯局部微距图标为 false。
+2. 在 `productTopology.structuralAnchors` 中用 2–5 条简短客观句记录跨视角不变的可见结构。核对线材数量和精确出线部位、接口类型和位置，以及开关、夹具、挂孔、显示窗、折叠部件的位置和连接关系。只写原图可见的结构，看不清就略去，不推测隐藏连接，不编造参数。
+3. 主展示类别（`main`、`lifestyle_use`、`compatibility_application`、`feature_benefit`、`size_scale`、`variant_bundle`）必须将 `isHeroCandidate` 为 true 的主展示图排在 `sourceImageIds[0]`，严禁单独以纯背面图或包装盒图作为主参考。要展示背面出线、侧面接口、夹具、挂孔等结构时，将能看清对应结构的辅助图依次放在 `sourceImageIds[1..2]`，合计 2–3 张，图片 ID 不重复。
+
 ### 分组数量规则
 
 category_groups 是 JSON 字符串，形如 {"main":{"categories":["main"],"mode":"exact","count":1},"selling_points":{"categories":["feature_benefit","material_detail"],"mode":"exact","count":3},"lifestyle":{"categories":["lifestyle_use"],"mode":"exact","count":2},"other":{"categories":["comparison","size_scale","appearance_angles","included_items","compatibility_application","variant_bundle","packaging_unboxing","care_instruction"],"mode":"max","count":1}}。
@@ -125,7 +131,7 @@ main_image_background 为 pure_white_required 时，主图必须是 RGB 255 纯�
 严格按以下规则返回：
 
 1. JSON 根对象就是计划对象。禁止包在 `suite_structure_plan`、`data`、`result` 或任何其他外层字段中。
-2. 根对象只能包含 `schemaVersion`、`status`、`mainAllocation`、`detailImageCount`、`categoryAllocations`、`globalStyleCard` 这 6 个字段，字段名和大小写必须完全一致。
+2. 根对象必须包含 `schemaVersion`、`status`、`mainAllocation`、`detailImageCount`、`categoryAllocations`、`globalStyleCard` 这 6 个字段，另允许可选字段 `productTopology`，字段名和大小写必须完全一致。
 3. `categoryAllocations` 必须为每个 `selected_detail_categories` 中的类别各返回一行，不能省略任何已勾选类别；不得返回未勾选类别。
 4. `sourceImageIds` 只能使用输入中的图片 ID；`factRefs` 只能使用冻结 Chunk ID 或固定引用 `human_supplement`（当 `human_supplement` 或 `emphasis_requirements` 任一有值时）。没有可引用事实时返回空数组，不能编造 ID。
 5. 未传 category_groups 且没有可靠事实时仍须返回完整根对象：`status` 为 `NEEDS_HUMAN_INPUT`，相关主图或类别写入 `missingFacts`；不要省略类别或改写成其他结构。
@@ -144,7 +150,11 @@ main_image_background 为 pure_white_required 时，主图必须是 RGB 255 纯�
     "factRefs": ["human_supplement"],
     "missingFacts": []
   },
-  "detailImageCount": 3,
+  "productTopology": {
+    "imageRoles": [{ "imageId": "输入中已有的图片 ID", "view": "正面全貌", "isHeroCandidate": true }],
+    "structuralAnchors": ["原图可见的部件位置", "原图可见的部件连接关系"]
+  },
+  "detailImageCount": 1,
   "categoryAllocations": [
     {
       "category": "appearance_angles",
@@ -165,6 +175,9 @@ main_image_background 为 pure_white_required 时，主图必须是 RGB 255 纯�
 ```text
 输入原图：
 {{input_images}}
+
+输入原图顺序与标识：
+{{visual_references}}
 
 用户结构配置与商品事实：
 {{dynamic_input}}
@@ -188,6 +201,27 @@ main_image_background 为 pure_white_required 时，主图必须是 RGB 255 纯�
     "mainAllocation": { "type": "object", "additionalProperties": false, "required": ["category", "count", "reason", "sourceImageIds", "factRefs", "missingFacts"], "properties": { "category": { "const": "main" }, "count": { "type": "integer", "minimum": 0 }, "reason": { "type": "string" }, "sourceImageIds": { "type": "array", "items": { "type": "string" } }, "factRefs": { "type": "array", "items": { "type": "string" } }, "missingFacts": { "type": "array", "items": { "type": "string" } } } },
     "detailImageCount": { "type": "integer", "minimum": 0 },
     "categoryAllocations": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["category", "requirement", "count", "reason", "sourceImageIds", "factRefs", "missingFacts"], "properties": { "category": { "type": "string" }, "requirement": { "enum": ["required", "optional"] }, "count": { "type": "integer", "minimum": 0 }, "reason": { "type": "string" }, "sourceImageIds": { "type": "array", "items": { "type": "string" } }, "factRefs": { "type": "array", "items": { "type": "string" } }, "missingFacts": { "type": "array", "items": { "type": "string" } } } } },
+    "productTopology": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["imageRoles", "structuralAnchors"],
+      "properties": {
+        "imageRoles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["imageId", "view", "isHeroCandidate"],
+            "properties": {
+              "imageId": { "type": "string", "minLength": 1 },
+              "view": { "type": "string", "minLength": 1 },
+              "isHeroCandidate": { "type": "boolean" }
+            }
+          }
+        },
+        "structuralAnchors": { "type": "array", "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 200 } }
+      }
+    },
     "globalStyleCard": { "type": "object", "additionalProperties": false, "required": ["promptPrefix"], "properties": { "promptPrefix": { "type": "string" } } }
   }
 }

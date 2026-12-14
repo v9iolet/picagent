@@ -4,28 +4,26 @@ import { readFile } from "node:fs/promises";
 import http from "node:http";
 import test from "node:test";
 import sharp from "sharp";
-import { createSuiteStudioApp } from "../server/app.js";
-import { ImageEditorService, MemoryImageEditorRepository } from "../server/image-editor.js";
-import { createImageEditorApi } from "../server/image-editor-api.js";
-import { dispatchInputImageUpload } from "../server/multipart.js";
-import { parseNormalizedPromptMarkdown } from "../server/prompt-library.js";
+import { createSuiteStudioApp } from "@picagent/api/app";
+import { ImageEditorService, MemoryImageEditorRepository } from "@picagent/core/image-editor";
+import { createImageEditorApi } from "@picagent/api/image-editor-api";
+import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 import {
   DEFAULT_REQUEST_BODY_MAX_BYTES,
   IMAGE_EDITOR_OPERATION_BODY_MAX_BYTES,
-  readBoundedRequestBody,
   REPLICA_REQUEST_BODY_MAX_BYTES,
   resolveRequestBodyLimit,
   VIRAL_HOOK_UPLOAD_BODY_MAX_BYTES,
   VIRAL_BATCH_BODY_MAX_BYTES,
   SINGLE_IMAGE_UPLOAD_BODY_MAX_BYTES,
-} from "../server/request-body-limit.js";
-import { MemoryLibraryRepository } from "../server/repositories/memory-library-repository.js";
-import { MemoryPipelineRepository } from "../server/repositories/memory-pipeline-repository.js";
-import { MemoryPromptRepository } from "../server/repositories/memory-prompt-repository.js";
-import { MemoryReplicaRepository } from "../server/repositories/memory-replica-repository.js";
-import { MemorySuiteRepository } from "../server/repositories/memory-suite-repository.js";
-import { MemoryTaskRepository } from "../server/repositories/memory-task-repository.js";
-import { MemoryStorage } from "../server/storage/memory-storage.js";
+} from "@picagent/api/request-body-limit";
+import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
+import { MemoryPipelineRepository } from "@picagent/core/repositories/memory-pipeline-repository";
+import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
+import { MemoryReplicaRepository } from "@picagent/core/repositories/memory-replica-repository";
+import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
+import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -146,33 +144,9 @@ async function startBoundedHttpServer(t: test.TestContext) {
     },
   });
 
-  const server = http.createServer((req, res) => {
-    void (async () => {
-      const requestUrl = new URL(req.url ?? "/", "http://127.0.0.1");
-      const body = await readBoundedRequestBody(req, res, requestUrl.pathname);
-      if (body === null) return;
-      const path = requestUrl.pathname + requestUrl.search;
-      const headers = req.headers as Record<string, string | undefined>;
-      const upload = req.method === "POST" ? await dispatchInputImageUpload(app, requestUrl.pathname, body, headers) : null;
-      const response = upload ?? await (async () => {
-        let parsed: unknown;
-        try { parsed = body.length ? JSON.parse(body.toString("utf8")) : undefined; } catch { parsed = undefined; }
-        return app.request(req.method ?? "GET", path, { headers: headers as Record<string, string>, body: parsed });
-      })();
-      res.statusCode = response.status;
-      res.setHeader("content-type", "application/json; charset=utf-8");
-      res.end(JSON.stringify(response.body));
-    })().catch((error) => {
-      if (res.headersSent) { res.destroy(); return; }
-      res.statusCode = 500;
-      res.setHeader("content-type", "application/json; charset=utf-8");
-      res.end(JSON.stringify({ error: { code: "INTERNAL_ERROR", message: String(error) }, requestId: "" }));
-    });
-  });
-
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  const address = server.address() as { port: number };
+  await app.fastify.listen({ port: 0, host: "127.0.0.1" });
+  t.after(() => app.dispose());
+  const address = app.fastify.server.address() as { port: number };
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
     port: address.port,
