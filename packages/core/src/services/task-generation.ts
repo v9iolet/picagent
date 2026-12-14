@@ -147,7 +147,7 @@ export function createTaskGeneration(deps: StudioDependencies, {
       const materialRefs = Array.isArray(generationParams.productMaterialRefs) ? generationParams.productMaterialRefs.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object").slice(0, 3) : [];
       const inputImages: Array<{ mimeType: string; filename: string; role: string; objectKey: string; resourceId?: string; resourceVersionId?: string; libraryReferenceId?: string }> = [];
       const currentTaskVersionId = sourceVersionIds[task.id];
-      const suiteGeneration = task.originKind === "suite_plan" && !currentTaskVersionId;
+      const suiteGeneration = task.originKind === "suite_plan" && suiteForStyle?.origin !== "canvas" && !currentTaskVersionId;
       const visualQcEnabled = suiteGeneration && checkSuiteImages && generationParams.visualQc !== false && pipeline?.config.visualQc !== false;
       const productTopology = suiteGeneration && taskPlan && isStructurePlanV2(taskPlan.structure)
         ? sanitizeProductTopology(taskPlan.structure.productTopology, taskPlan.inputImageIds) : undefined;
@@ -479,7 +479,7 @@ export function createTaskGeneration(deps: StudioDependencies, {
       generatedImage = true;
       if ((await deps.taskRepository.getAttempt(attempt.id))?.status !== "running") return;
       const context = attempt.contextSnapshot;
-      const qc = context.visualQcEnabled === true ? await runVisualQcWithRepair({
+      const qc = isVisualQcEnabled() && context.visualQcEnabled === true ? await runVisualQcWithRepair({
         resolveVision, referenceImages: images, generatedImage: generated, basePrompt: editRequest.prompt,
         categoryCode: typeof context.categoryCode === "string" ? context.categoryCode : null,
         productTopology: context.productTopology as ProductTopology | undefined,
