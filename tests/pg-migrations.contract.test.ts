@@ -3991,6 +3991,61 @@ test("068 publishes eight exact suite templates and preserves edits and retireme
   });
 });
 
+test("069 为旧版钩子写入补默认值，重放保留标注并约束口播、比例和揭晓时刻", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const table = "suite_workbench.viral_video_hooks";
+    const { rows: [legacy] } = await pool.query(`INSERT INTO ${table}
+      (name, category_code, intro, video_source_kind, duration_seconds)
+      VALUES ('个人钩子', 'talking_hook', '开场', 'upload', 3)
+      RETURNING id, techniques, product_categories, required_features,
+        markets, languages, speech_mode, aspect_ratio, compatible_types, reveal_at_ms`);
+    assert.deepEqual(legacy, {
+      id: legacy.id, techniques: [], product_categories: [], required_features: [], markets: [], languages: [],
+      speech_mode: "none", aspect_ratio: "9:16", compatible_types: [], reveal_at_ms: null,
+    });
+    await pool.query(`UPDATE ${table} SET speech_mode='voiceover', reveal_at_ms=1200 WHERE id=$1`, [legacy.id]);
+    await pool.query(await readFile(workspacePath("db/migrations/069_viral_video_hook_metadata.sql"), "utf8"));
+    const { rows } = await pool.query(`SELECT speech_mode, reveal_at_ms FROM ${table} WHERE id=$1`, [legacy.id]);
+    assert.deepEqual(rows, [{ speech_mode: "voiceover", reveal_at_ms: 1200 }]);
+    for (const assignment of ["speech_mode='music'", "aspect_ratio='4:3'", "reveal_at_ms=-1", "reveal_at_ms=3001"]) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await assert.rejects(client.query(`UPDATE ${table} SET ${assignment} WHERE id=$1`, [legacy.id]), { code: "23514" });
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+    }
+  });
+});
+
+test("069 钩子仓储读写完整标注，筛选和计数随编辑、软删除同步", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const repo = new PostgresViralVideoRepository(pool);
+    const [seed] = await repo.listHooks("all", null, 1);
+    const hook = {
+      ...seed, id: randomUUID(), isBuiltin: false, createdAt: timestamp, techniques: ["微距"],
+      productCategories: ["家居", "测试饮具"], requiredFeatures: ["杯盖"], markets: ["china"],
+      languages: ["en", "zh-Hans"], speechMode: "on_camera" as const, aspectRatio: "16:9" as const,
+      compatibleTypes: ["demo"], revealAtMs: 1200,
+    };
+    await repo.createHook(hook);
+    assert.deepEqual(await repo.getHook(hook.id), hook);
+    const filters = { language: "zh-Hans", productCategory: "测试饮具", speechMode: hook.speechMode, aspectRatio: hook.aspectRatio };
+    assert.deepEqual(await repo.listHooks(hook.categoryCode, null, 1, filters), [hook]);
+    assert.deepEqual(await repo.hookCounts(filters), { [hook.categoryCode]: 1 });
+    for (const change of [{ language: "ja" }, { productCategory: "美妆" }, { speechMode: "none" }, { aspectRatio: "1:1" }] as const) {
+      assert.deepEqual(await repo.listHooks("all", null, 50, { ...filters, ...change }), []);
+    }
+    const patch = { languages: [], revealAtMs: null };
+    assert.deepEqual(await repo.updateHook(hook.id, patch), { ...hook, ...patch });
+    assert.deepEqual(await repo.hookCounts(filters), {});
+    await repo.deleteHook(hook.id);
+    assert.deepEqual(await repo.hookCounts({ productCategory: "测试饮具" }), {});
+  });
+});
+
 test("057 seeds match memory and replay preserves edits and soft deletion", { skip }, async () => {
   await withMigratedSchemas(async ({pool}) => {
     const { builtinHooks } = await import("@picagent/core/viral-video/hook-seeds");

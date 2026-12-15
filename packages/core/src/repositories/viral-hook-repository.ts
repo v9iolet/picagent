@@ -1,6 +1,6 @@
 import { workspaceOwnerId } from "../auth/request-actor.js";
 import type { Pool } from "pg";
-import type { HookCategory, HookFields, HookFilter, HookRecord } from "@picagent/shared/viral-video-hooks";
+import type { HookCategory, HookFields, HookFilter, HookMetadataFilters, HookRecord } from "@picagent/shared/viral-video-hooks";
 import { builtinHooks } from "../viral-video/hook-seeds.js";
 
 export interface HookCursor {
@@ -8,8 +8,8 @@ export interface HookCursor {
   id: string;
 }
 export interface HookRepository {
-  listHooks(filter: HookFilter, after: HookCursor | null, limit: number): Promise<HookRecord[]>;
-  hookCounts(): Promise<Partial<Record<HookCategory, number>>>;
+  listHooks(category: HookFilter, after: HookCursor | null, limit: number, filters?: HookMetadataFilters): Promise<HookRecord[]>;
+  hookCounts(filters?: HookMetadataFilters): Promise<Partial<Record<HookCategory, number>>>;
   getHook(id: string): Promise<HookRecord | null>;
   createHook(hook: HookRecord): Promise<void>;
   updateHook(id: string, patch: Partial<HookFields>): Promise<HookRecord | null>;
@@ -21,11 +21,18 @@ export class MemoryHookRepository implements HookRepository {
   private owners = new Map<string, string | null>();
   private visible(row: HookRecord) { return row.isBuiltin || this.owners.get(row.id) === workspaceOwnerId(); }
   private deleted = new Set<string>();
-  async listHooks(filter: HookFilter, after: HookCursor | null, limit: number) {
+  private matches(row: HookRecord, { language, productCategory, speechMode, aspectRatio }: HookMetadataFilters) {
+    return this.visible(row) && !this.deleted.has(row.id) &&
+      (language === undefined || row.languages.includes(language)) &&
+      (productCategory === undefined || row.productCategories.includes(productCategory)) &&
+      (speechMode === undefined || row.speechMode === speechMode) &&
+      (aspectRatio === undefined || row.aspectRatio === aspectRatio);
+  }
+  async listHooks(category: HookFilter, after: HookCursor | null, limit: number, filters: HookMetadataFilters = {}) {
     const rows = [...this.hooks.values()].filter(
       (row) =>
-        this.visible(row) && !this.deleted.has(row.id) &&
-        (filter === "all" || row.categoryCode === filter) &&
+        this.matches(row, filters) &&
+        (category === "all" || row.categoryCode === category) &&
         (!after ||
           row.sortOrder > after.sortOrder ||
           (row.sortOrder === after.sortOrder && row.id > after.id)),
@@ -34,10 +41,10 @@ export class MemoryHookRepository implements HookRepository {
       rows.sort((a, b) => a.sortOrder - b.sortOrder || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(0, limit),
     );
   }
-  async hookCounts() {
+  async hookCounts(filters: HookMetadataFilters = {}) {
     const counts: Partial<Record<HookCategory, number>> = {};
     for (const row of this.hooks.values())
-      if (this.visible(row) && !this.deleted.has(row.id)) counts[row.categoryCode] = (counts[row.categoryCode] ?? 0) + 1;
+      if (this.matches(row, filters)) counts[row.categoryCode] = (counts[row.categoryCode] ?? 0) + 1;
     return counts;
   }
   async getHook(id: string) {
@@ -54,7 +61,7 @@ export class MemoryHookRepository implements HookRepository {
     id = id.toLowerCase();
     const row = this.hooks.get(id);
     if (!row || !this.visible(row) || this.deleted.has(id)) return null;
-    Object.assign(row, patch);
+    Object.assign(row, structuredClone(patch));
     return structuredClone(row);
   }
   async deleteHook(id: string) {
@@ -78,8 +85,25 @@ const columns = {
   width: "width",
   height: "height",
   sortOrder: "sort_order",
+  techniques: "techniques",
+  productCategories: "product_categories",
+  requiredFeatures: "required_features",
+  markets: "markets",
+  languages: "languages",
+  speechMode: "speech_mode",
+  aspectRatio: "aspect_ratio",
+  compatibleTypes: "compatible_types",
+  revealAtMs: "reveal_at_ms",
 } satisfies Record<keyof HookFields, string>;
 const table = "suite_workbench.viral_video_hooks";
+const matchingHooks = `deleted_at IS NULL AND (is_builtin OR owner_user_id IS NOT DISTINCT FROM $1::uuid)
+  AND ($2::text IS NULL OR languages @> ARRAY[$2])
+  AND ($3::text IS NULL OR product_categories @> ARRAY[$3])
+  AND ($4::text IS NULL OR speech_mode = $4)
+  AND ($5::text IS NULL OR aspect_ratio = $5)`;
+function filterValues({ language, productCategory, speechMode, aspectRatio }: HookMetadataFilters) {
+  return [workspaceOwnerId(), language, productCategory, speechMode, aspectRatio];
+}
 const projection = [
   "id",
   'created_at AS "createdAt"',
@@ -95,18 +119,19 @@ function fromDb(row: DbHook) {
 
 export class PostgresHookRepository implements HookRepository {
   constructor(protected readonly pool: Pool) {}
-  async listHooks(filter: HookFilter, after: HookCursor | null, limit: number) {
+  async listHooks(category: HookFilter, after: HookCursor | null, limit: number, filters: HookMetadataFilters = {}) {
     const { rows } = await this.pool.query<DbHook>(
-      `SELECT ${projection} FROM ${table} WHERE deleted_at IS NULL
-      AND (is_builtin OR owner_user_id IS NOT DISTINCT FROM $5::uuid) AND ($1='all' OR category_code=$1) AND ($2::int IS NULL OR (sort_order,id)>($2,$3::uuid))
-      ORDER BY sort_order,id LIMIT $4`,
-      [filter, after?.sortOrder, after?.id, limit, workspaceOwnerId()],
+      `SELECT ${projection} FROM ${table} WHERE ${matchingHooks}
+      AND ($6='all' OR category_code=$6) AND ($7::int IS NULL OR (sort_order,id)>($7,$8::uuid))
+      ORDER BY sort_order,id LIMIT $9`,
+      [...filterValues(filters), category, after?.sortOrder, after?.id, limit],
     );
     return rows.map(fromDb);
   }
-  async hookCounts() {
+  async hookCounts(filters: HookMetadataFilters = {}) {
     const { rows } = await this.pool.query(
-      `SELECT category_code, count(*)::int AS count FROM ${table} WHERE deleted_at IS NULL AND (is_builtin OR owner_user_id IS NOT DISTINCT FROM $1::uuid) GROUP BY category_code`, [workspaceOwnerId()],
+      `SELECT category_code, count(*)::int AS count FROM ${table} WHERE ${matchingHooks} GROUP BY category_code`,
+      filterValues(filters),
     );
     return Object.fromEntries(rows.map((row) => [row.category_code, row.count]));
   }

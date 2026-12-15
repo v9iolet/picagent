@@ -1,4 +1,4 @@
-import type { HookRecord } from "@picagent/shared/viral-video-hooks";
+import { defaultHookMetadata, type HookRecord } from "@picagent/shared/viral-video-hooks";
 
 const seeds = [
   {
@@ -166,6 +166,7 @@ const seeds = [
 ] as const;
 
 export const builtinHooks: HookRecord[] = seeds.map(({ mixkitId, ...seed }) => ({
+  ...defaultHookMetadata(),
   ...seed,
   createdAt: "2026-01-01T00:00:00.000Z",
   isBuiltin: true,
