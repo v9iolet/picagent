@@ -27,6 +27,7 @@ test("套图在规划和生成中轮询，终态、白底决策与补录等待�
 test("独立的单卡重绘、精修或文案任务结束后停止刷新批次", () => {
   assert.ok(interval("partial_failed", "generating"));
   assert.ok(interval("completed", "refining"));
+  assert.ok(suiteInterval({ pipeline: { status: "completed" }, cards: [{ visualAuditPending: true }] } as StudioState));
   assert.ok(interval("completed", "generated", "running"));
   assert.equal(interval("completed", "generated", "succeeded"), false);
   assert.equal(interval("partial_failed", "failed", "failed"), false);

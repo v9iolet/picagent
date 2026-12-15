@@ -130,6 +130,15 @@ export const suiteApi = {
   generateBatch(suiteId: string, taskIds?: string[], idempotencyKey?: string) {
     return postGeneration<{ batchId: string; status: string; requestedCount?: number }>(`/api/suites/${encodeURIComponent(suiteId)}/generation`, taskIds ? { taskIds } : {}, idempotencyKey);
   },
+  relayoutTask(taskId: string, body: import("@picagent/shared/creation-schemas").TaskRelayout, key: string) {
+    return postGeneration<{ batchId: string; taskId: string }>(`/api/tasks/${encodeURIComponent(taskId)}/relayout`, body, key);
+  },
+  recompositeText(taskId: string, body: import("@picagent/shared/creation-schemas").TaskRecompositeText) {
+    return postJson<{ version: ApiTaskVersion }>(`/api/tasks/${encodeURIComponent(taskId)}/recomposite-text`, body);
+  },
+  visualAudit(taskId: string, versionId: string) {
+    return postJson<{ taskId: string; versionId: string; status: "pending" }>(`/api/tasks/${encodeURIComponent(taskId)}/visual-audit`, { versionId });
+  },
   generateTask(taskId: string, options?: string | { promptDraft?: string; additionalPrompt?: string; repairPreset?: SuiteRepairPreset; redrawMode?: RedrawMode }, idempotencyKey?: string) {
     const body = typeof options === "string" ? { promptDraft: options } : options ?? {};
     return postGeneration<{ batchId: string; status: string }>(`/api/suite-tasks/${encodeURIComponent(taskId)}/generation`, body, idempotencyKey);

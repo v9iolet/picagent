@@ -16,7 +16,7 @@ import { waitUntil } from "./wait-until.js";
 const palette = { primary: "#293341", secondary: "#2686A2", background: "#FDFDFD" };
 const layered = { layoutId: "scene_circle_zoom", renderMode: "layered_composite" };
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, inspectGeneratedImage?: () => Promise<unknown>) {
   const { service, reader, admin } = await createRoleSessions();
   const actor = await service.authenticateHeaders(reader);
   assert.ok(actor.authenticated);
@@ -48,7 +48,14 @@ async function setup(t: TestContext) {
       return { bytes: base, mimeType: "image/png" };
     },
   };
-  const app = createSuiteStudioApp({ authService: service, repository, taskRepository, storage, provider });
+  const app = createSuiteStudioApp({
+    authService: service, repository, taskRepository, storage, provider,
+    ...(inspectGeneratedImage && { llmClient: {
+      provider: "test", model: "offline", isFake: true,
+      async generatePlan() { throw Error("unexpected planning"); },
+      inspectGeneratedImage,
+    } }),
+  });
   t.after(() => app.dispose());
   const post = (action: string, payload: object, headers: Record<string, string> = reader) =>
     app.fastify.inject({ method: "POST", url: `/api/tasks/${task.id}/${action}`, payload, headers });
@@ -64,10 +71,13 @@ async function setup(t: TestContext) {
   return { app, post, reader, admin, relayout, calls, original, base, storage, taskRepository, task, provider };
 }
 
-test("OpenAPI 3.1 公开合法版式、幂等头、文案限制与两个响应结构", async t => {
+test("OpenAPI 3.1 公开合法版式、幂等头、文案限制与三个响应结构", async t => {
   const { app, admin } = await setup(t);
   const spec = (await app.fastify.inject({ url: "/api/openapi.json", headers: admin })).json();
   assert.match(spec.openapi, /^3\.1\./);
+  const audit = spec.paths["/api/tasks/{taskId}/visual-audit"].post;
+  assert.ok(audit.requestBody.content["application/json"].schema.properties.versionId);
+  assert.ok(audit.responses["202"].content["application/json"].schema.properties.data.properties.versionId);
   const swap = spec.paths["/api/tasks/{taskId}/relayout"].post;
   assert.ok(swap.parameters.some((p: { name: string; required: boolean }) => p.name === "idempotency-key" && p.required));
   assert.equal(swap.requestBody.content["application/json"].schema.properties.layoutId.enum.length, 15);
@@ -77,13 +87,16 @@ test("OpenAPI 3.1 公开合法版式、幂等头、文案限制与两个响应�
   assert.ok(edit.responses["200"].content["application/json"].schema.properties.data.properties.version);
 });
 
-test("两个入口先校验工作区，再校验请求体，访客 401，其他账号含管理员 404", async t => {
+test("三个入口先校验工作区，再校验请求体，访客 401，其他账号含管理员 404", async t => {
   const { post, admin, reader, calls } = await setup(t);
-  for (const [action, body] of [["relayout", layered], ["recomposite-text", { headline: "标题" }]] as const) {
+  for (const [action, body] of [["visual-audit", {}], ["relayout", layered], ["recomposite-text", { headline: "标题" }]] as const) {
     assert.equal((await post(action, body, {})).statusCode, 401);
     assert.equal((await post(action, body, { ...admin, "idempotency-key": "other" })).statusCode, 404);
     assert.equal((await post(action, {}, admin)).statusCode, 404);
   }
+  assert.equal((await post("visual-audit", { versionId: "bad" })).statusCode, 400);
+  assert.equal((await post("visual-audit", {})).statusCode, 409);
+  assert.equal((await post("visual-audit", { versionId: randomUUID() })).statusCode, 404);
   assert.equal((await post("relayout", layered)).json().error.code, "MISSING_IDEMPOTENCY_KEY");
   assert.equal((await post("relayout", { layoutId: "illegal" }, { ...reader, "idempotency-key": "invalid" })).statusCode, 400);
   assert.equal((await post("recomposite-text", { headline: " " })).statusCode, 400);
@@ -189,4 +202,62 @@ test("初次出图读取任务级渲染模式，沿图编辑不继承分层快�
   assert.deepEqual(calls[1].images?.map(i => i.role), ["source", "product"]);
   assert.doesNotMatch(calls[1].prompt, /heroBox|仅生成无营销字|参考图角色说明/);
   assert.equal((await post("recomposite-text", { headline: "不可改" })).statusCode, 409);
+});
+
+test("当前版本核对接受空请求，重复点击复用同一次核对，人工确认终版后丢弃迟到结果", async t => {
+  let checks = 0;
+  const finish = Promise.withResolvers<void>();
+  const { app, reader, post, relayout, taskRepository, task, calls } = await setup(t, async () => {
+    checks++;
+    await finish.promise;
+    return { issues: [] };
+  });
+  try {
+    const version = await relayout(layered, "before-audit");
+    const response = await app.fastify.inject({ method: "POST", url: `/api/tasks/${task.id}/visual-audit`, headers: reader });
+    assert.equal(response.statusCode, 202, response.body);
+    assert.deepEqual(response.json().data, { taskId: task.id, versionId: version.id, status: "pending" });
+    await waitUntil(async () => checks, count => count > 0, 3000);
+    const repeated = await post("visual-audit", { versionId: version.id });
+    assert.equal(repeated.statusCode, 202);
+    assert.deepEqual(repeated.json().data, response.json().data);
+    await taskRepository.selectVersion(task.id, version.id, "final");
+    assert.equal((await post("visual-audit", {})).statusCode, 409);
+    await taskRepository.clearFinalVersion(task.id);
+  } finally { finish.resolve(); }
+  await app.dispose();
+  const [current] = (await taskRepository.listTaskVersions(task.id)).versions;
+  assert.equal(current.contextSnapshot.visualAuditPending, undefined);
+  assert.equal(current.contextSnapshot.visualQc, undefined);
+  assert.equal(calls.length, 1);
+  assert.equal(checks, 1);
+});
+
+test("内存核对快照忽略键顺序，仍拒绝旧快照覆盖较新的核对", async t => {
+  const { taskRepository, relayout } = await setup(t);
+  const version = await relayout(layered, "audit-order");
+  const contextSnapshot = Object.fromEntries(Object.entries(version.contextSnapshot).reverse());
+  const pending = { id: randomUUID(), expiresAt: Date.now() + 60_000 };
+  assert.ok(await taskRepository.updateVisualAudit({ ...version, contextSnapshot }, pending));
+  assert.equal(await taskRepository.updateVisualAudit(version, null), false);
+  const [current] = (await taskRepository.listTaskVersions(version.taskId)).versions;
+  assert.deepEqual(current.contextSnapshot.visualAuditPending, pending);
+});
+
+test("本地秒改文案写入失败时保留预览，不向结果卡提供付费重试记录", async t => {
+  const { reader, post, app, task, taskRepository, relayout, storage, calls } = await setup(t);
+  const version = await relayout(layered, "before-local-error");
+  storage.put = async () => { throw Error("STORAGE_UNAVAILABLE"); };
+  const result = await post("recomposite-text", { headline: "阅读时光" });
+  assert.equal(result.json().error.code, "GENERATION_PERSIST_FAILED");
+  const failed = (await taskRepository.listTaskVersions(task.id)).attempts.at(-1);
+  assert.equal(failed?.provider, "local");
+  assert.equal(failed?.status, "failed");
+  const state = await app.fastify.inject({ method: "GET", url: `/api/suites/${task.suiteId}/studio-state`, headers: reader });
+  assert.equal(state.statusCode, 200);
+  const [card] = state.json().data.cards;
+  assert.equal(card.versionId, version.id);
+  assert.equal(card.taskStatus, "failed");
+  assert.equal(card.failedAttemptId, null);
+  assert.equal(calls.length, 1);
 });

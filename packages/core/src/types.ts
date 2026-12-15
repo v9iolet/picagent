@@ -508,6 +508,7 @@ export interface CategoryPromptRequest {
   completedAt: string | null;
 }
 export interface CategoryPromptRepository {
+  setRequestActive(id: string, active: boolean): Promise<void>;
   beginRequest(request: CategoryPromptRequest): Promise<{ request: CategoryPromptRequest; duplicate: boolean }>;
   completeRequest(id: string, items: CategoryPromptItem[], responseSummary: Record<string, unknown>): Promise<CategoryPromptRequest>;
   failRequest(id: string, errorCode: string, errorMessage: string, responseSummary?: Record<string, unknown>): Promise<CategoryPromptRequest>;
@@ -559,6 +560,7 @@ export interface TaskGenerationAttempt {
   errorCode: string | null; errorMessage: string | null; externalRequestId: string | null;
   startedAt: string; finishedAt: string | null;
 }
+export interface VisualAuditPending { id: string; expiresAt: number }
 export interface TaskImageVersion extends AplusImageVersionMetadata {
   id: string; taskId: string; slotId: string; attemptId: string; versionNumber: number; objectKey: string;
   processObjectKeys: string[]; sha256: string; width: number; height: number; mimeType: string;
@@ -594,6 +596,7 @@ export interface CanvasLayoutNode { nodeId: string; x: number; y: number; width?
 export interface CanvasLayoutGroup { groupKey: string; x: number; y: number; width: number; height: number; collapsed?: boolean }
 export interface CanvasLayout { id: string; suiteId: string; layoutVersion: number; viewport: { x: number; y: number; zoom: number }; nodes: CanvasLayoutNode[]; groups: CanvasLayoutGroup[]; updatedAt: string }
 export interface TaskRepository {
+  updateVisualAudit(version: TaskImageVersion, pending: VisualAuditPending | null, result?: import("@picagent/shared/visual-qc").VisualQcSummary): Promise<boolean>;
   createAplusTasks(tasks: SuiteTask[]): Promise<void>;
   reorderAplusModules(suiteId: string, modules: AplusModuleCode[]): Promise<boolean>;
   createTasksFromSnapshot(suiteId: string, snapshot: PlanSnapshot, inputImages: InputImage[]): Promise<{ tasks: SuiteTask[]; created: SuiteTask[] }>;

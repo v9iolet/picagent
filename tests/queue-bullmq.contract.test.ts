@@ -776,3 +776,74 @@ test("a worker taking over an expired manual lease excludes refresh during the p
   await until(async () => await f.status() === "completed");
   assert.deepEqual([queries, f.received.downloads], [1, 1]);
 });
+
+test("task-visual-audit runs on a separate llm-plan Worker with only owner and version identifiers", { skip }, async t => {
+  const { producer, worker, job } = await fixture(t);
+  const { service, reader } = await createRoleSessions();
+  const actor = await resolveRequestActor(service, reader);
+  assert.ok(actor.kind === "user");
+  const repository = new MemorySuiteRepository(), storage = new MemoryStorage(), tasks = new MemoryTaskRepository();
+  const suite = await runWithRequestActor(actor, () => repository.createSuite("核对商品"));
+  const bytes = await sharp({ create: { width: 64, height: 64, channels: 3, background: "brown" } }).png().toBuffer();
+  let renders = 0, checks = 0, entered = false;
+  const finish = Promise.withResolvers<void>();
+  const deps: StudioDependencies = {
+    repository, storage, authService: service, taskRepository: tasks,
+    provider: { async edit() { renders++; return { bytes, mimeType: "image/png" }; } },
+    llmClient: {
+      provider: "test", model: "offline", isFake: true,
+      async generatePlan() { throw Error("unexpected planning"); },
+      async inspectGeneratedImage(input) {
+        entered = true;
+        await finish.promise;
+        assert.equal(workspaceOwnerId(), actor.userId);
+        assert.equal(input.referenceImages.length, 1);
+        checks++;
+        return { issues: [{ severity: "severe", kind: "wrong_port", description: "左侧端口错位" }], repairDirective: "移回背面" };
+      },
+    },
+  };
+  const api = createSuiteStudioApp({ ...deps, queue: producer });
+  t.after(() => api.dispose());
+  const upload = await api.upload(suite.id, { bytes, mimeType: "image/png", filename: "source.png" }, reader);
+  assert.equal(upload.status, 201);
+  const { task } = await tasks.createCustomTask({
+    suiteId: suite.id, title: "card", purpose: "test", promptDraft: "paint", imageType: "main",
+    planSnapshotId: null, sourceInputImageId: upload.body.data.id, generationParams: {},
+  });
+  createStudioServices({ ...deps, queue: worker }, "worker");
+  worker.assertRegistered("llm-plan", "task-visual-audit");
+  await worker.startWorkers();
+  const url = "/api/tasks/" + task.id;
+  const generation = await api.request("POST", url + "/generate", {
+    headers: { ...reader, "idempotency-key": randomUUID() }, body: {},
+  });
+  assert.equal(generation.status, 202);
+  await until(async () => (await tasks.getBatch(generation.body.data.batchId))?.status === "completed");
+  const history = async () => (await tasks.listTaskVersions(task.id)).versions[0];
+  const version = await history();
+  assert.equal(checks, 0);
+  const response = await api.request("POST", url + "/visual-audit", { headers: reader, body: { versionId: version.id } });
+  assert.equal(response.status, 202);
+  let auditId: string;
+  try {
+    await until(async () => entered);
+    auditId = (await history()).contextSnapshot.visualAuditPending.id;
+  } finally { finish.resolve(); }
+  await until(async () => !!(await history()).contextSnapshot.visualQc);
+  const audited = await history();
+  assert.equal(audited.id, version.id);
+  assert.equal(audited.contextSnapshot.visualQc.status, "warning");
+  assert.equal(audited.contextSnapshot.visualAuditPending, undefined);
+  assert.equal(checks, 1);
+  assert.equal(renders, 1);
+  const ids = await producer.getQueueMetrics();
+  assert.equal(ids["image-gen"].completed, 1);
+  const queueJob = await job("llm-plan", "task-visual-audit:" + task.id + ":" + version.id + ":" + auditId);
+  assert.equal(queueJob.name, "task-visual-audit");
+  const data = JSON.parse(queueJob.data);
+  assert.equal(data.ownerUserId, actor.userId);
+  assert.equal(data.versionId, version.id);
+  assert.equal(data.jobId, task.id);
+  assert.doesNotMatch(queueJob.data, /source.png|base64|端口|Buffer/);
+});

@@ -74,7 +74,7 @@ export async function recompositeTaskText(deps: StudioDependencies, task: SuiteT
   const now = new Date().toISOString();
   const batchId = randomUUID(), slotId = randomUUID(), attemptId = randomUUID();
   const objectKey = `suites/${task.suiteId}/tasks/${task.id}/versions/${randomUUID()}/final.png`;
-  const { visualQc: _qc, layeredPlan: _plan, ...context } = source.contextSnapshot;
+  const { visualQc: _qc, visualAuditPending: _pending, visualAuditRunId: _runId, layeredPlan: _plan, ...context } = source.contextSnapshot;
   const lineage = { tool: "recomposite_text", parentVersionId: source.id, sourceVersionId: source.id, sourceTaskId: task.id };
   // task_image_versions requires a unique attempt. Use the same reservation and current/final
   // transaction as generation, but never enqueue this local operation or resolve a model.

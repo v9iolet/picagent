@@ -145,7 +145,8 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   }
   await goto(suite);
   await page.getByText("预览模式", { exact: true }).waitFor();
-  await page.getByLabel("平台", { exact: true }).selectOption({ label: "Amazon" });
+  await page.getByRole("combobox", { name: "平台", exact: true }).click();
+  await page.getByRole("option", { name: "Amazon", exact: true }).click();
   const input = "1. 产品名称：随行杯\n2. 核心卖点：轻便保温，适合办公室使用";
   await brief.fill(input);
   await page.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");

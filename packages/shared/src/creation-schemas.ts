@@ -21,6 +21,8 @@ export const suiteCreateSchema = suiteNameSchema.extend({
 });
 export const layoutRenderModeSchema = z.enum(["text_only", "visual_guide", "layered_composite"]);
 export const suiteConfigSchema = z.looseObject({
+  visualAuditMode: z.enum(["off", "high_risk"]).optional(),
+  maxAuditCount: z.int().nonnegative().optional(),
   layoutRenderMode: layoutRenderModeSchema.optional(),
   textOverlayMode: z.enum(TEXT_OVERLAY_MODES).default("standard"),
   productDomain: z.enum(SUITE_DOMAIN_OPTIONS.map(domain => domain.code)).optional(),
@@ -55,6 +57,8 @@ export const taskPatchSchema = z.looseObject({
   imageType: imageType.optional(), sourceInputImageId: text.nullish(), generationParams: fields.optional(),
 });
 export const customTaskSchema = taskPatchSchema.extend({ title: nonEmptyStringSchema, promptDraft: nonEmptyStringSchema });
+export const taskVisualAuditSchema = z.strictObject({ versionId: uuid.optional() });
+export const taskVisualAuditResultSchema = z.object({ taskId: uuid, versionId: uuid, status: z.literal("pending") });
 export const taskRelayoutSchema = z.strictObject({
   layoutId: z.enum(SELLING_POINT_LAYOUTS.map(layout => layout.id)),
   renderMode: layoutRenderModeSchema.optional(),

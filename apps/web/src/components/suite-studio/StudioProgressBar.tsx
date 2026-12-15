@@ -1,4 +1,16 @@
+import { SUITE_CATEGORY_NAMES } from "@picagent/shared/suite-categories";
+import type { StudioState } from "./studio";
 import { Card } from "../shadcn/card";
+export function categoryProgressModel(progress: NonNullable<StudioState["planning"]["categoryProgress"]>) {
+  const { total, completed, failed, activeCategories } = progress;
+  const names = activeCategories.map(code => SUITE_CATEGORY_NAMES[code] ?? code);
+  return {
+    percent: Math.round(22 + 16 * completed / Math.max(total, 1)),
+    headline: [`已编写 ${completed}/${total} 类提示词`, failed && `${failed} 类失败`,
+      names.length && `正在处理：${names.join("、")}`].filter(Boolean).join(" · "),
+  };
+}
+
 export interface StudioProgressStep {
   key: string;
   index: string;

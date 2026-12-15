@@ -1,6 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { AplusModuleCode } from "@picagent/shared/aplus";
 import type { CanvasLayout, CompleteTaskAttemptInput, InputImage, PlanSnapshot, SuiteTask, TaskGenerationAttempt, TaskGenerationBatch, TaskImageVersion, TaskPreviewVersion, TaskRepository, TaskResultSlot } from "../types.js";
+
+function cancelPendingAudit(version: TaskImageVersion) {
+  if (!version.contextSnapshot.visualAuditPending) return version;
+  const { visualAuditPending: _pending, ...contextSnapshot } = version.contextSnapshot;
+  return { ...version, contextSnapshot };
+}
 
 export class MemoryTaskRepository implements TaskRepository {
   private tasks = new Map<string, SuiteTask>(); private batches = new Map<string, TaskGenerationBatch>();
@@ -172,7 +179,7 @@ export class MemoryTaskRepository implements TaskRepository {
     const task = this.tasks.get(input.taskId);
     if (!attempt || !slot || !task || attempt.status !== "running") throw new Error("INVALID_TASK_ATTEMPT");
     const old = [...this.versions.values()].filter((version) => version.taskId === task.id);
-    for (const version of old) this.versions.set(version.id, { ...version, isCurrent: false });
+    for (const version of old) this.versions.set(version.id, { ...cancelPendingAudit(version), isCurrent: false });
     const id = randomUUID();
     const version: TaskImageVersion = {
       id, taskId: task.id, slotId: slot.id, attemptId: attempt.id, versionNumber: old.length + 1,
@@ -194,7 +201,29 @@ export class MemoryTaskRepository implements TaskRepository {
     return { attempt: completedAttempt, version };
   }
   async failAttempt(id: string, code: string, message: string, completedAt: string) { const attempt = this.attempts.get(id); if (!attempt) throw new Error("INVALID_TASK_ATTEMPT"); const slot = this.slots.get(attempt.slotId); const task = slot ? this.tasks.get(slot.taskId) : null; const failed = { ...attempt, status: "failed" as const, errorCode: code, errorMessage: message, finishedAt: completedAt }; this.attempts.set(id, failed); if (slot) this.slots.set(slot.id, { ...slot, status: "failed", completedAt }); if (task) this.tasks.set(task.id, { ...task, status: task.status === "archived" ? "archived" : "failed", updatedAt: completedAt }); if (slot) await this.refreshBatch(slot.batchId, completedAt); return failed; }
-  async selectVersion(taskId: string, versionId: string, selection: "current" | "final") { const version = this.versions.get(versionId); if (!version || version.taskId !== taskId) return null; for (const item of [...this.versions.values()].filter((item) => item.taskId === taskId)) this.versions.set(item.id, { ...item, ...(selection === "current" ? { isCurrent: item.id === versionId } : { isFinal: item.id === versionId }) }); return this.versions.get(versionId)!; }
+  async updateVisualAudit(...[version, pending, result]: Parameters<TaskRepository["updateVisualAudit"]>) {
+    const current = this.versions.get(version.id);
+    if (!current?.isCurrent || current.isFinal || current.taskId !== version.taskId ||
+        this.tasks.get(current.taskId)?.status === "archived" ||
+        !isDeepStrictEqual(current.contextSnapshot, version.contextSnapshot)) return false;
+    const { visualAuditPending: _pending, ...context } = current.contextSnapshot;
+    this.versions.set(version.id, { ...current, contextSnapshot: {
+      ...context, ...(pending && { visualAuditPending: pending }), ...(result && { visualQc: result }),
+    } });
+    return true;
+  }
+
+  async selectVersion(taskId: string, versionId: string, selection: "current" | "final") {
+    if (this.versions.get(versionId)?.taskId !== taskId) return null;
+    const flag = selection === "current" ? "isCurrent" : "isFinal";
+    for (const item of this.versions.values()) {
+      if (item.taskId !== taskId) continue;
+      const selected = item.id === versionId;
+      const version = selection === "current" || selected ? cancelPendingAudit(item) : item;
+      this.versions.set(item.id, { ...version, [flag]: selected });
+    }
+    return this.versions.get(versionId)!;
+  }
   async clearFinalVersion(taskId: string) { for (const item of [...this.versions.values()].filter((item) => item.taskId === taskId && item.isFinal)) this.versions.set(item.id, { ...item, isFinal: false }); }
   async listTaskVersions(taskId: string) { return { versions: [...this.versions.values()].filter((version) => version.taskId === taskId).sort((a, b) => b.versionNumber - a.versionNumber), attempts: [...this.attempts.values()].filter((attempt) => this.slots.get(attempt.slotId)?.taskId === taskId).sort((a, b) => a.startedAt.localeCompare(b.startedAt)) }; }
   async listPreviewVersionsByTaskIds(taskIds: string[]) {

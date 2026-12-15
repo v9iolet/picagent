@@ -195,7 +195,7 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
       if (!reservation.duplicate || last !== undefined) requests.push(reservation.request);
     }
     if (last !== undefined) {
-      for (const request of requests) if (request.status === "running") await executeCategory(request, last);
+      await executeCategories(requests, last);
     } else if (requests.length) await enqueueCategories(requests);
     return ok({ planSnapshotId: snapshot.id, status: "running", categories: allocations.map((entry) => ({ categoryCode: entry.categoryCode, requestedCount: entry.requestedCount })) }, 202);
   }
@@ -217,8 +217,28 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
     if (!first || first.suiteId !== suiteId) throw new Error("INVALID_CATEGORY_PROMPT_REQUEST");
     const requests = first.retryOfRequestId ? [first] : (await categoryPromptRepository.listRequests(first.planSnapshotId))
       .filter(request => !request.retryOfRequestId && request.requestSummary.groupId === first.requestSummary.groupId);
-    for (const request of requests) if (request.status === "running") await executeCategory(request, last);
+    await executeCategories(requests, last);
   });
+
+  async function executeCategories(requests: CategoryPromptRequest[], last: boolean) {
+    const pending = requests.filter(request => request.status === "running");
+    // Only the two executing requests count as active. Drain both lanes before
+    // retrying the queue job so an in-flight sibling is never replayed.
+    const errors: unknown[] = [];
+    async function consume() {
+      for (let request; (request = pending.shift());) {
+        try {
+          await categoryPromptRepository.setRequestActive(request.id, true);
+          await executeCategory(request, last);
+        } catch (error) {
+          errors.push(error);
+          await categoryPromptRepository.setRequestActive(request.id, false).catch(() => undefined);
+        }
+      }
+    }
+    await Promise.all([consume(), consume()]);
+    if (errors.length) throw errors[0];
+  }
 
   async function executeCategory(request: CategoryPromptRequest, last: boolean) {
     const { approvedFactRefs, humanInput, dynamicInput } = request;

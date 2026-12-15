@@ -25,7 +25,7 @@ import { ListingCopyDrawer } from "../listing-copy/ListingCopyDrawer";
 import { SelectedProductCardBar } from "../product-card-picker/SelectedProductCardBar";
 import { download, fromRun, message, studioApi, totalImages, type StudioState } from "./studio";
 import { StudioDialog } from "./StudioDialog";
-import { StudioProgressBar, type StudioProgressStep } from "./StudioProgressBar";
+import { categoryProgressModel, StudioProgressBar, type StudioProgressStep } from "./StudioProgressBar";
 import {
   JOB_SUCCESS_STATUSES,
   readImageEditJobStatus,
@@ -99,6 +99,7 @@ function buildProgressModel(
   listingCopyEnabled: boolean,
   completed: number,
   total: number,
+  categories: StudioState["planning"]["categoryProgress"],
 ) {
   const running = run?.status === "running";
   const listingCopyRunning = listingCopy?.status === "running";
@@ -154,7 +155,8 @@ function buildProgressModel(
         headline = "正在分析商品原图与卖点，规划套图结构…";
         break;
       case "category_prompting":
-        percent = 34;
+        if (categories?.total) return { steps, ...categoryProgressModel(categories) };
+        percent = 22;
         headline = listingCopyRunning
           ? "正在编写各分类生图提示词，同时并行生成上架文案…"
           : "正在为各分类编写生图提示词与构图指令…";
@@ -235,7 +237,7 @@ export function BatchResults({
     ? { ...run, status: "completed" as const, errorCode: null, errorMessage: null }
     : run;
   const progressModel = showProgress
-    ? buildProgressModel(effectiveRun, s.listingCopy, c.listingCopy, s.progress.completed, total)
+    ? buildProgressModel(effectiveRun, s.listingCopy, c.listingCopy, s.progress.completed, total, s.planning.categoryProgress)
     : null;
   const persistedMessage = convergedComplete ? "" : run?.errorMessage?.trim();
   const errorMessage = convergedComplete
@@ -471,14 +473,17 @@ export function BatchResults({
         )}
         {slots.map((card, index) => {
           const task = card.parentTaskId,
+            updating = !!cardJobs[task] || card.taskStatus === "generating" || card.taskStatus === "refining",
             type =
-              SUITE_CATEGORY_NAMES[String(card.promptSnapshot.categoryCode)] ??
+              SUITE_CATEGORY_NAMES[String(card.categoryCode ?? card.promptSnapshot.categoryCode)] ??
               (card.imageType === "main" ? "主图" : "详情图");
           return (
             <article
               key={task}
               data-result-card
-              className="overflow-hidden rounded-xl border border-solid border-border bg-card shadow-sm data-[selected=true]:border-primary data-[selected=true]:ring-1"
+              aria-busy={updating}
+              data-failed={card.taskStatus === "failed"}
+              className="overflow-hidden rounded-xl border border-solid border-border bg-card shadow-sm data-[failed=true]:border-destructive! data-[selected=true]:border-primary data-[selected=true]:ring-1"
               data-selected={picked.includes(task)}
             >
               <div className="relative grid aspect-square place-items-center bg-muted text-muted-foreground [&_input]:absolute [&_input]:top-2 [&_input]:right-2 [&_input]:size-4 [&_input]:accent-primary">
@@ -499,7 +504,7 @@ export function BatchResults({
                       }
                     />
                   </>
-                ) : !running && card.taskStatus === "failed" ? (
+                ) : card.taskStatus === "failed" ? (
                   <div className="grid gap-1 break-words px-3 text-center text-sm text-destructive">
                     <strong>生成失败</strong>
                     {card.errorMessage && <span><ModelSettingsMessage message={card.errorMessage} code={card.errorCode ?? undefined} /></span>}
@@ -513,24 +518,30 @@ export function BatchResults({
                   {type}
                 </strong>
               </div>
+              {card.previewUrl && updating && <p role="status" className="px-2 pt-2 text-xs text-primary">正在更新这张图…</p>}
+              {card.previewUrl && !updating && card.taskStatus === "failed" && <div role="alert" className="bg-red-50 p-2 text-xs text-destructive">
+                <strong>生成失败 · </strong><ModelSettingsMessage message={card.errorMessage || "请重试"} code={card.errorCode ?? undefined} />
+              </div>}
+              {card.sellingPointLayoutName && <Badge variant="secondary" className="mx-2 mt-2 max-w-[calc(100%-1rem)] whitespace-normal">
+                版式：{card.sellingPointLayoutName}
+              </Badge>}
               {card.visualQc?.status === "repaired" && (
                 <Badge variant="secondary" className="mx-2 mt-2" title={card.visualQc.repairDirective ?? undefined}>
                   已自动纠偏
                 </Badge>
               )}
-              {card.visualQc?.status === "warning" && (
-                <div className="flex items-center gap-1 bg-amber-50 px-2 py-1 text-xs text-amber-900">
-                  <span className="truncate" title={card.visualQc.finalIssues.map(issue => issue.description).join("；")}>
-                    {card.visualQc.finalIssues.find(issue => issue.severity === "severe")?.description ?? "商品细节待核对"}
-                  </span>
-                  <span className="shrink-0">可点「重绘」调整</span>
-                </div>
-              )}
+              {card.visualQc?.status === "passed" && <p className="px-2 pt-2 text-xs text-emerald-800">未发现明显结构问题</p>}
+              {card.visualQc?.status === "skipped" && <p className="px-2 pt-2 text-xs text-muted-foreground">商品核对未完成，可重新核对</p>}
+              {card.visualQc?.status === "warning" && <div className="grid gap-1 bg-amber-50 p-2 text-xs break-words text-amber-900">
+                {card.visualQc.finalIssues.filter(issue => issue.severity === "severe").map((issue, i) => <p key={i}>{issue.description}</p>)}
+                <span>可点「重绘」调整</span>
+              </div>}
               <ResultCardActions
                 card={card}
-                disabled={busy || running || card.taskStatus === "generating" || card.taskStatus === "refining" || !!cardJobs[card.parentTaskId]}
+                disabled={busy || (running && !card.previewUrl && card.taskStatus !== "failed") || updating}
                 onDownload={card.previewUrl ? () => void download(card.previewUrl!, card.exportFilename ?? `${card.title}.png`).catch(error => setNotice(message(error))) : undefined}
                 onEdit={setEditor}
+                onRefresh={() => refresh(id)}
                 suiteRedraw={card.originKind === "suite_plan"} resolution={{ suiteId: id, sizes }}
                 submitGeneration={submitGeneration}
                 onRedrawStarted={(batchId) => { trackJob(card.parentTaskId, "retry", batchId); setNotice("已提交单张生成。"); }}
