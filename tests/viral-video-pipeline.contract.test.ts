@@ -121,6 +121,34 @@ test("带视频的钩子逐条补齐编剧漏掉的引用，快照、版本和�
   assert.ok(!logs.includes(edited) && !logs.includes(hook.videoObjectKey));
 });
 
+test("手改去掉钩子引用后生成失败，单卡重试仍保留原文并再次告警", async t => {
+  const f = await fixture(1, true);
+  t.after(() => f.app.dispose());
+  const warn = t.mock.method(console, "warn", () => {});
+  f.controls.videoPrompts = ["Match the opening of @Video01."];
+  f.controls.failed = "2";
+  const { suiteId } = data<{ suiteId: string }>(await f.post({ hookId: builtinHooks[0].id }), 201);
+  await f.until(suiteId, "completed");
+  assert.equal(f.submits[0].prompt, f.controls.videoPrompts[0]);
+  assert.equal(warn.mock.callCount(), 0);
+  const [task] = await f.repo.listTasks(suiteId);
+  const url = path + "/" + suiteId + "/tasks/" + task.id;
+  const edited = "改为杯盖特写";
+  assert.equal((await f.app.request("POST", url + "/regenerate", { body: { videoPrompt: edited } })).status, 202);
+  // The original version still counts as a success for the batch.
+  await f.until(suiteId, "completed");
+  assert.equal((await f.repo.listVersions(task.id))[1].status, "failed");
+  assert.equal((await f.app.request("POST", url + "/retry")).status, 202);
+  await f.until(suiteId, "completed");
+  const [, failed, retried] = await f.repo.listVersions(task.id);
+  assert.equal(retried.status, "completed");
+  assert.deepEqual([failed.videoPrompt, retried.videoPrompt], [edited, edited]);
+  assert.deepEqual(f.submits.slice(1).map(req => req.prompt), [edited, edited]);
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[1]), [
+    { suiteId, versionId: failed.id }, { suiteId, versionId: retried.id },
+  ]);
+});
+
 test("未选钩子或钩子没有视频时原样提交，不补引用也不告警", async t => {
   const f = await fixture();
   t.after(() => f.app.dispose());

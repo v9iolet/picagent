@@ -11,7 +11,7 @@ const hookReference = "\nUse only the opening action rhythm and camera technique
 
 export function hasHookVideoReference(videoPrompt: string) {
   // The video protocol also accepts the two model-specific spellings.
-  return /\{\{VIDEO_1\}\}|<Video 1>|(?<![A-Za-z0-9._%+-])@Video1(?!\d)/.test(videoPrompt);
+  return /\{\{VIDEO_0*1\}\}|<Video 0*1>|(?<![A-Za-z0-9._%+-])@Video0*1(?!\d)/.test(videoPrompt);
 }
 
 export function appendHookVideoReference(videoPrompt: string) {
@@ -19,11 +19,16 @@ export function appendHookVideoReference(videoPrompt: string) {
   if (overflow <= 0) return videoPrompt + hookReference;
 
   // Trim only generated prose, keeping media slots intact for rendering and retries.
-  const parts = videoPrompt.split(/(\{\{(?:IMAGE|VIDEO)_-?\d+\}\}|<(?:Picture|Video) -?\d+>|@(?:Image|Video)-?\d+)/);
+  const parts = videoPrompt.split(/(\{\{(?:IMAGE|VIDEO)_-?\d+\}\}|<(?:Picture|Video) -?\d+>|(?<![A-Za-z0-9._%+-])@(?:Image|Video)-?\d+)/);
   for (let i = parts.length - 1; i >= 0 && overflow > 0; i -= 2) {
     const chars = [...parts[i]];
-    parts[i] = chars.slice(0, -overflow).join("");
-    overflow -= chars.length;
+    if (!chars.length) continue;
+    // Keep a separator between slots and after truncated prose so @ImageN stays renderable.
+    const beforeSlot = i < parts.length - 1;
+    const keep = Math.max(beforeSlot && i > 0 ? 1 : 0, chars.length - overflow);
+    if (beforeSlot && keep > 0) chars[keep - 1] = " ";
+    parts[i] = chars.slice(0, keep).join("");
+    overflow -= chars.length - keep;
   }
   if (overflow > 0) throw new Error("INVALID_VIRAL_SCRIPT_PLAN");
   return parts.join("").trimEnd() + hookReference;
