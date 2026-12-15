@@ -61,7 +61,8 @@ export class MemoryHookRepository implements HookRepository {
     id = id.toLowerCase();
     const row = this.hooks.get(id);
     if (!row || !this.visible(row) || this.deleted.has(id)) return null;
-    Object.assign(row, structuredClone(patch));
+    const changes = Object.fromEntries(updatedKeys(patch).map(key => [key, patch[key]]));
+    Object.assign(row, structuredClone(changes));
     return structuredClone(row);
   }
   async deleteHook(id: string) {
@@ -95,6 +96,9 @@ const columns = {
   compatibleTypes: "compatible_types",
   revealAtMs: "reveal_at_ms",
 } satisfies Record<keyof HookFields, string>;
+function updatedKeys(patch: Partial<HookFields>) {
+  return (Object.keys(columns) as Array<keyof HookFields>).filter(key => patch[key] !== undefined);
+}
 const table = "suite_workbench.viral_video_hooks";
 const matchingHooks = `deleted_at IS NULL AND (is_builtin OR owner_user_id IS NOT DISTINCT FROM $1::uuid)
   AND ($2::text IS NULL OR languages @> ARRAY[$2])
@@ -151,7 +155,7 @@ export class PostgresHookRepository implements HookRepository {
     );
   }
   async updateHook(id: string, patch: Partial<HookFields>) {
-    const keys = (Object.keys(columns) as Array<keyof HookFields>).filter((key) => patch[key] !== undefined);
+    const keys = updatedKeys(patch);
     if (!keys.length) return this.getHook(id);
     const { rows } = await this.pool.query<DbHook>(
       `UPDATE ${table} SET ${keys.map((key, i) => columns[key] + "=$" + (i + 2))},updated_at=now()

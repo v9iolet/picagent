@@ -3,12 +3,14 @@ import test from "node:test";
 import { buffer } from "node:stream/consumers";
 import sharp from "sharp";
 import { randomUUID } from "node:crypto";
+import type { AuthService } from "@picagent/core/auth/auth-service";
 import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
 import { createSuiteStudioApp } from "@picagent/api/app";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import { parseHookVideo } from "@picagent/core/viral-video/hook-media";
+import { createRoleSessions } from "./role-sessions-fixture.js";
 
 function box(type: string, ...data: Buffer[]) {
   const header = Buffer.alloc(8);
@@ -113,13 +115,14 @@ test("识别兼容品牌、拒绝音频品牌，并应用竖拍旋转矩阵", ()
 });
 
 const path = "/api/viral-video/hooks";
-function setup(isPublic = false) {
+function setup(isPublic = false, authService?: AuthService) {
   const storage = new MemoryStorage(isPublic);
   const viralVideoRepository = new MemoryViralVideoRepository();
   return {
     storage,
     viralVideoRepository,
     app: createSuiteStudioApp({
+      authService,
       viralVideoRepository,
       repository: new MemorySuiteRepository(),
       libraryRepository: new MemoryLibraryRepository(),
@@ -127,6 +130,16 @@ function setup(isPublic = false) {
     }),
   };
 }
+test("内存仓储更新钩子时跳过 undefined，保留显式清空和修改", async () => {
+  const repo = new MemoryViralVideoRepository();
+  const [seed] = await repo.listHooks("all", null, 1);
+  const hook = { ...seed, id: randomUUID(), isBuiltin: false, languages: ["zh-Hans"], revealAtMs: 1200 };
+  await repo.createHook(hook);
+  const updated = await repo.updateHook(hook.id, { languages: undefined, revealAtMs: null, name: "新名称" });
+  assert.deepEqual(updated, { ...hook, revealAtMs: null, name: "新名称" });
+  assert.deepEqual(await repo.getHook(hook.id), updated);
+});
+
 test("同序钩子按 UUID 字节序分页，游标接受大写 UUID", async () => {
   const { app, viralVideoRepository } = setup();
   const [base] = await viralVideoRepository.listHooks("all", null, 1);
@@ -205,6 +218,30 @@ test("内置钩子和旧版创建请求都有默认标注，编辑只改指定�
   assert.deepEqual(reloaded, updated.body.data);
 });
 
+test("钩子标签每项最多 64 字、每组最多 32 项，去空白后按首次出现顺序去重", async t => {
+  const { app } = setup();
+  t.after(() => app.dispose());
+  const techniques = Array.from({ length: 32 }, (_, i) => "手法" + i);
+  const category = "杯".repeat(64);
+  const created = await app.request("POST", path, {
+    body: {
+      ...externalHook, techniques, productCategories: [category, " 饮具 ", category, "饮具"],
+      compatibleTypes: ["demo", "ugc", "demo"],
+    },
+  });
+  assert.equal(created.status, 201);
+  assertMetadata(created.body.data, { techniques, productCategories: [category, "饮具"], compatibleTypes: ["demo", "ugc"] });
+  const url = path + "/" + created.body.data.id;
+  const updated = await app.request("PATCH", url, { body: { languages: ["en", "zh-Hans", " en "] } });
+  assert.equal(updated.status, 200);
+  assert.deepEqual(updated.body.data.languages, ["en", "zh-Hans"]);
+  for (const body of [{ productCategories: [category + "子"] }, { techniques: [...techniques, "手法0"] }]) {
+    const invalid = await app.request("PATCH", url, { body });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.body.error.code, "HOOK_INPUT_INVALID");
+  }
+});
+
 test("语言、品类、口播和比例可组合筛选，分类计数不受当前分类和分页影响", async t => {
   const { app } = setup();
   t.after(() => app.dispose());
@@ -235,6 +272,46 @@ test("语言、品类、口播和比例可组合筛选，分类计数不受当�
   assert.deepEqual(next.items.map(h => h.id), [last]);
   assert.equal(next.nextCursor, null);
   assert.deepEqual(next.categories, page.categories);
+});
+
+test("语言和品类筛选下，管理员和普通账号的个人钩子列表与分类计数相互隔离", async t => {
+  const { service, admin, reader } = await createRoleSessions();
+  const { app } = setup(false, service);
+  t.after(() => app.dispose());
+  const query = new URLSearchParams({ language: "zh-Hans", productCategory: "测试饮具" });
+  const accounts = [
+    { headers: admin, categoryCode: "sensory_impact" },
+    { headers: reader, categoryCode: "talking_hook" },
+  ];
+  const hooks = [];
+  for (const { headers, categoryCode } of accounts) {
+    const created = await app.request("POST", path, {
+      headers, body: { ...externalHook, categoryCode, languages: ["zh-Hans"], productCategories: ["测试饮具"] },
+    });
+    assert.equal(created.status, 201);
+    hooks.push({ headers, categoryCode, id: created.body.data.id });
+  }
+  for (const { headers, categoryCode, id } of hooks) {
+    const response = await app.request("GET", path + "?" + query, { headers });
+    assert.equal(response.status, 200);
+    const { items, categories } = response.body.data;
+    assert.deepEqual(items.map(h => h.id), [id]);
+    assert.deepEqual(categories.filter(c => c.count).map(c => [c.code, c.count]), [[categoryCode, 1]]);
+  }
+});
+
+test("上传钩子按 MP4 实测时长校验揭晓时刻，忽略请求中虚报的时长", async t => {
+  const { app } = setup();
+  t.after(() => app.dispose());
+  const upload = await app.request("POST", path + "/upload", { body: videoForm(movie(4.25)) });
+  assert.equal(upload.status, 201);
+  const body = { ...fields, ...upload.body.data, videoSourceKind: "upload", durationSeconds: 14 };
+  const invalid = await app.request("POST", path, { body: { ...body, revealAtMs: 4251 } });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.error.code, "HOOK_INPUT_INVALID");
+  const valid = await app.request("POST", path, { body: { ...body, revealAtMs: 4250 } });
+  assert.equal(valid.status, 201);
+  assert.equal(valid.body.data.durationSeconds, 4.25);
 });
 
 test("创建、编辑和筛选拒绝非法标注，换片时按新时长校验揭晓时刻", async t => {

@@ -4,8 +4,11 @@ import { VIRAL_TYPES, VIRAL_SHORT_DRAMA_TYPES, type VIRAL_HOOK_CATEGORIES } from
 export type HookCategory = keyof typeof VIRAL_HOOK_CATEGORIES;
 export type HookFilter = HookCategory | "all";
 
-const tag = z.string().trim().min(1).refine(value => !value.includes("\0"));
-const tags = z.array(tag);
+const tag = z.string().trim().min(1).max(64).refine(value => !value.includes("\0"));
+function tagList<T extends z.ZodType<string>>(item: T) {
+  return z.array(item).max(32).transform(values => [...new Set(values)]);
+}
+const tags = tagList(tag);
 const metadata = z.object({
   techniques: tags,
   productCategories: tags,
@@ -14,7 +17,7 @@ const metadata = z.object({
   languages: tags,
   speechMode: z.enum(["none", "voiceover", "on_camera"]),
   aspectRatio: z.enum(["9:16", "1:1", "16:9"]),
-  compatibleTypes: z.array(z.enum([...Object.keys(VIRAL_TYPES), ...Object.keys(VIRAL_SHORT_DRAMA_TYPES)])),
+  compatibleTypes: tagList(z.enum([...Object.keys(VIRAL_TYPES), ...Object.keys(VIRAL_SHORT_DRAMA_TYPES)])),
   revealAtMs: z.int().nonnegative().nullable(),
 });
 export type HookMetadata = z.infer<typeof metadata>;
