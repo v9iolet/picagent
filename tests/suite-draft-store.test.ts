@@ -242,3 +242,11 @@ test("旧草稿和历史批次默认关闭视觉质检，仅恢复显式开启",
   assert.equal(fromRun({ ...run, config: { visualQc: true } }).visualQc, true);
   assert.equal(fromRun({ ...run, config: { visualQc: false } }).visualQc, false);
 });
+
+test("历史批次的智能跳过类别不会带入下次生成表单", () => {
+  const config = { mode: "smart" as const, excludedCategories: ["feature_benefit", "material_detail"], sellingPoints: "旅行保温杯" };
+  const restored = fromRun({ status: "completed", currentPhase: "done", config, errorCode: null, errorMessage: null });
+  assert.equal(Object.hasOwn(restored, "excludedCategories"), false);
+  assert.equal(restored.sellingPoints, config.sellingPoints);
+  assert.deepEqual(config.excludedCategories, ["feature_benefit", "material_detail"]);
+});

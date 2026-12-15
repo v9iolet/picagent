@@ -42,17 +42,20 @@ export const CABLE_PATTERN = /线材|电源线|充电线|数据线|连接线|自
 export const MULTI_DEVICE_PATTERN = /跨设备|多端连接|双端连接|两端连接|双设备|连接(?:手机|平板|电脑|笔记本|外部设备)|connect(?:s|ed|ing)? to (?:a )?(?:phone|laptop|device)/i;
 
 export function resolveSuiteProductImageLimit(
-  categoryCode: string | null | undefined, options: { productTopology?: ProductTopology; prompt?: string } = {},
+  categoryCode: string | null | undefined,
+  options: { productTopology?: ProductTopology; prompt?: string; sellingPointLayoutId?: string } = {},
 ): number {
+  const singleHero = categoryCode === "feature_benefit" && (
+    options.sellingPointLayoutId === "hero_color_block" ||
+    /hero_color_block|居中撞色大标题|单主体.{0,12}撞色|撞色.{0,12}单主体|single (?:subject|hero).{0,30}color.block/i.test(options.prompt ?? "")
+  );
+  if (categoryCode === "main" || singleHero) return 1;
   if (categoryCode === "material_detail") return 2;
   const connected = options.productTopology?.structuralAnchors.some(anchor => {
     const text = typeof anchor === "string" ? anchor : anchor.text;
     return CABLE_PATTERN.test(text) || MULTI_DEVICE_PATTERN.test(text);
   });
-  if (categoryCode === "compatibility_application" || connected) return MAX_SUITE_REFERENCE_IMAGES;
-  const singleHero = categoryCode === "feature_benefit" &&
-    /单主体.{0,12}撞色|撞色.{0,12}单主体|single (?:subject|hero).{0,30}color.block/i.test(options.prompt ?? "");
-  return categoryCode === "main" || singleHero ? 1 : 2;
+  return categoryCode === "compatibility_application" || connected ? MAX_SUITE_REFERENCE_IMAGES : 2;
 }
 
 export function buildSuiteMultiImageRolePrefix(
@@ -67,7 +70,7 @@ export function buildSuiteMultiImageRolePrefix(
   const prefix = `${SUITE_ROLE_LABEL}第${primary}张图为${base}`;
   if (!others.length) return `${prefix}，仅此图提供商品外观依据。`;
   const indices = others.length === 2 && others[1] === others[0] + 1 ? others.join("–") : others.join("、");
-  const panels = detail || /拼图|拼格|多格|[二三四九]宫格|分屏|放大窗|局部特写|collage|multi.panel|inset|grid/i.test(options.prompt ?? "");
+  const panels = detail || /拼图|拼格|多格|[二三四九]宫格|分屏|放大窗|放大框|放大镜|圆形视窗|局部放大|局部细节|局部特写|collage|multi.panel|inset|grid/i.test(options.prompt ?? "");
   const count = panels ? "局部放大窗或分格仅展示同一商品的不同细节" :
     ["appearance_angles", "variant_bundle", "included_items", "comparison"].includes(options.categoryCode ?? "")
       ? "商品数量和视角遵循本卡构图" : "整张图只生成一件该商品";

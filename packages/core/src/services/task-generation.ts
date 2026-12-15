@@ -150,12 +150,16 @@ export function createTaskGeneration(deps: StudioDependencies, {
       const suiteGeneration = task.originKind === "suite_plan" && suiteForStyle?.origin !== "canvas" && !currentTaskVersionId;
       const visualQcEnabled = suiteGeneration && checkSuiteImages && pipeline?.config.visualQc === true && generationParams.visualQc !== false;
       const referenceIds = new Set([task.sourceInputImageId, ...(task.referenceImageIds ?? [])]);
-      const productTopology = suiteGeneration && taskPlan && isStructurePlanV2(taskPlan.structure)
+      const plannedTopology = suiteGeneration && taskPlan && isStructurePlanV2(taskPlan.structure)
         ? sanitizeProductTopology(taskPlan.structure.productTopology, taskPlan.inputImageIds.filter(id => referenceIds.has(id)))
         : undefined;
       const productLimit = suiteGeneration
-        ? resolveSuiteProductImageLimit(task.categoryCode, { productTopology, prompt: task.promptDraft })
+        ? resolveSuiteProductImageLimit(task.categoryCode, {
+            productTopology: plannedTopology, prompt: task.promptDraft,
+            sellingPointLayoutId: typeof generationParams.sellingPointLayoutId === "string" ? generationParams.sellingPointLayoutId : undefined,
+          })
         : MAX_SUITE_REFERENCE_IMAGES;
+      const usedImageIds: string[] = [];
       const isReplicaTask = task.originKind === "replica";
       const aplusPromptMeta = isAplusTask ? asRecord(generationParams.aplusPromptSnapshot) : null;
       const replicaPromptMeta = isReplicaTask ? asRecord(generationParams.replicaPromptSnapshot) : null;
@@ -265,6 +269,7 @@ export function createTaskGeneration(deps: StudioDependencies, {
               const stored = deps.storage.stat ? await deps.storage.stat(objectKey) : await deps.storage.get(objectKey);
               if (!stored) continue;
             }
+            usedImageIds.push(image.id);
             products.push({ objectKey, mimeType });
           }
           if (products.length > 1) {
@@ -329,6 +334,9 @@ export function createTaskGeneration(deps: StudioDependencies, {
         }
       }
 
+      const productTopology = plannedTopology && usedImageIds.length
+        ? sanitizeProductTopology(plannedTopology, usedImageIds)
+        : undefined;
       const inputSnapshot = inputImages.map((item) => ({ role: item.role, filename: item.filename, mimeType: item.mimeType, resourceId: item.resourceId ?? null, resourceVersionId: item.resourceVersionId ?? null, libraryReferenceId: item.libraryReferenceId ?? null, objectKey: item.objectKey }));
       const isSuiteTask = task.originKind !== "reverse_import" && !isReplicaTask && !isAplusTask;
       const shouldApplyStyleOverride = Boolean(activeStyleOverride) && isSuiteTask;

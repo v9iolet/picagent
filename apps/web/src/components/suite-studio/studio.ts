@@ -84,7 +84,7 @@ export interface Pipeline {
     | "waiting_base_refine_decision"
     | "waiting_human_input";
   currentPhase: string;
-  config: Partial<Config> & { refineBaseImages?: boolean };
+  config: Partial<Config> & { refineBaseImages?: boolean; excludedCategories?: string[] };
   errorCode: string | null;
   errorMessage: string | null;
 }
@@ -149,6 +149,7 @@ export const studioApi = {
 export function fromRun(run: Pipeline | null): Config {
   const {
     refineBaseImages,
+    excludedCategories: _excludedCategories,
     productCardSummary: _ignoredSummary,
     productCardSnapshot: rawSnapshot,
     productCardId: rawProductCardId,

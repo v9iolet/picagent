@@ -263,6 +263,13 @@ test("按镜头与连接证据选择商品图上限", () => {
   assert.equal(resolveSuiteProductImageLimit("compatibility_application"), 3);
   for (const anchor of ["自带线连接手机", { text: "多端连接", imageIds: ["a"] }]) {
     const productTopology = { imageRoles: [], structuralAnchors: [anchor] };
+    assert.equal(resolveSuiteProductImageLimit("main", { productTopology }), 1);
+    for (const prompt of ["单主体撞色构图", "居中撞色大标题", "hero_color_block"]) {
+      assert.equal(resolveSuiteProductImageLimit("feature_benefit", { productTopology, prompt }), 1);
+    }
+    assert.equal(resolveSuiteProductImageLimit("feature_benefit", { productTopology, sellingPointLayoutId: "hero_color_block" }), 1);
+    assert.equal(resolveSuiteProductImageLimit("feature_benefit", { productTopology, prompt: "展示接线" }), 3);
+    assert.equal(resolveSuiteProductImageLimit("compatibility_application", { productTopology }), 3);
     assert.equal(resolveSuiteProductImageLimit("lifestyle_use", { productTopology }), 3);
     assert.equal(resolveSuiteProductImageLimit("material_detail", { productTopology }), 2);
   }
@@ -275,6 +282,11 @@ test("角色说明按实际位置标出商品图，拼格与细节不限制整�
   assert.doesNotMatch(prompt, /第1张|第3张|整张图只生成一件/);
   assert.match(prompt, /局部放大窗/);
   assert.equal(stripSuiteMultiImageRolePrefix(prompt), "四宫格拼图");
+  for (const zoom of ["放大框", "放大镜", "圆形视窗", "局部放大", "局部细节"]) {
+    const prefix = buildSuiteMultiImageRolePrefix(inputRoles, { categoryCode: "feature_benefit", prompt: zoom });
+    assert.match(prefix, /局部放大窗/);
+    assert.doesNotMatch(prefix, /整张图只生成一件/);
+  }
   assert.match(buildSuiteMultiImageRolePrefix(["layout_reference", "product"]), /第2张图.*仅此图/);
   assert.match(buildSuiteMultiImageRolePrefix(inputRoles, { categoryCode: "material_detail" }), /目标细节与材质基准/);
 });

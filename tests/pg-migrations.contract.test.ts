@@ -33,6 +33,7 @@ import { PostgresImageEditorRepository } from "@picagent/core/repositories/postg
 import { PostgresLibraryRepository } from "@picagent/core/repositories/postgres-library-repository";
 import { PostgresTaskRepository } from "@picagent/core/repositories/postgres-task-repository";
 import { PostgresListingRepository } from "@picagent/core/repositories/postgres-listing-copy-repository";
+import { PostgresPlanRepository } from "@picagent/core/repositories/postgres-plan-repository";
 import { PostgresPipelineRepository } from "@picagent/core/repositories/postgres-pipeline-repository";
 import { PostgresReplicaRepository } from "@picagent/core/repositories/postgres-replica-repository";
 import { PostgresPromptRepository } from "@picagent/core/repositories/postgres-prompt-repository";
@@ -4324,6 +4325,35 @@ test("PG completeAttempt merges visual QC patches into both persisted snapshots"
     for (const item of [attempt, version]) {
       assert.deepEqual(item.contextSnapshot, { visualQcEnabled: true, visualQc });
       assert.deepEqual(item.promptSnapshot, { providerPrompt: "原提示词", repairedProviderPrompt: "纠偏提示词" });
+    }
+  });
+});
+
+test("PG 读取计划项时恢复类别模板版本与请求 ID，旧计划不补造来源", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const suite = await new PostgresSuiteRepository(pool).createSuite("计划项来源");
+    const [template] = await new PostgresPromptRepository(pool).importRecords([parseNormalizedPromptMarkdown(
+      await readFile(workspacePath("prompt/normalized/general-structure-plan-groups.md"), "utf8"), "structure.md",
+    )]);
+    const plans = new PostgresPlanRepository(pool);
+    const source = { categoryTemplateVersionId: randomUUID(), categoryRequestId: randomUUID() };
+    const snapshot = await plans.appendRevision({
+      id: randomUUID(), suiteId: suite.id, revisionNumber: 1, revisionKind: "llm", parentSnapshotId: null,
+      templateVersionId: template.templateVersionId, dynamicInput: {}, humanInput: {}, chunks: [],
+      inputImageIds: [], baseVersionIds: [], provider: { name: "test", model: "test", isFake: true },
+      requestSummary: {}, rawOutputSummary: {}, schemaVersion: "suite-structure-plan-v2", createdAt: timestamp,
+      items: [{ ...source, size: "1K" }, { size: "1K" }].map((suggestedParams, index) => ({
+        id: randomUUID(), ordinal: index + 1, imageType: "main", title: "主图", purpose: "展示", prompt: "正面", suggestedParams,
+      })),
+    });
+    for (const result of [await plans.getSnapshot(snapshot.id), await plans.getLatestSnapshot(suite.id)]) {
+      assert.ok(result);
+      const [item, legacy] = result.items;
+      assert.equal(item.categoryTemplateVersionId, source.categoryTemplateVersionId);
+      assert.equal(item.categoryRequestId, source.categoryRequestId);
+      assert.deepEqual(item.suggestedParams, { ...source, size: "1K" });
+      assert.equal(Object.hasOwn(legacy, "categoryTemplateVersionId"), false);
+      assert.equal(Object.hasOwn(legacy, "categoryRequestId"), false);
     }
   });
 });
