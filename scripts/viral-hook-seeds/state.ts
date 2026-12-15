@@ -1,0 +1,110 @@
+import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { hookLibraryManifest, type HookSample } from "@picagent/core/viral-video/hook-library-manifest";
+import { atomicWrite, sha256, type Quality } from "./media.js";
+
+export interface SeedTask {
+  key: string;
+  id: string;
+  ownerUserId: string;
+  channelId: string;
+  endpointHash: string;
+  model: string;
+  submitted: string;
+  providerTaskId?: string;
+  failed?: boolean;
+  downloaded?: { mediaId: string; videoSha256: string };
+  qc?: Quality;
+  review?: { status: "approved" | "rejected"; reason: string; reviewer: string; at: string };
+  published?: { mediaId: string; at: string };
+}
+
+export function taskKey(seed: HookSample, model: string) {
+  const hash = sha256(JSON.stringify([seed.prompt, seed.referenceUrl ?? null, seed.generateAudio]));
+  return [seed.id, seed.version, hash, model].join(":");
+}
+
+export function selectSeeds(only?: string) {
+  if (only === undefined) return hookLibraryManifest;
+  const ids = new Set(only.split(",").map(id => id.trim()));
+  const seeds = hookLibraryManifest.filter(seed => ids.has(seed.id));
+  if (!seeds.length || seeds.length !== ids.size) throw new Error("请填写清单中的有效钩子 UUID");
+  return seeds;
+}
+
+export class SeedState {
+  constructor(readonly dir: string, readonly tasks: SeedTask[]) {}
+
+  latest(seed: HookSample) {
+    return this.tasks.findLast(task => task.id === seed.id);
+  }
+
+  async save() {
+    await atomicWrite(join(this.dir, "state.json"), JSON.stringify({ version: 1, tasks: this.tasks }, null, 2) + "\n");
+  }
+
+  async report() {
+    const lines = ["# 开头钩子质检", "", "人工核对前三秒的动作、商品位置与衔接，检查水印、文字、变形及口播同步。", ""];
+    for (const seed of hookLibraryManifest) {
+      const task = this.latest(seed);
+      if (!task) continue;
+      const { qc, review } = task;
+      lines.push(`## ${seed.name}（${seed.id}）`, "", `模型 ${task.model}，任务键 \`${task.key}\``, "");
+      if (task.downloaded) lines.push(`[视频](${seed.id}/video.mp4)`, "");
+      if (qc?.passed) {
+        lines.push(`通过，MP4/H.264，容器 ${qc.durationSeconds}s，视频轨 ${qc.trackSeconds}s，${qc.width}×${qc.height}，${qc.size} 字节。`,
+          qc.ffprobe ? `ffprobe 容器 ${qc.ffprobe.durationSeconds}s，视频轨 ${qc.ffprobe.trackSeconds}s。` : "未安装 ffprobe，使用 MP4 轨道头校验。",
+          "", `![抽帧 ${qc.frameSeconds}s](${seed.id}/cover.webp)`, "");
+      } else {
+        lines.push(qc ? "未通过，" + qc.reason : task.failed ? "上游失败" : task.providerTaskId ? "待续查或质检" : "提交结果未知，需对账", "");
+      }
+      if (review) lines.push(`${review.status} · ${review.reviewer} · ${review.reason}`, "");
+      if (task.published) lines.push("已发布 " + task.published.mediaId, "");
+    }
+    await atomicWrite(join(this.dir, "qc-report.md"), lines.join("\n"));
+  }
+}
+
+async function load(dir: string) {
+  const raw = await readFile(join(dir, "state.json"), "utf8").catch(error => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (raw === null) return new SeedState(dir, []);
+  const state = JSON.parse(raw);
+  if (state?.version !== 1 || !Array.isArray(state.tasks) ||
+    state.tasks.some((task: SeedTask) => !task?.key || !task.id || !task.submitted) ||
+    new Set(state.tasks.map((task: SeedTask) => task.key)).size !== state.tasks.length) {
+    throw new Error("state.json 无效，请从备份恢复并对账");
+  }
+  return new SeedState(dir, state.tasks);
+}
+
+// All writers hold the same lock from budget check through persistence. Never steal a stale lock.
+export async function withState<T>(dir: string, write: boolean, run: (state: SeedState) => Promise<T>) {
+  if (!write) return run(await load(dir));
+  await mkdir(dir, { recursive: true });
+  const lock = join(dir, "state.lock");
+  await writeFile(lock, String(process.pid), { flag: "wx" }).catch(error => {
+    if (error.code === "EEXIST") throw new Error("状态已锁定，请核对 state.lock 的进程已退出后再清理锁文件");
+    throw error;
+  });
+  try {
+    const state = await load(dir);
+    try { return await run(state); }
+    finally { await state.report(); }
+  } finally { await unlink(lock); }
+}
+
+export async function reviewTask(state: SeedState, seed: HookSample, status: string, reason: string, reviewer: string) {
+  const task = state.latest(seed);
+  if (!task || (!task.qc && !task.failed) || task.published) throw new Error("没有可审核的已完成任务");
+  if (!["approved", "rejected"].includes(status) || !reason.trim() || !reviewer.trim()) {
+    throw new Error("请指定 --status approved|rejected、--reason 和 --reviewer");
+  }
+  if (status === "approved" && (!task.qc?.passed || task.key !== taskKey(seed, task.model))) {
+    throw new Error("仅可通过当前版本且质检合格的样片");
+  }
+  task.review = { status: status === "approved" ? status : "rejected", reason, reviewer, at: new Date().toISOString() };
+  await state.save();
+}
