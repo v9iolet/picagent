@@ -50,7 +50,7 @@ async function fixture(count = 1, publicMedia = false, timeout = 3000) {
   const scripts: PlanLlmInput[] = [];
   const queries: string[] = [];
   let concurrent = 0;
-  const controls = { pending: false, invalidPlan: false, failed: "", peak: 0 };
+  const controls = { pending: false, invalidPlan: false, failed: "", peak: 0, videoPrompts: [] as string[] };
   const repo = new MemoryViralVideoRepository();
   const provider: VideoProvider = {
     async submitTask(req) {
@@ -74,7 +74,7 @@ async function fixture(count = 1, publicMedia = false, timeout = 3000) {
     llmClient: {provider:"offline",model:"offline",isFake:true, async generatePlan(input: PlanLlmInput) {
       scripts.push(input);
       return controls.invalidPlan ? "invalid" : {schemaVersion:"viral-video-plan-v1",batchTitle:"编剧批次",items:Array.from({length:count}, (_,slotIndex) =>
-        ({slotIndex,scriptType:"demo",title:"演示/"+slotIndex,storyboardSummary:"分镜",videoPrompt:"{{IMAGE_1}} " + slotIndex,
+        ({slotIndex,scriptType:"demo",title:"演示/"+slotIndex,storyboardSummary:"分镜",videoPrompt:controls.videoPrompts[slotIndex] ?? "{{IMAGE_1}} " + slotIndex,
           postCopy:{title:"标题",description:"文案",hashtags:["#杯子"]}}))};
     }} };
   const app = createSuiteStudioApp(deps);
@@ -82,6 +82,87 @@ async function fixture(count = 1, publicMedia = false, timeout = 3000) {
   const until = (id: string,status: string) => waitUntil(() => deps.pipelineRepository.getLatestRun(id), r => r?.status === status, 2500);
   return {app,deps,repo,post,until,settings,controls,scripts,submits,queries};
 }
+
+test("带视频的钩子逐条补齐编剧漏掉的引用，快照、版本和提交内容一致，手改重出只告警", async t => {
+  const f = await fixture(3, true);
+  t.after(() => f.app.dispose());
+  const warn = t.mock.method(console, "warn", () => {});
+  const hook = { ...builtinHooks[0], id: randomUUID(), videoSourceKind: "upload" as const,
+    videoObjectKey: "viral-hooks/local/video.mp4", externalVideoUrl: null };
+  await f.repo.createHook(hook);
+  f.controls.videoPrompts = ["Open the lid.", "Match the camera motion of {{VIDEO_1}}.", "😀".repeat(4000)];
+  const { suiteId } = data<{ suiteId: string }>(await f.post({ hookId: hook.id }), 201);
+  await f.until(suiteId, "completed");
+  const tasks = await f.repo.listTasks(suiteId);
+  const items = (await f.repo.getBatch(suiteId))!.planSnapshot!.items as { videoPrompt: string }[];
+  assert.equal(items.length, 3);
+  assert.match(items[0].videoPrompt, /^Open the lid\.\s+.*\{\{VIDEO_1\}\}/);
+  assert.equal(items[1].videoPrompt, f.controls.videoPrompts[1]);
+  assert.ok([...items[2].videoPrompt].length <= 4000);
+  assert.ok(items[2].videoPrompt.isWellFormed());
+  for (const [index, { videoPrompt }] of items.entries()) {
+    assert.equal(videoPrompt.split("{{VIDEO_1}}").length, 2);
+    const [version] = await f.repo.listVersions(tasks[index].id);
+    assert.equal(version.videoPrompt, videoPrompt);
+    assert.equal(f.submits[Number(version.providerTaskId) - 1].prompt, videoPrompt);
+  }
+  assert.equal(warn.mock.callCount(), 2);
+  const edited = "手改镜头，保留原文";
+  const url = path + "/" + suiteId + "/tasks/" + tasks[0].id + "/regenerate";
+  assert.equal((await f.app.request("POST", url, { body: { videoPrompt: edited } })).status, 202);
+  await f.until(suiteId, "completed");
+  const [, v2] = await f.repo.listVersions(tasks[0].id);
+  assert.equal(v2.videoPrompt, edited);
+  assert.equal(f.submits.at(-1)!.prompt, edited);
+  assert.equal(f.submits.at(-1)!.videos.length, 1);
+  assert.equal(warn.mock.callCount(), 3);
+  const logs = JSON.stringify(warn.mock.calls.map(call => call.arguments));
+  assert.ok(logs.includes(suiteId) && logs.includes(v2.id));
+  assert.ok(!logs.includes(edited) && !logs.includes(hook.videoObjectKey));
+});
+
+test("手改去掉钩子引用后生成失败，单卡重试仍保留原文并再次告警", async t => {
+  const f = await fixture(1, true);
+  t.after(() => f.app.dispose());
+  const warn = t.mock.method(console, "warn", () => {});
+  f.controls.videoPrompts = ["Match the opening of @Video01."];
+  f.controls.failed = "2";
+  const { suiteId } = data<{ suiteId: string }>(await f.post({ hookId: builtinHooks[0].id }), 201);
+  await f.until(suiteId, "completed");
+  assert.equal(f.submits[0].prompt, f.controls.videoPrompts[0]);
+  assert.equal(warn.mock.callCount(), 0);
+  const [task] = await f.repo.listTasks(suiteId);
+  const url = path + "/" + suiteId + "/tasks/" + task.id;
+  const edited = "改为杯盖特写";
+  assert.equal((await f.app.request("POST", url + "/regenerate", { body: { videoPrompt: edited } })).status, 202);
+  // The original version still counts as a success for the batch.
+  await f.until(suiteId, "completed");
+  assert.equal((await f.repo.listVersions(task.id))[1].status, "failed");
+  assert.equal((await f.app.request("POST", url + "/retry")).status, 202);
+  await f.until(suiteId, "completed");
+  const [, failed, retried] = await f.repo.listVersions(task.id);
+  assert.equal(retried.status, "completed");
+  assert.deepEqual([failed.videoPrompt, retried.videoPrompt], [edited, edited]);
+  assert.deepEqual(f.submits.slice(1).map(req => req.prompt), [edited, edited]);
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[1]), [
+    { suiteId, versionId: failed.id }, { suiteId, versionId: retried.id },
+  ]);
+});
+
+test("未选钩子或钩子没有视频时原样提交，不补引用也不告警", async t => {
+  const f = await fixture();
+  t.after(() => f.app.dispose());
+  const warn = t.mock.method(console, "warn", () => {});
+  const hook = { ...builtinHooks[0], id: randomUUID(), videoObjectKey: null, externalVideoUrl: null };
+  await f.repo.createHook(hook);
+  for (const patch of [{}, { hookId: hook.id }]) {
+    const { suiteId } = data<{ suiteId: string }>(await f.post(patch), 201);
+    await f.until(suiteId, "completed");
+    assert.deepEqual(f.submits.at(-1)!.videos, []);
+    assert.equal(f.submits.at(-1)!.prompt, "{{IMAGE_1}} 0");
+  }
+  assert.equal(warn.mock.callCount(), 0);
+});
 
 test("并发幂等提交、单卡重试、改词重出、切换、Range 与 ZIP 导出", async t => {
   const f = await fixture(3);
@@ -102,6 +183,7 @@ test("并发幂等提交、单卡重试、改词重出、切换、Range 与 ZIP 
   for (const request of f.submits) {
     assert.ok(request.images[0].startsWith("data:image/png;base64,"));
     assert.deepEqual(request.videos, [builtinHooks[0].externalVideoUrl]);
+    assert.match(request.prompt, /\{\{VIDEO_1\}\}/);
   }
   assert.equal((await f.app.request("GET",created.productImages[0].originalPreviewUrl)).status,200);
   assert.deepEqual([...new Set(f.deps.storage.keys().map(k => k.split("/")[1]))],[id]);

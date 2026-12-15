@@ -15,7 +15,10 @@ import type { StudioJobs } from "../queue/studio-jobs.js";
 import type { PipelineRepository } from "../types.js";
 import type { createModelResolvers } from "../services/model-resolvers.js";
 import { BatchError, requiredObject, videoChannel } from "./batch-input.js";
-import { assembleViralVideoScriptPrompt, parseViralVideoScriptPlan, type ViralScriptInput } from "./scripting.js";
+import {
+  appendHookVideoReference, assembleViralVideoScriptPrompt, hasHookVideoReference,
+  parseViralVideoScriptPlan, type ViralScriptInput,
+} from "./scripting.js";
 
 function manualLeaseRemaining(jobKey: string) {
   return Number(jobKey.split(":")[1]) + 180_000 - Date.now();
@@ -274,6 +277,10 @@ export function createViralPipeline(s: {
         }));
         const hook = batch.hookSnapshot;
         const video = hook?.videoObjectKey ? await signed(String(hook.videoObjectKey)) : hook?.externalVideoUrl;
+        // Frozen versions include manual edits and retries. Submit their exact text.
+        if (video && !hasHookVideoReference(v.videoPrompt)) {
+          console.warn("[viral-video] 已保存的提示词缺少钩子视频引用，按原文提交", { suiteId: v.suiteId, versionId: v.id });
+        }
         sent = true;
         const result = await deps.videoProvider!.submitTask({ channel, images, videos: video ? [String(video)] : [],
           durationSeconds: v.durationSeconds!, resolution: v.resolution!, aspectRatio: v.aspectRatio!, prompt: v.videoPrompt });
@@ -325,10 +332,11 @@ export function createViralPipeline(s: {
         }
         const [[template], rules] = await Promise.all([templates("viral_video_script", ["viral-video.script-plan"]), templates("viral_video_type_rule", ruleCodes)]);
         const hook = batch.hookSnapshot;
+        const hasHookVideo = !!(hook?.videoObjectKey || hook?.externalVideoUrl);
         const prompt = assembleViralVideoScriptPrompt(template, rules, { ...input,
           productCardSnapshot: batch.productCardSnapshot as unknown as ProductCardSnapshot | null,
           creator: batch.creatorSnapshot && { profileSummary: String(batch.creatorSnapshot.profileSummary) },
-          hook: hook && { name: String(hook.name), intro: String(hook.intro), hasVideo: !!(hook.videoObjectKey || hook.externalVideoUrl) } });
+          hook: hook && { name: String(hook.name), intro: String(hook.intro), hasVideo: hasHookVideo } });
         const refs = (await repo.listProductImages(batch.suiteId)).map(i => ({ id: i.id, key: i.thumbnailObjectKey }));
         if (batch.creatorSnapshot) refs.push({ id: String(batch.creatorSnapshot.id), key: String(batch.creatorSnapshot.thumbnailObjectKey ?? batch.creatorSnapshot.objectKey) });
         const visionImages = await Promise.all(refs.map(async ({ id, key }) => {
@@ -340,6 +348,13 @@ export function createViralPipeline(s: {
         const decoded: unknown = typeof output === "string" ? JSON.parse(output) : output;
         const initialName = typeof run.config.initialName === "string" ? run.config.initialName : undefined;
         const plan = parseViralVideoScriptPlan(decoded, { ...prompt, needPostCopy: input.needPostCopy, productCardName: initialName });
+        if (hasHookVideo) {
+          for (const item of plan.items) {
+            if (hasHookVideoReference(item.videoPrompt)) continue;
+            item.videoPrompt = appendHookVideoReference(item.videoPrompt);
+            console.warn("[viral-video] 已补齐编剧遗漏的钩子视频引用", { suiteId: batch.suiteId, slotIndex: item.slotIndex });
+          }
+        }
         const snapshot = ({ code, templateVersionId, versionNo, sourceSha256 }: PromptTemplateRuntime) => ({ code, templateVersionId, versionNo, sourceSha256 });
         const cards = plan.items.map(item => {
           const { slotIndex, videoPrompt, ...content } = item;
