@@ -3,7 +3,8 @@
  * ... review --id <id> --status approved|rejected --reviewer <name> --reason <text> [--confirm-no-watermark]
  * ... publish --seeds-out <hook-seeds.ts> --sql-out <migration.sql> [--execute]
  *
- * Set FFMPEG_PATH and optionally FFPROBE_PATH if the tools are not in PATH.
+ * Generation requires both ffmpeg and ffprobe. Set FFMPEG_PATH and FFPROBE_PATH
+ * if the tools are not in PATH. Both are checked before any paid submission.
  * Generation and publish default to read-only previews. Keep var/viral-hook-seeds/state.json
  * across runs and worktree moves. If POST was interrupted, reconcile with the gateway
  * before filling in providerTaskId in that entry. If the gateway confirms there is

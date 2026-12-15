@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -16,7 +16,7 @@ import { defaultVideoOptions } from "@picagent/shared/model-settings";
 import { hookMetadataPatchSchema } from "@picagent/shared/viral-video-hooks";
 import { runSeedCommand } from "../scripts/generate-viral-hook-seeds.js";
 import { budget, generate, plan } from "../scripts/viral-hook-seeds/generate.js";
-import { inspectVideo, prepareVideo, sha256 } from "../scripts/viral-hook-seeds/media.js";
+import { inspectProbe, inspectVideo, prepareVideo, sha256 } from "../scripts/viral-hook-seeds/media.js";
 import { oldHookIds, publish } from "../scripts/viral-hook-seeds/publish.js";
 import { reviewTask, selectSeeds, taskKey, withState } from "../scripts/viral-hook-seeds/state.js";
 
@@ -86,7 +86,8 @@ const mockMedia = {
     const cover = Buffer.from("mock-cover");
     await writeFile(join(dir, "cover.webp"), cover);
     return { passed: true as const, width: 720, height: 1280, durationSeconds: 5.125, trackSeconds: 5,
-      size: 10, frames: [0.2, 1.5, 2.9, 4.8], frameSeconds: 2, coverSha256: sha256(cover), ffprobe: null };
+      size: 10, frames: [0.2, 1.5, 2.9, 4.8], frameSeconds: 2, coverSha256: sha256(cover),
+      ffprobe: { durationSeconds: 5.125, trackSeconds: 5 } };
   },
 };
 
@@ -209,7 +210,7 @@ function box(type: string, ...parts: Buffer[]) {
   return bytes;
 }
 
-function movie(containerMs: number, trackMs: number, width = 720, codec = "avc1") {
+function movie(containerMs: number, trackMs: number, width = 720, height = 1280, codec = "avc1") {
   function header(ms: number) {
     const bytes = Buffer.alloc(20);
     bytes.writeUInt32BE(1000, 12);
@@ -218,7 +219,7 @@ function movie(containerMs: number, trackMs: number, width = 720, codec = "avc1"
   }
   const tkhd = Buffer.alloc(84);
   tkhd.writeUInt32BE(width * 65536, 76);
-  tkhd.writeUInt32BE(1280 * 65536, 80);
+  tkhd.writeUInt32BE(height * 65536, 80);
   const stsd = box("stsd", Buffer.alloc(8), box(codec));
   const mdia = box("mdia", box("hdlr", Buffer.alloc(8), Buffer.from("vide")), box("mdhd", header(trackMs)),
     box("minf", box("stbl", stsd)));
@@ -235,8 +236,33 @@ test("不对容器或视频轨时长取整，独立校验 3.999、4.000、6.000�
   }
   assert.throws(() => inspectVideo(movie(5000, 5000, 719)), /720/);
   assert.throws(() => inspectVideo(movie(5000, 5000, 750)), /9:16/);
-  assert.throws(() => inspectVideo(movie(5000, 5000, 720, "hvc1")), /H.264/);
+  assert.throws(() => inspectVideo(movie(5000, 5000, 720, 1280, "hvc1")), /H.264/);
   assert.throws(() => inspectVideo(Buffer.alloc(50 * 1024 ** 2 + 1)), /50 MiB/);
+});
+
+test("720p 和 1080p 严格按 9:16，768P 仅接受指定的四种竖版尺寸", () => {
+  for (const [w, h] of [[720, 1280], [1080, 1920], [768, 1344], [768, 1360], [768, 1366], [768, 1376]]) {
+    assert.doesNotThrow(() => inspectVideo(movie(5000, 5000, w, h)));
+  }
+  for (const [w, h] of [[720, 1281], [1080, 1919], [750, 1280], [768, 768], [1344, 768],
+    [768, 1343], [768, 1345], [768, 1365], [768, 1377], [767, 1344], [769, 1344]]) {
+    assert.throws(() => inspectVideo(movie(5000, 5000, w, h)), /9:16/);
+  }
+});
+
+test("ffprobe 的旋转标签和显示矩阵都按正负 90、270 度交换宽高", () => {
+  const meta = { width: 768, height: 1344 };
+  function inspect(rotation: object) {
+    return inspectProbe(JSON.stringify({ format: { duration: "5" },
+      streams: [{ codec_name: "h264", duration: "5", width: 1344, height: 768, ...rotation }] }), meta);
+  }
+  for (const angle of [90, -90, 270, -270]) {
+    assert.doesNotThrow(() => inspect({ tags: { rotate: String(angle) } }));
+    assert.doesNotThrow(() => inspect({ side_data_list: [{ rotation: angle }] }));
+  }
+  for (const angle of [0, 180, 360, 89]) {
+    assert.throws(() => inspect({ side_data_list: [{ rotation: angle }] }), /尺寸/);
+  }
 });
 
 test("H3 分两次 --only 各取六类一条，复用历史预算，审批需人工确认无水印", async t => {
@@ -312,16 +338,77 @@ test("找不到 FFMPEG_PATH 时不提交、不占预算，处理原片中断可�
   });
 });
 
-test("模拟 H3 下载带声 MP4，保留原片和口播，无损去音轨并抽取四帧拼图及封面", async t => {
-  if (spawnSync(ffmpeg, ["-version"]).error) return t.skip("本机没有 ffmpeg");
+test("PATH 缺少 ffprobe 时在提交之前停止，不占用预算", async t => {
+  const dir = await tempDir(t);
+  const { provider, calls } = fakeProvider();
+  const env = process.env;
+  await writeFile(join(dir, "ffmpeg"), "#!/bin/sh\necho 'ffmpeg version test'\n", { mode: 0o755 });
+  process.env = { ...env, PATH: dir, FFMPEG_PATH: "", FFPROBE_PATH: "" };
+  t.after(() => { process.env = env; });
+  await withState(dir, true, async state => {
+    await assert.rejects(generate(state, [first], owner, channel, 1, provider), /ffprobe/);
+    assert.equal(calls.length, 0);
+    assert.equal(state.tasks.length, 0);
+  });
+});
+
+test("质检中途丢失 ffprobe 不落盘质检结论，恢复后只续检", async t => {
+  if (spawnSync(ffmpeg, ["-version"]).error || spawnSync(ffprobe, ["-version"]).error) return t.skip("需要 ffmpeg 和 ffprobe");
   const dir = await tempDir(t);
   const file = join(dir, "fixture.mp4");
-  execFileSync(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=720x1280:r=24:d=5",
+  execFileSync(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "color=s=720x1280:r=24:d=5", "-c:v", "libx264", "-preset", "ultrafast", file]);
+  const { provider, calls, queries } = fakeProvider(await readFile(file));
+  const env = process.env;
+  t.after(() => { process.env = env; });
+  const download = provider.downloadVideo;
+  provider.downloadVideo = async request => {
+    process.env = { ...env, FFPROBE_PATH: join(dir, "missing-ffprobe") };
+    return download(request);
+  };
+  const run = () => withState(dir, true, state => generate(state, [first], owner, channel, 1, provider));
+  await assert.rejects(run(), /ffprobe/);
+  const [pending] = JSON.parse(await readFile(join(dir, "state.json"), "utf8")).tasks;
+  assert.ok(pending.downloaded);
+  assert.equal(pending.qc, undefined);
+  process.env = env;
+  await run();
+  const [done] = JSON.parse(await readFile(join(dir, "state.json"), "utf8")).tasks;
+  assert.equal(done.qc.passed, true);
+  assert.equal(done.qc.ffprobe.trackSeconds, 5);
+  assert.equal(calls.length, 1);
+  assert.equal(queries.length, 1);
+});
+
+test("旧版没有 ffprobe 结果的通过记录必须重检，不能直接发布", async t => {
+  const dir = await tempDir(t);
+  const { provider, calls, queries } = fakeProvider();
+  const run = () => withState(dir, true, state => generate(state, [first], owner, channel, 1, provider, mockMedia));
+  await run();
+  const file = join(dir, "state.json");
+  const legacy = JSON.parse(await readFile(file, "utf8"));
+  legacy.tasks[0].qc.ffprobe = null;
+  legacy.tasks[0].review = { status: "approved", reviewer: "A", reason: "旧审核", at: new Date().toISOString() };
+  await writeFile(file, JSON.stringify(legacy));
+  await withState(dir, false, async state => {
+    assert.equal(plan(state, [first], owner, channel).resumeTasks, 1);
+    await assert.rejects(publish(state, new MemoryStorage(), join(dir, "seeds.ts"), join(dir, "seed.sql")), /审核/);
+  });
+  await run();
+  const [task] = JSON.parse(await readFile(file, "utf8")).tasks;
+  assert.equal(task.qc.ffprobe.trackSeconds, 5);
+  assert.equal(calls.length, 1);
+  assert.equal(queries.length, 1);
+});
+
+test("模拟 H3 下载带声 MP4，保留原片和口播，无损去音轨并抽取四帧拼图及封面", async t => {
+  if (spawnSync(ffmpeg, ["-version"]).error || spawnSync(ffprobe, ["-version"]).error) return t.skip("需要 ffmpeg 和 ffprobe");
+  const dir = await tempDir(t);
+  const file = join(dir, "fixture.mp4");
+  execFileSync(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=768x1344:r=24:d=5",
     "-f", "lavfi", "-i", "sine=frequency=440:duration=5", "-c:a", "aac", "-c:v", "libx264", "-preset", "ultrafast", file]);
   const original = await readFile(file);
   const { provider } = fakeProvider(original);
   const videoHash = (path: string) => sha256(execFileSync(ffmpeg, ["-v", "error", "-i", path, "-map", "0:v", "-c:v", "copy", "-f", "h264", "-"]));
-  const hasProbe = !spawnSync(ffprobe, ["-version"]).error;
   const audio = (path: string) => execFileSync(ffprobe, ["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name",
     "-of", "csv=p=0", path], { encoding: "utf8" }).trim();
   await withState(dir, true, async state => {
@@ -336,11 +423,10 @@ test("模拟 H3 下载带声 MP4，保留原片和口播，无损去音轨并抽
       const qc = task.qc;
       assert.ok(qc?.passed, JSON.stringify(qc));
       assert.equal(qc.trackSeconds, 5);
-      if (hasProbe) {
-        assert.equal(qc.ffprobe?.trackSeconds, 5);
-        assert.equal(audio(raw), "aac");
-        assert.equal(audio(result), task.id === first.id ? "" : "aac");
-      }
+      assert.deepEqual([qc.width, qc.height], [768, 1344]);
+      assert.equal(qc.ffprobe.trackSeconds, 5);
+      assert.equal(audio(raw), "aac");
+      assert.equal(audio(result), task.id === first.id ? "" : "aac");
       assert.deepEqual(qc.frames, [0.2, 1.5, 2.9, 4.8]);
       for (const name of ["cover", "frame-1", "frame-2", "frame-3", "frame-4", "contact-sheet"]) {
         const meta = await sharp(join(path, name + ".webp")).metadata();
@@ -366,6 +452,8 @@ test("publish 只接收通过项，校验本地与回读哈希，种子与 SQL �
     assert.equal(state.tasks[0].published, undefined);
     await publish(state, storage, ts, sql);
     assert.equal(storage.keys().length, 2);
+    for (const file of [ts, sql]) assert.equal((await stat(file)).mode & 0o777, 0o644);
+    assert.equal((await stat(join(dir, "state.json"))).mode & 0o777, 0o600);
     const text = await readFile(ts, "utf8");
     assert.doesNotMatch(text, /prompt|generateAudio|test-key|mixkit/i);
     const [record] = JSON.parse(text.match(/HookRecord\[\] = ([\s\S]+?);\n/)![1]);

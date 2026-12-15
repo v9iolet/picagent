@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import sharp from "sharp";
@@ -13,18 +13,20 @@ export function sha256(bytes: Buffer | string) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export async function atomicWrite(path: string, data: Buffer | string) {
+export async function atomicWrite(path: string, data: Buffer | string, mode = 0o600) {
   const tmp = path + "." + process.pid + ".tmp";
   await writeFile(tmp, data, { mode: 0o600, flush: true });
+  // Apply the final permissions before rename, even with a restrictive umask.
+  await chmod(tmp, mode);
   await rename(tmp, path);
 }
 
 export async function requireFfmpeg() {
-  try { await run(ffmpeg(), ["-version"], { timeout: 10_000 }); }
-  catch { throw new Error("无法运行 ffmpeg，请检查 FFMPEG_PATH 或 PATH"); }
-  if (process.env.FFPROBE_PATH?.trim()) {
-    try { await run(ffprobe(), ["-version"], { timeout: 10_000 }); }
-    catch { throw new Error("无法运行指定的 FFPROBE_PATH"); }
+  for (const [name, path] of [["ffmpeg", ffmpeg()], ["ffprobe", ffprobe()]]) {
+    const version = await run(path, ["-version"], { timeout: 10_000 }).catch(() => null);
+    if (!version?.stdout.startsWith(name + " version")) {
+      throw new Error(`无法运行 ${name}，请检查 ${name.toUpperCase()}_PATH 或 PATH`);
+    }
   }
 }
 
@@ -61,8 +63,10 @@ function checkMetadata(meta: ReturnType<typeof metadata>) {
   checkDuration("容器", meta.durationSeconds);
   checkDuration("视频轨", meta.trackSeconds);
   const { width, height } = meta;
-  if (width < 720 || height < 1280 || width * 16 !== height * 9) {
-    throw new Error(`画面 ${width}×${height} 不满足 9:16 且至少 720×1280`);
+  // H3 aligns its 768P portrait output to one of these integer frame sizes.
+  const h3Portrait = width === 768 && [1344, 1360, 1366, 1376].includes(height);
+  if (width < 720 || height < 1280 || (!h3Portrait && width * 16 !== height * 9)) {
+    throw new Error(`画面 ${width}×${height} 不满足 9:16 或允许的 768P 竖版尺寸，最低为 720×1280`);
   }
   return meta;
 }
@@ -75,14 +79,19 @@ async function probe(path: string, meta: ReturnType<typeof inspectVideo>) {
   const output = await run(ffprobe(), [
     "-v", "error", "-select_streams", "v:0", "-show_format", "-show_streams", "-of", "json", path,
   ], { timeout: 30_000 }).catch(error => {
-    if (error.code === "ENOENT" && !process.env.FFPROBE_PATH?.trim()) return null;
+    // Let spawn failures escape inspectAndCover so a retry can reuse the download.
+    if (error.syscall) throw error;
     throw new Error("ffprobe 无法读取视频");
   });
-  if (!output) return null;
-  const { format, streams: [video] } = JSON.parse(output.stdout);
+  return inspectProbe(output.stdout, meta);
+}
+
+export function inspectProbe(json: string, meta: { width: number; height: number }) {
+  const { format, streams: [video] } = JSON.parse(json);
   if (video?.codec_name !== "h264") throw new Error("ffprobe 未检测到 H.264 视频轨");
-  const rotated = Math.abs(Number(video.tags?.rotate)) === 90 ||
-    video.side_data_list?.some((s: { rotation?: number }) => Math.abs(s.rotation ?? 0) === 90);
+  const quarterTurn = (angle: unknown) => Math.abs(Number(angle)) % 180 === 90;
+  const rotated = quarterTurn(video.tags?.rotate) ||
+    video.side_data_list?.some((s: { rotation?: number }) => quarterTurn(s.rotation));
   const [w, h] = rotated ? [video.height, video.width] : [video.width, video.height];
   if (w !== meta.width || h !== meta.height || (video.sample_aspect_ratio && video.sample_aspect_ratio !== "1:1")) {
     throw new Error("ffprobe 视频轨尺寸或像素比例与容器不符");
@@ -97,7 +106,8 @@ async function frame(path: string, time: number) {
   const { stdout } = await run(ffmpeg(), [
     "-nostdin", "-v", "error", "-ss", String(time), "-i", path, "-frames:v", "1",
     "-vf", "scale=-2:1280", "-f", "image2pipe", "-vcodec", "png", "pipe:1",
-  ], { encoding: "buffer", maxBuffer: 12 * 1024 ** 2, timeout: 30_000 }).catch(() => {
+  ], { encoding: "buffer", maxBuffer: 12 * 1024 ** 2, timeout: 30_000 }).catch(error => {
+    if (error.syscall) throw error;
     throw new Error(`ffmpeg 抽帧失败（${time}s）`);
   });
   if (!stdout.length) throw new Error(`未取到 ${time}s 画面`);

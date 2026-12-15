@@ -78,8 +78,8 @@ export async function publish(state: SeedState, storage: Storage, tsPath: string
   const { ts, sql } = artifacts(rows);
   await mkdir(dirname(tsPath), { recursive: true });
   await mkdir(dirname(sqlPath), { recursive: true });
-  await atomicWrite(tsPath, ts);
-  await atomicWrite(sqlPath, sql);
+  await atomicWrite(tsPath, ts, 0o644);
+  await atomicWrite(sqlPath, sql, 0o644);
   for (const { task, mediaId } of items) task.published ??= { mediaId, at: new Date().toISOString() };
   await state.save();
   return rows;

@@ -42,7 +42,9 @@ export class SeedState {
   constructor(readonly dir: string, readonly tasks: SeedTask[]) {}
 
   latest(seed: HookSample) {
-    return this.tasks.findLast(task => task.id === seed.id);
+    for (let i = this.tasks.length - 1; i >= 0; i--) {
+      if (this.tasks[i].id === seed.id) return this.tasks[i];
+    }
   }
 
   async save() {
@@ -65,7 +67,7 @@ export class SeedState {
       if (isH3(task.model)) lines.push(review?.noWatermark ? "审核人已确认无水印。" : "H3 无水印开关，须人工检查水印和乱码。", "");
       if (qc?.passed) {
         lines.push(`技术质检通过，MP4/H.264，容器 ${qc.durationSeconds}s，视频轨 ${qc.trackSeconds}s，${qc.width}×${qc.height}，${qc.size} 字节。`,
-          qc.ffprobe ? `ffprobe 容器 ${qc.ffprobe.durationSeconds}s，视频轨 ${qc.ffprobe.trackSeconds}s。` : "未安装 ffprobe，使用 MP4 轨道头校验。",
+          `ffprobe 容器 ${qc.ffprobe.durationSeconds}s，视频轨 ${qc.ffprobe.trackSeconds}s。`,
           "", `![抽帧 ${qc.frameSeconds}s](${seed.id}/cover.webp)`, "");
       } else {
         lines.push(qc ? "未通过，" + qc.reason : task.failed ? "上游失败" : task.providerTaskId ? "待续查或质检" : "提交结果未知，需对账", "");
@@ -88,6 +90,10 @@ async function load(dir: string) {
     state.tasks.some((task: SeedTask) => !task?.key || !task.id || !task.submitted) ||
     new Set(state.tasks.map((task: SeedTask) => task.key)).size !== state.tasks.length) {
     throw new Error("state.json 无效，请从备份恢复并对账");
+  }
+  // Older runs could pass without ffprobe. Recheck the saved file, keeping the paid task and its review.
+  for (const task of state.tasks) {
+    if (task.qc?.passed && !task.qc.ffprobe) delete task.qc;
   }
   return new SeedState(dir, state.tasks);
 }
