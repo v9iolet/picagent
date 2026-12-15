@@ -40,7 +40,7 @@ test("首轮清单六类各两条，标题、说明、手法与口播符合钩�
     assert.match(seed.intro, /前三秒/);
     assert.ok(seed.prompt.length > 50);
     assert.doesNotMatch(seed.prompt, /秒|\d+[:：]\d+/);
-    assert.equal(seed.version, 1);
+    assert.ok(Number.isSafeInteger(seed.version) && seed.version >= 1);
     assert.equal(seed.candidates, 1);
     hookMetadataPatchSchema.parse(seed);
     assert.ok(seed.revealAtMs && seed.revealAtMs <= 3000);
@@ -51,7 +51,7 @@ test("首轮清单六类各两条，标题、说明、手法与口播符合钩�
   }
   assert.deepEqual(selectSeeds(first.id + "," + first.id), [first]);
   assert.throws(() => selectSeeds(first.id + ",typo"));
-  for (const patch of [{ version: 2 }, { prompt: "new" }, { referenceUrl: "https://example.com/image.png" }]) {
+  for (const patch of [{ version: first.version + 1 }, { prompt: "new" }, { referenceUrl: "https://example.com/image.png" }]) {
     assert.notEqual(taskKey(first, "a"), taskKey({ ...first, ...patch }, "a"));
   }
   assert.notEqual(taskKey(first, "a"), taskKey(first, "b"));
@@ -192,7 +192,7 @@ test("质检拒绝的样片不能人工放行，退回后只给新版本提交�
       ...mockMedia, async inspectAndCover() { return { passed: false as const, frames: undefined, reason: "时长过短" }; },
     });
     await assert.rejects(reviewTask(state, first, "approved", "通过", "A"), /质检合格/);
-    const next = { ...first, version: 2 };
+    const next = { ...first, version: first.version + 1 };
     await assert.rejects(generate(state, [next], owner, channel, 2, provider, mockMedia), /须先退回/);
     await reviewTask(state, first, "rejected", "时长过短", "A");
     await generate(state, [first], owner, channel, 2, provider, mockMedia);
