@@ -4,7 +4,7 @@ import type { HookRecord } from "@picagent/shared/viral-video-hooks";
 import type { StorageAdapter } from "@picagent/core/types";
 import { hookLibraryManifest } from "@picagent/core/viral-video/hook-library-manifest";
 import { atomicWrite, sha256 } from "./media.js";
-import { taskKey, type SeedState } from "./state.js";
+import { isH3, taskKey, type SeedState } from "./state.js";
 
 // Keep this baseline independent of hook-seeds.ts, which publish replaces.
 export const oldHookIds = Array.from({ length: 18 }, (_, i) =>
@@ -37,6 +37,7 @@ export function approvedSeeds(state: SeedState) {
   return hookLibraryManifest.flatMap(seed => {
     const task = state.latest(seed);
     if (task?.review?.status !== "approved") return [];
+    if (isH3(task.model) && !task.review.noWatermark) throw new Error(seed.id + " 尚未人工确认无水印");
     if (!task.qc?.passed || !task.downloaded || task.key !== taskKey(seed, task.model)) {
       throw new Error(seed.id + " 审核记录与当前版本不符");
     }

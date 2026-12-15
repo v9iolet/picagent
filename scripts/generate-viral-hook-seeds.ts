@@ -1,8 +1,9 @@
 /**
  * pnpm exec tsx --conditions=development scripts/generate-viral-hook-seeds.ts --owner <userId|email> [--only <id,...>] [--max-tasks 24] [--execute]
- * ... review --id <id> --status approved|rejected --reviewer <name> --reason <text>
+ * ... review --id <id> --status approved|rejected --reviewer <name> --reason <text> [--confirm-no-watermark]
  * ... publish --seeds-out <hook-seeds.ts> --sql-out <migration.sql> [--execute]
  *
+ * Set FFMPEG_PATH and optionally FFPROBE_PATH if the tools are not in PATH.
  * Generation and publish default to read-only previews. Keep var/viral-hook-seeds/state.json
  * across runs and worktree moves. If POST was interrupted, reconcile with the gateway
  * before filling in providerTaskId in that entry. If the gateway confirms there is
@@ -28,12 +29,13 @@ export async function runSeedCommand(args: string[], dir = workspacePath("var", 
     owner: { type: "string" }, only: { type: "string" }, "max-tasks": { type: "string" },
     execute: { type: "boolean" }, "dry-run": { type: "boolean" },
     id: { type: "string" }, status: { type: "string" }, reason: { type: "string" }, reviewer: { type: "string" },
+    "confirm-no-watermark": { type: "boolean" },
     "seeds-out": { type: "string" }, "sql-out": { type: "string" },
   } });
   const command = positionals[0] ?? "generate";
   if (positionals.length > 1 || !["generate", "review", "publish"].includes(command)) throw new Error("子命令应为 generate、review 或 publish");
   const allowed = command === "generate" ? ["owner", "only", "max-tasks", "execute", "dry-run"] :
-    command === "review" ? ["id", "status", "reason", "reviewer"] : ["seeds-out", "sql-out", "execute", "dry-run"];
+    command === "review" ? ["id", "status", "reason", "reviewer", "confirm-no-watermark"] : ["seeds-out", "sql-out", "execute", "dry-run"];
   for (const key of Object.keys(values)) {
     if (!allowed.includes(key)) throw new Error(`${command} 不接受 --${key}`);
   }
@@ -44,7 +46,8 @@ export async function runSeedCommand(args: string[], dir = workspacePath("var", 
   if (command === "review") {
     if (!values.id || values.id.includes(",")) throw new Error("review 请指定单个 --id");
     const [seed] = selectSeeds(values.id);
-    return withState(dir, true, state => reviewTask(state, seed, values.status ?? "", values.reason ?? "", values.reviewer ?? ""));
+    return withState(dir, true, state => reviewTask(state, seed, values.status ?? "", values.reason ?? "", values.reviewer ?? "",
+      values["confirm-no-watermark"]));
   }
   if (command === "publish") {
     return withState(dir, execute, async state => {

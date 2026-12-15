@@ -13,10 +13,16 @@ export interface SeedTask {
   submitted: string;
   providerTaskId?: string;
   failed?: boolean;
-  downloaded?: { mediaId: string; videoSha256: string };
+  stripAudio?: boolean;
+  original?: { mediaId: string; sha256: string };
+  downloaded?: { mediaId: string; videoSha256: string; audioStripped: boolean };
   qc?: Quality;
-  review?: { status: "approved" | "rejected"; reason: string; reviewer: string; at: string };
+  review?: { status: "approved" | "rejected"; reason: string; reviewer: string; at: string; noWatermark: boolean };
   published?: { mediaId: string; at: string };
+}
+
+export function isH3(model: string) {
+  return /^minimax-h3/i.test(model);
 }
 
 export function taskKey(seed: HookSample, model: string) {
@@ -50,9 +56,15 @@ export class SeedState {
       if (!task) continue;
       const { qc, review } = task;
       lines.push(`## ${seed.name}（${seed.id}）`, "", `模型 ${task.model}，任务键 \`${task.key}\``, "");
-      if (task.downloaded) lines.push(`[视频](${seed.id}/video.mp4)`, "");
+      if (task.original) lines.push(`[原始下载](${seed.id}/original-${task.original.mediaId}.mp4)`, "");
+      if (task.downloaded) lines.push(`[质检视频](${seed.id}/video.mp4) · ${task.downloaded.audioStripped ? "已无损去音轨" : "保留原始音频设置"}`, "");
+      if (qc?.frames) {
+        const links = qc.frames.map((time, i) => `[${time}s](${seed.id}/frame-${i + 1}.webp)`);
+        lines.push(links.join(" · "), "", `![人工检查水印和乱码](${seed.id}/contact-sheet.webp)`, "");
+      }
+      if (isH3(task.model)) lines.push(review?.noWatermark ? "审核人已确认无水印。" : "H3 无水印开关，须人工检查水印和乱码。", "");
       if (qc?.passed) {
-        lines.push(`通过，MP4/H.264，容器 ${qc.durationSeconds}s，视频轨 ${qc.trackSeconds}s，${qc.width}×${qc.height}，${qc.size} 字节。`,
+        lines.push(`技术质检通过，MP4/H.264，容器 ${qc.durationSeconds}s，视频轨 ${qc.trackSeconds}s，${qc.width}×${qc.height}，${qc.size} 字节。`,
           qc.ffprobe ? `ffprobe 容器 ${qc.ffprobe.durationSeconds}s，视频轨 ${qc.ffprobe.trackSeconds}s。` : "未安装 ffprobe，使用 MP4 轨道头校验。",
           "", `![抽帧 ${qc.frameSeconds}s](${seed.id}/cover.webp)`, "");
       } else {
@@ -96,7 +108,7 @@ export async function withState<T>(dir: string, write: boolean, run: (state: See
   } finally { await unlink(lock); }
 }
 
-export async function reviewTask(state: SeedState, seed: HookSample, status: string, reason: string, reviewer: string) {
+export async function reviewTask(state: SeedState, seed: HookSample, status: string, reason: string, reviewer: string, noWatermark = false) {
   const task = state.latest(seed);
   if (!task || (!task.qc && !task.failed) || task.published) throw new Error("没有可审核的已完成任务");
   if (!["approved", "rejected"].includes(status) || !reason.trim() || !reviewer.trim()) {
@@ -105,6 +117,10 @@ export async function reviewTask(state: SeedState, seed: HookSample, status: str
   if (status === "approved" && (!task.qc?.passed || task.key !== taskKey(seed, task.model))) {
     throw new Error("仅可通过当前版本且质检合格的样片");
   }
-  task.review = { status: status === "approved" ? status : "rejected", reason, reviewer, at: new Date().toISOString() };
+  if (status === "approved" && isH3(task.model) && !noWatermark) {
+    throw new Error("请人工检查原片和四帧拼图，确认无水印后加 --confirm-no-watermark");
+  }
+  task.review = { status: status === "approved" ? status : "rejected", reason, reviewer,
+    noWatermark: status === "approved" && noWatermark, at: new Date().toISOString() };
   await state.save();
 }

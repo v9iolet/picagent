@@ -6,8 +6,8 @@ import { defaultVideoOptions } from "@picagent/shared/model-settings";
 import { buildVideoSubmitBody } from "@picagent/core/providers/video-protocol";
 import type { VideoChannel, VideoProvider } from "@picagent/core/types";
 import type { HookSample } from "@picagent/core/viral-video/hook-library-manifest";
-import { atomicWrite, inspectAndCover, requireFfmpeg, sha256 } from "./media.js";
-import { taskKey, type SeedState, type SeedTask } from "./state.js";
+import { atomicWrite, inspectAndCover, prepareVideo, requireFfmpeg, sha256 } from "./media.js";
+import { isH3, taskKey, type SeedState, type SeedTask } from "./state.js";
 
 export const hardLimit = 24;
 export function budget(value = hardLimit) {
@@ -15,23 +15,27 @@ export function budget(value = hardLimit) {
   return value;
 }
 
-function request(channel: VideoChannel, seed: HookSample) {
+function request(channel: VideoChannel, seed: HookSample, resolution: string) {
   return {
-    channel, prompt: seed.prompt, durationSeconds: 5, aspectRatio: seed.aspectRatio, resolution: "720p",
+    channel, prompt: seed.prompt, durationSeconds: 5, aspectRatio: seed.aspectRatio, resolution,
     images: seed.referenceUrl ? [seed.referenceUrl] : [], videos: [], generateAudio: seed.generateAudio,
   };
 }
 
 export function plan(state: SeedState, seeds: HookSample[], ownerUserId: string, channel: VideoChannel, max = hardLimit) {
   const options = channel.videoOptions ?? defaultVideoOptions(channel.model);
+  const h3 = isH3(channel.model);
+  const resolution = h3 ? "768P" : "720p";
   const supports = {
     "5s": options.durations.includes(5), "9:16": options.aspectRatios.includes("9:16"),
-    "720p": options.resolutions.includes("720p") && !/^minimax-h3/i.test(channel.model),
-    audioToggle: options.supportsAudioToggle && !/^minimax-h3/i.test(channel.model),
+    resolution: options.resolutions.includes(resolution) ? resolution : null,
+    audioToggle: options.supportsAudioToggle && !h3, watermarkToggle: !h3,
   };
   const blockers = state.tasks.filter(task => !task.providerTaskId && !task.failed)
     .map(task => task.id + " 提交结果未知，请先对账并补录 providerTaskId");
-  if (!Object.values(supports).every(Boolean)) blockers.push("渠道不支持所需的 5s、9:16、720p 或音频开关");
+  if (!supports["5s"] || !supports["9:16"] || !supports.resolution) {
+    blockers.push(`渠道不支持所需的 5s、9:16 或 ${resolution}`);
+  }
   let expectedTasks = 0, resumeTasks = 0;
   for (const seed of seeds) {
     const task = state.latest(seed);
@@ -47,7 +51,8 @@ export function plan(state: SeedState, seeds: HookSample[], ownerUserId: string,
   }
   if (state.tasks.length + expectedTasks > budget(max)) blockers.push("预计累计任务超过预算，请缩小 --only 范围");
   return { selected: seeds.length, expectedTasks, resumeTasks, history: state.tasks.length, maxTasks: max,
-    supports, resolutions: options.resolutions, requiresPublicMediaUrl: options.requiresPublicMediaUrl, blockers };
+    supports, resolutions: options.resolutions, requiresPublicMediaUrl: options.requiresPublicMediaUrl,
+    stripAudioForSilentHooks: !supports.audioToggle, manualWatermarkCheck: h3, blockers };
 }
 
 async function download(provider: VideoProvider, channel: VideoChannel, providerTaskId: string) {
@@ -63,12 +68,13 @@ async function download(provider: VideoProvider, channel: VideoChannel, provider
 }
 
 export async function generate(state: SeedState, seeds: HookSample[], ownerUserId: string, channel: VideoChannel,
-  max: number, provider: VideoProvider, media = { requireFfmpeg, inspectAndCover }) {
+  max: number, provider: VideoProvider, media = { requireFfmpeg, prepareVideo, inspectAndCover }) {
   const preview = plan(state, seeds, ownerUserId, channel, max);
-  if (preview.blockers.length) throw new Error(preview.blockers.join("；"));
+  const resolution = preview.supports.resolution;
+  if (preview.blockers.length || !resolution) throw new Error(preview.blockers.join("；"));
   if (!preview.expectedTasks && !preview.resumeTasks) return;
   // Validate the exact protocol payload, including optional references, before spending any budget.
-  for (const seed of seeds) buildVideoSubmitBody(request(channel, seed));
+  for (const seed of seeds) buildVideoSubmitBody(request(channel, seed, resolution));
   await media.requireFfmpeg();
   for (const seed of seeds) {
     const key = taskKey(seed, channel.model);
@@ -76,12 +82,13 @@ export async function generate(state: SeedState, seeds: HookSample[], ownerUserI
     if (task?.key !== key) {
       if (state.tasks.length >= budget(max)) throw new Error("累计任务已达上限");
       task = { key, id: seed.id, ownerUserId, channelId: channel.source.channelId, endpointHash: sha256(channel.baseUrl),
-        model: channel.model, submitted: new Date().toISOString() };
+        model: channel.model, submitted: new Date().toISOString(),
+        stripAudio: preview.stripAudioForSilentHooks && seed.speechMode === "none" };
       // A lost POST response may still be billable. Reserve the slot before calling the provider.
       state.tasks.push(task);
       await state.save();
       try {
-        const result = await provider.submitTask(request(channel, seed));
+        const result = await provider.submitTask(request(channel, seed, resolution));
         task.providerTaskId = result.providerTaskId;
         await state.save();
       } catch {
@@ -91,7 +98,7 @@ export async function generate(state: SeedState, seeds: HookSample[], ownerUserI
     if (task.qc || task.failed) continue;
     if (!task.providerTaskId) throw new Error(seed.id + " 缺少任务 ID，请先对账");
     const dir = join(state.dir, seed.id);
-    if (!task.downloaded) {
+    if (!task.downloaded && !task.original) {
       const video = await download(provider, channel, task.providerTaskId).catch(() => {
         throw new Error(seed.id + " 查询或下载中断，重跑可续查");
       });
@@ -101,8 +108,17 @@ export async function generate(state: SeedState, seeds: HookSample[], ownerUserI
         continue;
       }
       await mkdir(dir, { recursive: true });
-      await atomicWrite(join(dir, "video.mp4"), video.bytes);
-      task.downloaded = { mediaId: randomUUID(), videoSha256: sha256(video.bytes) };
+      // Keep the exact download for each paid attempt, including rejected versions.
+      const mediaId = randomUUID();
+      await atomicWrite(join(dir, `original-${mediaId}.mp4`), video.bytes);
+      task.original = { mediaId, sha256: sha256(video.bytes) };
+      await state.save();
+    }
+    if (!task.downloaded) {
+      if (!task.original) throw new Error("缺少视频原件");
+      const audioStripped = task.stripAudio ?? (preview.stripAudioForSilentHooks && seed.speechMode === "none");
+      const videoSha256 = await media.prepareVideo(dir, task.original, audioStripped);
+      task.downloaded = { mediaId: task.original.mediaId, videoSha256, audioStripped };
       await state.save();
     }
     task.qc = await media.inspectAndCover(dir, task.downloaded.videoSha256, seed.revealAtMs);
