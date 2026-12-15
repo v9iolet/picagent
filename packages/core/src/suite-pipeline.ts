@@ -6,10 +6,10 @@ import type { createBaseGeneration } from "./services/base-generation.js";
 import type { CategoryPromptRepository } from "./types.js";
 import type { ViralVideoRepository, ViralFeedSummary } from "./repositories/viral-video-repository.js";
 import { randomUUID } from "node:crypto";
-import { requiresPureWhiteMainImage } from "@picagent/shared/platform-main-background";
+import { requiresPureWhiteMainImage, suitePlatformDefaults } from "@picagent/shared/platform-main-background";
 import { mergeProductCardFacts, readProductCardSnapshot } from "@picagent/shared/product-card";
 import { productNameFor } from "@picagent/shared/product-name";
-import { SUITE_CATEGORY_GROUPS, SMART_SUITE_STRUCTURE_PRESET } from "@picagent/shared/suite-categories";
+import { SUITE_CATEGORY_GROUPS, SMART_SUITE_STRUCTURE_PRESET, validSuiteCounts, textOverlayMode } from "@picagent/shared/suite-categories";
 import { resolveSellingPointLayouts, sellingPointLayoutInput, SELLING_POINT_LAYOUTS } from "@picagent/shared/selling-point-layouts";
 import { resolveVisualStyle } from "@picagent/shared/visual-styles";
 import { isSuiteDomain } from "@picagent/shared/suite-domains";
@@ -101,7 +101,8 @@ function checkResponse(response: AppResponse, fallback: string) {
 const buildCategoryGroups = (config: SuitePipelineRun["config"]) => {
   const raw = asRecord(config.counts);
   const value = (key: string, fallback: number) =>
-    Number.isInteger(Number(raw[key])) ? Math.max(0, Number(raw[key])) : fallback;
+    raw[key] === undefined ? fallback : typeof raw[key] === "number" || typeof raw[key] === "string"
+      ? Number(raw[key]) : NaN;
   const { main, selling_points, lifestyle, other } = SUITE_CATEGORY_GROUPS;
   const sellingPointCount =
     raw.selling_points !== undefined
@@ -164,6 +165,7 @@ function normalizeVisualConfig(config: SuitePipelineRun["config"]): SuitePipelin
   return {
     ...config,
     visualStyle: resolveVisualStyle(config.visualStyle).id,
+    textOverlayMode: textOverlayMode(config.textOverlayMode),
     productDomain: isSuiteDomain(config.productDomain) ? config.productDomain : "auto",
     sellingPointLayouts: smart ? [] : resolveSellingPointLayouts(config.sellingPointLayouts, count).map(({ id }) => id),
   };
@@ -305,11 +307,12 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
           emphasis_requirements: emphasisRequirements,
           aspect_ratio: config.aspectRatio ?? "1:1",
           visual_style: visualStyle,
+          text_overlay_mode: config.textOverlayMode,
           product_domain: config.productDomain ?? "auto",
           ...(layouts.length > 0 && { selling_point_layouts: sellingPointLayoutInput(layouts) }),
           main_image_background: requiresPureWhiteMainImage(platform) ? "pure_white_required" : "flexible",
           main_image_count: smart ? SMART_SUITE_STRUCTURE_PRESET.main_image_count : groups.main.count,
-          detail_image_count_min: 0,
+          detail_image_count_min: !smart && groups.main.count === 0 ? 1 : 0,
           detail_image_count_max: smart ? SMART_SUITE_STRUCTURE_PRESET.detail_image_count_max : details,
           ...(!smart && { category_groups: JSON.stringify(groups) }),
           selected_detail_categories: JSON.stringify(categories),
@@ -318,7 +321,11 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
         const planResponse = await deps.planGeneration.structure({ suiteId }, `${executionKey}:structure`, {
             templateVersionId: structureTemplate.templateVersionId,
             dynamicInput: Object.fromEntries(Object.entries(dynamicInput).filter(([key]) => allowed.has(key))),
-            humanInput: { visualStyleId: style.id, ...(!allowed.has("product_domain") && { productDomain: config.productDomain }) },
+            humanInput: {
+              visualStyleId: style.id,
+              ...(!allowed.has("text_overlay_mode") && { textOverlayMode: config.textOverlayMode }),
+              ...(!allowed.has("product_domain") && { productDomain: config.productDomain }),
+            },
             useOriginalImages: resumePhase !== "base_refining" && !refined,
         }, last);
         checkResponse(planResponse, "STRUCTURE_PLAN_FAILED");
@@ -334,7 +341,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
           const missing = Boolean(
             structure &&
               (structure.status !== "READY_FOR_REVIEW" ||
-                structure.mainAllocation.missingFacts.length ||
+                (Number(dynamicInput.main_image_count) > 0 && structure.mainAllocation.missingFacts.length) ||
                 structure.categoryAllocations.some((item) => item.count > 0 && item.missingFacts.length)),
           );
           if (missing) {
@@ -441,7 +448,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
   };
 
   const cloneSuiteInputs = async (images: InputImage[], targetSuiteId: string) => {
-    for (const image of images) {
+    for (const [index, image] of images.entries()) {
       const id = randomUUID();
       const originalKey = `suites/${targetSuiteId}/inputs/${id}/original`;
       const thumbnailKey = `suites/${targetSuiteId}/inputs/${id}/thumbnail`;
@@ -459,7 +466,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
       await deps.repository.createInputImage({
         id,
         suiteId: targetSuiteId,
-        ordinal: image.ordinal,
+        ordinal: index + 1,
         originalObjectKey: originalKey,
         thumbnailObjectKey: thumbnailKey,
         sha256: image.sha256,
@@ -472,6 +479,32 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
       });
     }
   };
+
+  // A new draft accepts multipart uploads before the first run is submitted.
+  async function cloneDraft(name: string, sourceId: string, imageIds: string[], key?: string) {
+    const source = await deps.repository.getSuite(sourceId);
+    if (!source || source.origin !== "suite_studio") return fail("INVALID_SUITE_ID", 404);
+    const selected = (await deps.repository.getInputImages(source.id)).filter(image => imageIds.includes(image.id));
+    if (selected.length !== imageIds.length) return fail("INVALID_INPUT_IMAGE", 404);
+    const draft = await deps.repository.createSuite(name, key && `clone-draft:${key}`, "suite_studio");
+    const existing = await deps.repository.getInputImages(draft.id);
+    if (!existing.length) await cloneSuiteInputs(selected, draft.id);
+    else if (selected.some((image, index) => existing[index]?.sha256 !== image.sha256)) return fail("INVALID_INPUT_IMAGE", 409);
+    return ok(draft, 201);
+  }
+
+  async function validateCounts(config: SuitePipelineRun["config"]) {
+    if (config.mode === "smart") return;
+    const { main, selling_points, lifestyle, other } = buildCategoryGroups(config);
+    const code = String(config.platform ?? "");
+    const profile = code && deps.platformRepository ? await deps.platformRepository.find(code) : null;
+    const white = profile ? requiresPureWhiteMainImage(profile) : suitePlatformDefaults(code)?.defaultCounts.main === 1;
+    if ([selling_points, lifestyle, other].some(group => !Number.isInteger(group.count) || group.count < 0) || other.count > other.categories.length ||
+        !validSuiteCounts(main.count, selling_points.count + lifestyle.count + other.count, white)) {
+      return fail("PROMPT_INPUT_INVALID", 400, white && main.count < 1
+        ? "该平台须至少生成一张白底主图。" : "分组数量配置无效，套图总数须为 1–12 张。");
+    }
+  }
 
   async function startRun(idempotencyKey: string | undefined, payload: unknown) {
     if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
@@ -516,6 +549,8 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
         return ok({ suiteId: suite.id, pipeline: existing }, existing.status === "running" ? 202 : 200);
       }
     }
+    const invalidCounts = await validateCounts(config);
+    if (invalidCounts) return invalidCounts;
     if (Array.isArray(config.sellingPointLayouts) && config.sellingPointLayouts.length) {
       const [template] = await deps.promptRepository?.listPublished("category_prompt") ?? [];
       if (!template) return fail("CATEGORY_PROMPT_TEMPLATE_NOT_FOUND", 404);
@@ -655,6 +690,8 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
           else if (category === "lifestyle_use") nextCounts.lifestyle = 0;
         }
       config = normalizeVisualConfig({ ...config, sellingPoints: mergedSellingPoints, counts: nextCounts });
+      const invalidCounts = await validateCounts(config);
+      if (invalidCounts) return invalidCounts;
     }
     const updated = await pipelineRepository.resumeRun(current, idempotencyKey, phase, config);
     if (!updated) {
@@ -773,7 +810,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
             const { sellingPointLayoutId, sellingPointLayoutVersion } = version?.promptSnapshot ?? task.generationParams;
             const layout = SELLING_POINT_LAYOUTS.find(entry => entry.id === sellingPointLayoutId);
             return {
-              ...card, taskStatus: task.status,
+              ...card, taskStatus: task.status, originKind: task.originKind,
               ...(layout && typeof sellingPointLayoutVersion === "number" && {
                 sellingPointLayoutId: layout.id, sellingPointLayoutName: layout.name, sellingPointLayoutVersion,
               }),
@@ -971,5 +1008,5 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
     return ok({ items, total: eligible.length, limit, offset });
   }
 
-  return { startRun, resumeRun, getStudioState, getFeed };
+  return { startRun, cloneDraft, resumeRun, getStudioState, getFeed };
 }

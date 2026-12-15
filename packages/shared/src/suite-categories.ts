@@ -15,10 +15,24 @@ export const DETAIL_CATEGORIES = [
 export const DETAIL_CATEGORY_CODES: ReadonlySet<string> = new Set(DETAIL_CATEGORIES.map(([code]) => code));
 export const SUITE_CATEGORY_NAMES: Readonly<Record<string, string>> = { main: "主图", ...Object.fromEntries(DETAIL_CATEGORIES) };
 export const SUITE_IMAGE_LIMITS = {
-  main: { min: 1, max: 5 },
+  main: { min: 0, max: 5 },
   detail: { min: 0, max: 10 },
   total: { min: 1, max: 12 },
 } as const;
+
+export function validSuiteCounts(main: number, details: number, requireWhite: boolean) {
+  const { main: mainLimit, detail, total } = SUITE_IMAGE_LIMITS;
+  return Number.isInteger(main) && Number.isInteger(details)
+    && main >= (requireWhite ? 1 : mainLimit.min) && main <= mainLimit.max
+    && details >= detail.min && details <= detail.max
+    && main + details >= total.min && main + details <= total.max;
+}
+
+export const TEXT_OVERLAY_MODES = ["standard", "minimal", "none"] as const;
+export type TextOverlayMode = typeof TEXT_OVERLAY_MODES[number];
+export function textOverlayMode(value: unknown): TextOverlayMode {
+  return value === "minimal" || value === "none" ? value : "standard";
+}
 
 export const SUITE_CATEGORY_GROUPS = {
   main: { name: "主图", whiteName: "白底主图", description: "主图，多角度呈现商品", categories: ["main"], mode: "exact", defaultCount: 1 },

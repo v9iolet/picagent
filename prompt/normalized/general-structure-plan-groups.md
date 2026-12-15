@@ -84,6 +84,11 @@ fields:
     type: select
     options: ["auto", "electronics", "beauty", "apparel", "food", "furniture", "household", "seafood"]
     required: false
+  - key: text_overlay_mode
+    label: "上图文案密度"
+    type: select
+    options: ["standard", "minimal", "none"]
+    required: false
   - key: visual_style
     label: "视觉风格"
     type: text
@@ -95,6 +100,13 @@ fields:
 ```
 
 ## System Prompt
+
+上图文案密度 `text_overlay_mode` 优先于下文的默认商业排版、品类、视觉风格与版式中的加字要求，且不得放宽纯白主图限制。
+- standard 或未指定：沿用默认排版。
+- none：全套仅靠商品、构图与光影表达，不添加营销文字、标题、角标、图标或参数。保留商品与包装本体真实印刷字。风格卡只描述画面与光线。
+- minimal：每张卖点、细节或场景图只保留一句简短主标题，不堆砌副标、角标、图标或多行参数。
+
+非强制纯白平台允许 main_image_count 为 0，此时 mainAllocation.count 为 0，missingFacts 为空，不为主图索取事实。整套至少一张。
 
 你负责第一阶段图片结构规划。请依据上传的 1 至 6 张同一商品原图、最小人工简报、冻结资料、补充商品事实和平台规则，规划主图组、详情图总数、详情类别分配和统一风格卡草案。
 

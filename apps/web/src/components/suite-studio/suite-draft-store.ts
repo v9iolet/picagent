@@ -3,7 +3,8 @@ import type { DraftScope } from "../../lib/draft-scope";
 import { createTextStorageStore, createWebStorageStore, type StorageLike } from "../../lib/draft-storage";
 import { readProductCardSnapshot } from "@picagent/shared/product-card";
 import { SELLING_POINT_LAYOUTS, resolveSellingPointLayouts, resolveVisualStyle } from "@picagent/shared/selling-point-layouts";
-import { SUITE_CATEGORY_GROUPS, type SuiteCategoryGroupCode } from "@picagent/shared/suite-categories";
+import { isSuiteDomain } from "@picagent/shared/suite-domains";
+import { textOverlayMode, SUITE_CATEGORY_GROUPS, type SuiteCategoryGroupCode } from "@picagent/shared/suite-categories";
 import { sanitizeSelectedProductCardSummary } from "../product-card-picker/types";
 import { initialConfig, type Config, type Counts } from "./studio";
 
@@ -34,6 +35,7 @@ const CATEGORY_KEYS = Object.keys(SUITE_CATEGORY_GROUPS) as SuiteCategoryGroupCo
 export function cloneConfig(config: Config): Config {
   return {
     ...config,
+    platformOverrides: { ...config.platformOverrides },
     counts: { ...config.counts },
     sellingPointLayouts: [...config.sellingPointLayouts],
     productCardSummary: config.productCardSummary
@@ -99,6 +101,12 @@ export function sanitizeSuiteConfig(raw: unknown): Config {
     sellingPoints: typeof data.sellingPoints === "string" ? data.sellingPoints : initialConfig.sellingPoints,
     mode,
     counts,
+    textOverlayMode: textOverlayMode(data.textOverlayMode),
+    productDomain: isSuiteDomain(data.productDomain) ? data.productDomain : "auto",
+    platformOverrides: Object.fromEntries(Object.entries(data.platformOverrides ?? {})
+      .filter(([key, value]) => key === "targetMarket" || key === "outputLanguage"
+        ? value === true
+        : CATEGORY_KEYS.includes(key as SuiteCategoryGroupCode) && Number.isInteger(value) && value >= 0 && value <= 10)),
     visualStyle: resolveVisualStyle(data.visualStyle).id,
     sellingPointLayouts:
       mode === "smart"
@@ -120,6 +128,7 @@ export function isConfigDirty(config: Config, defaultPlatform = ""): boolean {
   if (config.size !== initialConfig.size) return true;
   if (config.sellingPoints !== initialConfig.sellingPoints) return true;
   if (config.mode !== initialConfig.mode) return true;
+  if (Object.keys(config.platformOverrides).length || config.textOverlayMode !== "standard" || config.productDomain !== "auto") return true;
   if (config.visualStyle !== initialConfig.visualStyle) return true;
   if (config.sellingPointLayouts.length > 0) return true;
   if (config.listingCopy !== initialConfig.listingCopy || config.visualQc !== initialConfig.visualQc) return true;

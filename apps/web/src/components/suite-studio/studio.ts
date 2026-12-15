@@ -1,8 +1,11 @@
+import { suitePlatformDefaults, SUITE_MARKET_LANGUAGES } from "@picagent/shared/platform-main-background";
+import type { ProductDomain } from "@picagent/shared/suite-domains";
+import type { SuiteAiWriteInput } from "@picagent/shared/creation-schemas";
 import type { VisualQcSummary } from "@picagent/shared/visual-qc";
 import type { ListingConfig } from "@picagent/shared/listing-config";
 import { readProductCardSnapshot, type ProductCardSnapshot } from "@picagent/shared/product-card";
 import {
-  postGeneration, createGenerationActions, fetchApiResponse,
+  postJson, postGeneration, createGenerationActions, fetchApiResponse,
   type ApiImage,
   type ApiListingSummary,
   type ApiPlanSnapshot,
@@ -12,9 +15,9 @@ import {
 import { SUPPORTED_OUTPUT_LANGUAGES, type ResolvedDeliverySlot } from "@picagent/shared/workbench-delivery";
 import { defaultImageOptions, type ModelSettingsView } from "@picagent/shared/model-settings";
 import {
-  SMART_SUITE_STRUCTURE_PRESET,
+  SMART_SUITE_STRUCTURE_PRESET, SUITE_IMAGE_LIMITS,
   SUITE_CATEGORY_GROUPS,
-  type SuiteCategoryGroupCode,
+  type SuiteCategoryGroupCode, type TextOverlayMode,
 } from "@picagent/shared/suite-categories";
 import { SELLING_POINT_LAYOUTS, resolveSellingPointLayouts, resolveVisualStyle } from "@picagent/shared/selling-point-layouts";
 import {
@@ -33,6 +36,9 @@ export type Config = ListingConfig & {
   size: string;
   mode: "smart" | "custom";
   counts: Counts;
+  platformOverrides: Partial<Counts> & { outputLanguage?: true; targetMarket?: true };
+  productDomain: ProductDomain;
+  textOverlayMode: TextOverlayMode;
   visualStyle: string;
   sellingPointLayouts: string[];
   listingCopy: boolean;
@@ -55,6 +61,9 @@ export const initialConfig: Config = {
     lifestyle: SUITE_CATEGORY_GROUPS.lifestyle.defaultCount,
     other: SUITE_CATEGORY_GROUPS.other.defaultCount,
   },
+  platformOverrides: {},
+  productDomain: "auto",
+  textOverlayMode: "standard",
   visualStyle: "auto",
   sellingPointLayouts: [],
   listingCopy: false,
@@ -63,6 +72,36 @@ export const initialConfig: Config = {
   productCardSummary: null,
   productCardSnapshot: null,
 };
+export function updateSuiteConfig(config: Config, patch: Partial<Config>): Config {
+  const locks = { ...config.platformOverrides };
+  if (patch.targetMarket !== undefined) locks.targetMarket = true;
+  if (patch.outputLanguage !== undefined) locks.outputLanguage = true;
+  const counts = { ...(patch.counts ?? config.counts) };
+  const next = { ...config, ...patch, counts, platformOverrides: locks };
+  const keys = Object.keys(SUITE_CATEGORY_GROUPS) as SuiteCategoryGroupCode[];
+  if (patch.counts) {
+    for (const key of keys) if (counts[key] !== config.counts[key]) locks[key] = counts[key];
+  }
+  const defaults = patch.platform && suitePlatformDefaults(patch.platform);
+  if (defaults) {
+    if (!locks.targetMarket) next.targetMarket = defaults.targetMarket;
+    if (!locks.outputLanguage) next.outputLanguage = defaults.outputLanguage;
+    // Keep an explicit zero for the next flexible platform even while white is mandatory.
+    for (const key of keys) counts[key] = locks[key] ?? defaults.defaultCounts[key];
+    if (defaults.defaultCounts.main && !counts.main) counts.main = 1;
+    // An increased default for optional views must not push manual selections over the limit.
+    const exact = counts.selling_points + counts.lifestyle;
+    if (locks.other === undefined) {
+      counts.other = Math.min(counts.other, SUITE_IMAGE_LIMITS.detail.max - exact, SUITE_IMAGE_LIMITS.total.max - exact - counts.main);
+    }
+    if (!Object.values(counts).some(Boolean)) counts.main = 1;
+  }
+  if (locks.targetMarket && !locks.outputLanguage && Object.prototype.hasOwnProperty.call(SUITE_MARKET_LANGUAGES, next.targetMarket)) {
+    next.outputLanguage = SUITE_MARKET_LANGUAGES[next.targetMarket];
+  }
+  return next;
+}
+
 export function totalImages(c: Config) {
   return c.mode === "smart"
     ? SMART_SUITE_STRUCTURE_PRESET.main_image_count + SMART_SUITE_STRUCTURE_PRESET.detail_image_count_max
@@ -94,6 +133,7 @@ export interface StudioState {
   listingCopy: ApiListingSummary | null;
   inputImages: ApiImage[];
   cards: Array<ResolvedDeliverySlot & {
+    originKind?: string;
     sellingPointLayoutId?: string;
     sellingPointLayoutName?: string;
     sellingPointLayoutVersion?: number;
@@ -114,6 +154,7 @@ async function json<T>(url: string, body?: object, signal?: AbortSignal): Promis
   return data.data;
 }
 export const studioApi = {
+  aiWrite: (input: SuiteAiWriteInput) => postJson<{ suggestion: string }>("/api/suites/ai-write", input),
   state: (id: string, signal?: AbortSignal) => json<StudioState>(`${path(id)}/studio-state`, undefined, signal),
   feed: (params: {
     origin?: GenerationHistoryOrigin;
@@ -147,8 +188,8 @@ export const studioApi = {
   },
   resume: (id: string, action: string, fields?: object) =>
     json(`${path(id)}/one-click-generate/resume`, { action, ...fields }),
-  exportUrl: (id: string, ids: string[]) =>
-    `${path(id)}/delivery/export?${new URLSearchParams({ taskIds: ids.join(",") })}`,
+  exportUrl: (id: string, ids: string[], preset = "original", stitchDetail = false) =>
+    `${path(id)}/delivery/export?${new URLSearchParams({ taskIds: ids.join(","), preset, stitchDetail: String(stitchDetail) })}`,
 };
 export function fromRun(run: Pipeline | null): Config {
   const {

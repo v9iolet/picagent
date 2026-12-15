@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { SUITE_IMAGE_LIMITS } from "@picagent/shared/suite-categories";
+import { requiresPureWhiteMainImage } from "@picagent/shared/platform-main-background";
+import { SUITE_IMAGE_LIMITS, textOverlayMode } from "@picagent/shared/suite-categories";
 import { workspaceOwnerId } from "../auth/request-actor.js";
 import { isUuid } from "../http/validators.js";
 import { isStructurePlanV2 } from "../suite-views.js";
@@ -7,7 +8,7 @@ import { fail, errorMessages } from "../api-errors.js";
 import { ok, asRecord } from "../api-response.js";
 import { freezeSuiteVisuals, suiteVisualSnapshot } from "./suite-domain-rules.js";
 import { validateDynamicInput } from "../prompt-library.js";
-import { materializeCategoryPlanItems } from "../suite-task-prompt.js";
+import { applyTextOverlay, materializeCategoryPlanItems } from "../suite-task-prompt.js";
 import { isTransientError } from "../queue/runtime.js";
 import { studioJob, submit, type StudioJobs } from "../queue/studio-jobs.js";
 import type { StudioDependencies } from "../app-dependencies.js";
@@ -55,6 +56,10 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
     const platformValue = typeof validated.value.platform === "string" ? validated.value.platform.trim() : "";
     const platformProfile = platformValue && deps.platformRepository ? await deps.platformRepository.find(platformValue) : null;
     if (platformValue && deps.platformRepository && !platformProfile) return fail("PLATFORM_NOT_FOUND");
+    if (Number(validated.value.main_image_count) === 0 &&
+        (requiresPureWhiteMainImage(platformProfile) || validated.value.main_image_background === "pure_white_required")) {
+      return fail("PROMPT_INPUT_INVALID", 400, "该平台须至少生成一张白底主图。");
+    }
     const humanInput = asRecord(body.humanInput);
     const refs = Array.isArray(body.selectedChunks) ? body.selectedChunks.flatMap((item) => item && typeof item === "object" && typeof (item as Record<string, unknown>).id === "string" && typeof (item as Record<string, unknown>).version === "string" ? [{ id: (item as { id: string }).id, version: (item as { version: string }).version }] : []) : [];
     const chunks = refs.length ? await deps.ragClient?.getByIds(refs) : [];
@@ -261,7 +266,8 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
           }
         }
       }
-      await categoryPromptRepository.completeRequest(request.id, output.items, summary);
+      const mode = textOverlayMode(dynamicInput.text_overlay_mode);
+      await categoryPromptRepository.completeRequest(request.id, output.items.map(item => applyTextOverlay(item, mode)), summary);
     } catch (error) {
       if (!last && isTransientError(error)) throw error;
       const code = error instanceof Error && error.message === "CATEGORY_PROMPT_LLM_NOT_CONFIGURED" ? "CATEGORY_PROMPT_LLM_NOT_CONFIGURED" : error instanceof Error && error.message === "LLM_TIMEOUT" ? "LLM_TIMEOUT" : error instanceof Error && error.message === "PLAN_INPUT_IMAGE_NOT_FOUND" ? "PLAN_INPUT_IMAGE_NOT_FOUND" : "CATEGORY_PROMPT_FAILED";

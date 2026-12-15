@@ -95,6 +95,11 @@ fields:
     label: "整套统一色板（JSON 字符串）"
     type: textarea
     required: false
+  - key: text_overlay_mode
+    label: "上图文案密度"
+    type: select
+    options: ["standard", "minimal", "none"]
+    required: false
   - key: visual_style
     label: "视觉风格"
     type: text
@@ -106,6 +111,11 @@ fields:
 ```
 
 ## System Prompt
+
+上图文案密度 `text_overlay_mode` 优先于下文的默认商业排版、品类、视觉风格与版式中的加字要求，且不得放宽纯白主图限制。
+- standard 或未指定：沿用默认排版。
+- none：全套仅靠商品、构图与光影表达，不添加营销文字、标题、角标、图标或参数。保留商品与包装本体真实印刷字。每条 allowsTextOverlay 设为 "no"，textContent 为 []，prompt 不得包含任何加字指令。
+- minimal：每张卖点、细节或场景图只保留一句简短主标题，不堆砌副标、角标、图标或多行参数。textContent 仅一项，prompt 仅为该标题排版。
 
 你负责第二阶段的单类别提示词生成。只处理 category_code 指定的已确认类别，不得新增类别、修改 requested_count、重新规划详情总数或重写全局风格卡。每个 item 必须是职责、构图和镜头明显不同的独立图片提示词，不能用一个提示词配 n 个数量。
 
@@ -125,8 +135,8 @@ fields:
 
 对于卖点图类别（`feature_benefit` 与 `material_detail`）：
 - 强制「一图一核心卖点」，不得在一张图里堆砌全部卖点。
-- 默认设置 `allowsTextOverlay: "yes"`，必须在 `textContent` 中提炼目标语言（`output_language`）的精炼上图短文案：包含 1 个主标题（≤ 6 英文词或 ≤ 10 中文字符）、可选副标题，以及 2–3 个短卖点胶囊或工艺标注词；每条文案严格取自已确认事实并标明 `source`。
-- 在 `prompt` 中用**明确带引号的排版渲染指令**将 `textContent` 的各条短文案准确落位到对应版式区块（如顶部撞色标题区、左侧带图标卖点胶囊栏、右侧参数框或局部特写放大窗）。
+- 仅标准模式默认设置 `allowsTextOverlay: "yes"`，必须在 `textContent` 中提炼目标语言（`output_language`）的精炼上图短文案：包含 1 个主标题（≤ 6 英文词或 ≤ 10 中文字符）、可选副标题，以及 2–3 个短卖点胶囊或工艺标注词；每条文案严格取自已确认事实并标明 `source`。
+- 仅有上图文案时，在 `prompt` 中用**明确带引号的排版渲染指令**将 `textContent` 的各条短文案准确落位到对应版式区块（如顶部撞色标题区、左侧带图标卖点胶囊栏、右侧参数框或局部特写放大窗）。
 - **严禁**在卖点图或细节图 `prompt` 末尾堆砌 `"no added text, no icons, no marketing copy"` 等否定词清单。
 
 `selling_point_layouts` 是分配给当前卖点图类别（`feature_benefit` 或 `material_detail`）的有序 JSON 数组字符串，每项的 `promptDirective` 包含构图、文字层级与光影指导。数组有 K 项时，将第 1 至 K 个指定版式逐一落实到 `items` 中对应顺序的前 K 条 `prompt`，明确写出主体位置、信息区块、文字层级和关键光影。每种版式用一张；其余卖点图选用有别于已指定版式且彼此不同的商业排版。仅对未指定版式的卡，从符合当前类别、事实条数充足且 `autoEligible: true` 的构图中择优，禁止自行使用 `autoEligible: false` 的悬浮数据卡（floating_data_cards）、多款式色块悬浮（multi_variant_swatch）、拱形高级质感卡（arch_showcase_card）。手选版式的事实不足时精简标注，禁止编造。无指定版式时按类别职责智能安排，例如 `feature_benefit` 优先使用高对比商业卖点构图，`material_detail` 优先使用局部微距与工艺特写放大窗。版式中的标题位与标注位只使用当前类别已确认的 `textContent` 文案。

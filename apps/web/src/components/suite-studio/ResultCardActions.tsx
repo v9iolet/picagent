@@ -1,4 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
+import { SUITE_REPAIR_PRESETS, type SuiteRepairPreset, type RedrawMode } from "@picagent/shared/suite-repair-presets";
 import { Button } from "../shadcn/button";
 import { Textarea } from "../shadcn/textarea";
 import { useState, type ReactNode } from "react";
@@ -13,7 +14,7 @@ export type ResultCardEditor = { card: ResolvedDeliverySlot; initialTool?: Initi
 
 export function ResultCardActions({
   card, disabled, onDownload, onEdit, submitGeneration, onRedrawStarted, onArchived, resolution,
-  allowChangeText = true, children,
+  suiteRedraw = false, allowChangeText = true, children,
 }: {
   card: ResolvedDeliverySlot & { taskStatus?: ApiTaskStatus };
   disabled: boolean;
@@ -23,11 +24,14 @@ export function ResultCardActions({
   onRedrawStarted: (batchId: string) => void;
   onArchived: () => Promise<void>;
   resolution?: { suiteId: string; sizes: string[] };
+  suiteRedraw?: boolean;
   allowChangeText?: boolean;
   children?: ReactNode;
 }) {
   const [dialog, setDialog] = useState<"redraw" | "delete" | null>(null);
   const [prompt, setPrompt] = useState("");
+  const [redrawMode, setMode] = useState<RedrawMode>("from_original");
+  const [repairPreset, setPreset] = useState<SuiteRepairPreset>();
   const [size, setSize] = useState("");
   const taskId = card.parentTaskId;
   const canRetry = !card.previewUrl && card.taskStatus === "failed";
@@ -45,6 +49,8 @@ export function ResultCardActions({
     retry.reset();
     setPrompt("");
     setSize("");
+    setMode(card.versionId ? "from_current" : "from_original");
+    setPreset(undefined);
     setDialog(next);
   }
 
@@ -52,11 +58,12 @@ export function ResultCardActions({
     if (locked) return;
     if (dialog === "redraw") {
       const additionalPrompt = prompt.trim();
-      const { batchId } = await submitGeneration(taskId, { size, additionalPrompt }, async (key) => {
+      const params = { additionalPrompt, ...(suiteRedraw && { redrawMode, repairPreset }) };
+      const { batchId } = await submitGeneration(taskId, { size, ...params }, async (key) => {
         if (resolution && size) {
           await suiteApi.batchUpdateTaskParams(resolution.suiteId, { taskIds: [taskId], generationParams: { size } });
         }
-        return suiteApi.generateTask(taskId, { additionalPrompt }, key);
+        return suiteApi.generateTask(taskId, params, key);
       });
       onRedrawStarted(batchId);
     } else {
@@ -90,6 +97,22 @@ export function ResultCardActions({
           <form className="grid gap-4 [&_label]:grid [&_label]:gap-1 [&_select]:h-9 [&_select]:rounded-md [&_select]:border-input" onSubmit={(event) => { event.preventDefault(); mutation.mutate(); }}>
             {dialog === "redraw" ? (
               <>
+                {suiteRedraw && <>
+                  <div role="group" aria-label="重绘方式" className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
+                    {(["from_original", "from_current"] as const).map(mode =>
+                      <Button key={mode} type="button" variant="ghost" className="aria-pressed:bg-card aria-pressed:shadow-sm"
+                        aria-pressed={redrawMode === mode} disabled={locked || mode === "from_current" && !card.versionId}
+                        onClick={() => setMode(mode)}>{mode === "from_original" ? "按原图重新生成" : "沿当前图微调"}</Button>)}
+                  </div>
+                  <div role="group" aria-label="快捷返修" className="flex flex-wrap gap-2">
+                    {SUITE_REPAIR_PRESETS.map(preset =>
+                      <Button key={preset.id} type="button" size="sm" variant={repairPreset === preset.id ? "default" : "outline"}
+                        aria-pressed={repairPreset === preset.id} title={preset.promptDirective} disabled={locked}
+                        onClick={() => setPreset(repairPreset === preset.id ? undefined : preset.id)}>
+                        {{ product_drift: "外观还原", text: "修正文字", factuality: "信息校正", design: "提升质感" }[preset.id]}
+                      </Button>)}
+                  </div>
+                </>}
                 {resolution && (
                   <label>
                     输出分辨率

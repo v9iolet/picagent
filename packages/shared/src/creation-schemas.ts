@@ -1,4 +1,5 @@
 import * as z from "zod";
+import { TEXT_OVERLAY_MODES } from "./suite-categories.js";
 import { SUITE_DOMAIN_OPTIONS } from "./suite-domains.js";
 import { REDRAW_MODES, SUITE_REPAIR_PRESETS } from "./suite-repair-presets.js";
 import { nonEmptyStringSchema, UUID_RE } from "./validation.js";
@@ -13,8 +14,12 @@ const uuid = text.regex(UUID_RE);
 export const idempotencyHeadersSchema = z.looseObject({ "idempotency-key": nonEmptyStringSchema });
 export const suiteOriginSchema = z.enum(["suite_studio", "canvas", "replica", "aplus", "viral_video"]);
 export const suiteNameSchema = z.object({ name: nonEmptyStringSchema });
-export const suiteCreateSchema = suiteNameSchema.extend({ origin: suiteOriginSchema.extract(["suite_studio", "canvas"]).optional() });
+export const suiteCreateSchema = suiteNameSchema.extend({
+  origin: suiteOriginSchema.extract(["suite_studio", "canvas"]).optional(),
+  cloneFrom: z.object({ suiteId: uuid, imageIds: z.array(uuid).min(1).max(6) }).optional(),
+});
 export const suiteConfigSchema = z.looseObject({
+  textOverlayMode: z.enum(TEXT_OVERLAY_MODES).default("standard"),
   productDomain: z.enum(SUITE_DOMAIN_OPTIONS.map(domain => domain.code)).optional(),
   platform: text.nullish(), targetMarket: text.nullish(), outputLanguage: text.nullish(), sellingPoints: text.nullish(),
   productCardId: text.nullish(), listingCopy: z.boolean().optional(), visualQc: z.boolean().optional(), excludedCategories: ids.optional(), mode: text.optional(), counts: fields.optional(),
@@ -104,9 +109,18 @@ export const editorTranslationSchema = z.object({
   targetLanguage: text.optional(), preserveBrandTerms: z.boolean().optional(), items: z.array(fields),
 });
 
-const videoImage = z.union([text, z.looseObject({ bytesBase64: text.optional(), dataUrl: text.optional(), base64: text.optional() })]);
-const videoImages = z.array(videoImage).min(1).max(5);
+const inlineImage = z.union([text, z.looseObject({ bytesBase64: text.optional(), dataUrl: text.optional(), base64: text.optional() })]);
+const videoImages = z.array(inlineImage).min(1).max(5);
 const references = { productCardId: text.nullish(), creatorId: text.nullish(), hookId: text.nullish() };
+export const SUITE_AI_WRITE_IMAGE_BYTES = 2 * 1024 * 1024;
+export const suiteAiWriteSchema = z.object({
+  suiteId: text.optional(), inputImageIds: z.array(nonEmptyStringSchema).min(1).max(6).optional(),
+  images: z.array(inlineImage).min(1).max(6).optional(), productCardId: text.nullish(),
+  platform: text.max(160).optional(), outputLanguage: text.max(80).optional(),
+  language: text.max(80).optional(), draftText: text.max(4000).optional(),
+});
+export type SuiteAiWriteInput = z.infer<typeof suiteAiWriteSchema>;
+
 export const videoScriptSchema = z.looseObject({
   creationMode: z.enum(["viral_type", "custom_script"]), viralTypes: fields.nullish(),
   customScript: text.nullish(), customScriptCount: z.int().nullish(),

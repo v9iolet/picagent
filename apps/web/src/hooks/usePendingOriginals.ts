@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { createIdempotencyKey, suiteApi, type ApiImage } from "../api/client";
 import { useDraftScope } from "../context/DraftBoundary";
 import { useStore } from "zustand";
@@ -8,13 +8,13 @@ export type OriginalPreview = Pick<ApiImage, "id" | "originalFilename" | "thumbn
 interface Original { id: string; filename: string }
 export function usePendingOriginals(area: string) {
   const scope = useDraftScope();
-  const [metadata] = useState(() => createDraftPersistence<Original[]>(scope, area, "pending-originals", raw =>
+  const metadata = useMemo(() => createDraftPersistence<Original[]>(scope, area, "pending-originals", raw =>
     Array.isArray(raw) && raw.every(item => typeof item?.id === "string" && typeof item.filename === "string") ? raw : null,
-  ));
+  ), [area, scope]);
   const blobs = metadata.attachments;
-  const [store] = useState(() => createWorkbenchStore(scope, area, () => ({
+  const store = useMemo(() => createWorkbenchStore(scope, area, () => ({
     entries: metadata.read() ?? [], storageError: "", images: [] as OriginalPreview[],
-  })));
+  })), [area, scope, metadata]);
   const { entries, storageError, images } = useStore(store);
   function save(next: Original[]) {
     const saved = next.length ? metadata.write(next) : metadata.remove();
@@ -59,16 +59,23 @@ export function usePendingOriginals(area: string) {
     if (!save([])) return;
     for (const item of previous) void blobs.deleteBlob(item.id);
   }
-  async function upload(name: string) {
+  async function readFiles() {
     const items = store.getState().entries;
     const files = await blobs.getBlobs(items.map(item => item.id));
     if (files.size !== items.length) throw new Error("无法读取本地原图，请重新选图。");
-    const suite = await suiteApi.create(name);
+    return items.map(item => {
+      const blob = files.get(item.id)!;
+      return new File([blob], item.filename, { type: blob.type });
+    });
+  }
+  async function upload(name: string, cloneFrom?: { suiteId: string; imageIds: string[] }) {
+    const files = await readFiles();
+    const suite = await suiteApi.create(name, undefined, cloneFrom);
+    const offset = cloneFrom?.imageIds.length ?? 0;
     const uploaded: ApiImage[] = [];
     try {
-      for (const item of items) {
-        const blob = files.get(item.id)!;
-        uploaded.push(await suiteApi.upload(suite.id, new File([blob], item.filename, { type: blob.type }), uploaded.length + 1));
+      for (const file of files) {
+        uploaded.push(await suiteApi.upload(suite.id, file, offset + uploaded.length + 1));
       }
     } catch (error) {
       await suiteApi.delete(suite.id).catch(() => undefined);
@@ -76,5 +83,5 @@ export function usePendingOriginals(area: string) {
     }
     return { suiteId: suite.id, images: uploaded };
   }
-  return { images, entries, storageError, add, remove, reorder, clear, upload };
+  return { images, entries, storageError, add, remove, reorder, clear, upload, readFiles };
 }

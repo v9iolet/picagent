@@ -51,6 +51,7 @@ async function pipelineFixture(options: {
   cable?: boolean;
   scopedAnchors?: boolean;
   featurePrompt?: string;
+  overlayCopy?: string[];
   smartMissing?: boolean;
   quality?: "low" | "medium" | "high";
   supportsMultipleImages?: boolean;
@@ -159,7 +160,7 @@ async function pipelineFixture(options: {
           schemaVersion: "suite-category-prompt-v1", category: input.categoryCode,
           items: Array.from({ length: input.requestedCount }, (_, index) => ({
             stableId: `${input.categoryCode}-${index}`, category: input.categoryCode, title: "图片", purpose: "展示商品",
-            referenceImageIds: input.inputImageIds, factRefs: [], prompt: input.categoryCode === "feature_benefit" ? options.featurePrompt ?? "生成" : "生成", allowsTextOverlay: "no", textContent: [], aspectRatio: "1:1", suggestedParams: options.quality ? { quality: options.quality } : {},
+            referenceImageIds: input.inputImageIds, factRefs: [], prompt: input.categoryCode === "feature_benefit" ? options.featurePrompt ?? "生成" : "生成", allowsTextOverlay: options.overlayCopy ? "yes" : "no", textContent: options.overlayCopy?.map(text => ({ text, source: "visible" })) ?? [], aspectRatio: "1:1", suggestedParams: options.quality ? { quality: options.quality } : {},
           })),
         };
       },
@@ -711,6 +712,73 @@ test("legacy refinement pauses still allow retries and flexible platforms may sk
   assert.equal((await resume(taobao.app, taobao.suite.id, "skip_base_refine", "skip-taobao")).status, 202);
   assert.equal((await waitPipeline(taobao.app, taobao.suite.id, ["completed"])).status, "completed");
 });
+
+test("历史批次仅克隆留选图，重排后可追加原图再启动，原批次保持不变", async () => {
+  const f = await pipelineFixture({ imageCount: 3 });
+  await start(f.app, f.suite.id, "history");
+  await waitPipeline(f.app, f.suite.id, ["completed"]);
+  const originals = await f.repository.getInputImages(f.suite.id);
+  const clone = await f.app.request("POST", "/api/suites", {
+    body: { name: "补图", cloneFrom: { suiteId: f.suite.id, imageIds: [f.imageIds[2]] } },
+  });
+  assert.equal(clone.status, 201);
+  const id = (clone.body as any).data.id;
+  assert.notEqual(id, f.suite.id);
+  assert.equal((await f.pipeline.listRuns(id)).length, 0);
+  const bytes = await sharp({ create: { width: 8, height: 8, channels: 3, background: "green" } }).png().toBuffer();
+  assert.equal((await f.app.upload(id, { filename: "补图.png", mimeType: "image/png", bytes, ordinal: 2 })).status, 201);
+  assert.equal((await start(f.app, id, "new-draft")).status, 202);
+  await waitPipeline(f.app, id, ["completed"]);
+  const rows = await f.repository.getInputImages(id);
+  assert.deepEqual(rows.map(item => item.ordinal), [1, 2]);
+  assert.equal(rows[0].sha256, originals[2].sha256);
+  assert.notEqual(rows[0].originalObjectKey, originals[2].originalObjectKey);
+  assert.deepEqual(await f.repository.getInputImages(f.suite.id), originals);
+});
+
+test("非强制平台可只出详情，强制白底、空套图和超过总上限在启动前拒绝", async () => {
+  const f = await pipelineFixture();
+  const counts = { ...twoCards.counts, main: 0 };
+  for (const config of [
+    { platform: "Amazon", counts }, { platform: "eBay", counts },
+    { platform: "淘宝", counts: { ...counts, selling_points: 0 } },
+    { platform: "淘宝", counts: { ...counts, main: 5, selling_points: 8 } },
+    { platform: "淘宝", counts: { ...counts, main: -1 } },
+    { platform: "淘宝", counts: { ...counts, selling_points: 1.5 } },
+  ]) expectError(await start(f.app, f.suite.id, randomUUID(), config), 400, "PROMPT_INPUT_INVALID");
+  assert.equal(f.planCallCount(), 0);
+  assert.equal((await start(f.app, f.suite.id, "detail", { platform: "淘宝", counts })).status, 202);
+  await waitPipeline(f.app, f.suite.id, ["completed"]);
+  assert.deepEqual((await f.taskRepository.listTasks(f.suite.id)).map(t => t.imageType), ["detail"]);
+});
+
+for (const mode of ["none", "minimal", "standard"]) {
+  test(`文案密度 ${mode} 贯穿两阶段与任务卡，模型多给的文案不会被补回`, async () => {
+    const inputs: unknown[] = [];
+    const f = await pipelineFixture({
+      beforePlan: input => { inputs.push(input.dynamicInput.text_overlay_mode); },
+      beforeCategory: async (_, input) => { inputs.push(input.dynamicInput.text_overlay_mode); },
+      featurePrompt: "商品近景。添加副标题“随身出行”。", overlayCopy: ["方便携带", "随身出行", "轻巧设计"],
+    });
+    await start(f.app, f.suite.id, "overlay", { ...twoCards, counts: { ...twoCards.counts, main: 0 }, textOverlayMode: mode });
+    await waitPipeline(f.app, f.suite.id, ["completed"]);
+    assert.deepEqual(inputs, [mode, mode]);
+    const [item] = (await f.planRepository.getLatestSnapshot(f.suite.id))!.items;
+    assert.equal(item.allowsTextOverlay, mode === "none" ? "no" : "yes");
+    assert.equal(item.textContent?.length, mode === "none" ? 0 : mode === "minimal" ? 1 : 3);
+    assert.match(item.prompt, /商品近景/);
+    if (mode === "none") {
+      assert.doesNotMatch(item.prompt, /上图渲染文案|方便携带|随身出行|轻巧设计/);
+      assert.match(item.prompt, /保留商品及包装本体真实印刷字/);
+      assert.match(f.imageRequests[0].prompt, /禁止添加营销文字/);
+      assert.doesNotMatch(f.imageRequests[0].prompt, /方便携带|随身出行|轻巧设计/);
+    } else {
+      assert.match(item.prompt, /"方便携带"/);
+      if (mode === "minimal") assert.doesNotMatch(item.prompt, /随身出行|轻巧设计/);
+      else assert.match(item.prompt, /"轻巧设计"/);
+    }
+  });
+}
 
 test("cloneFrom object creates an isolated suite and repeated idempotency does not duplicate it", async () => {
   const fixture = await pipelineFixture();

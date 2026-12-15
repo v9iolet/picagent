@@ -1,3 +1,5 @@
+import { suiteAiWrite } from "@picagent/core/services/suite-ai-write";
+import { SUITE_AI_WRITE_BODY_MAX_BYTES } from "../request-body-limit.js";
 import { attemptView, versionView } from "@picagent/core/services/base-generation";
 import { canvasExcludedBatch } from "@picagent/shared/canvas-origin";
 import { previewStorageObject } from "@picagent/core/http/binary-response";
@@ -51,7 +53,12 @@ export function createSuiteUpload({ deps }: StudioServices) {
   return upload;
 }
 
-export function registerSuiteRoutes(app: FastifyInstance, { deps, pipeline, baseGeneration, viralVideoRepository }: StudioServices) {
+export function registerSuiteRoutes(app: FastifyInstance, services: StudioServices) {
+  const { deps, pipeline, baseGeneration, viralVideoRepository } = services;
+  app.post("/api/suites/ai-write", {
+    bodyLimit: SUITE_AI_WRITE_BODY_MAX_BYTES, ...input(schemas.suiteAiWriteSchema),
+  }, respond(({ body }) => suiteAiWrite(services, body as schemas.SuiteAiWriteInput)));
+
   const preview = async (suiteId: string, imageId: string, kind: "original" | "thumbnail") => {
     if (!await deps.repository.getSuite(suiteId)) return fail("INVALID_SUITE_ID", 404);
     const image = await deps.repository.getInputImage(suiteId, imageId);
@@ -87,6 +94,11 @@ export function registerSuiteRoutes(app: FastifyInstance, { deps, pipeline, base
     if (!name) return fail("EMPTY_NAME");
     if (body.origin !== undefined && body.origin !== "suite_studio" && body.origin !== "canvas") {
       return fail("INVALID_SUITE_ORIGIN", 400);
+    }
+    const clone = (requestBody as { cloneFrom?: { suiteId: string; imageIds: string[] } }).cloneFrom;
+    if (clone) {
+      if (body.origin === "canvas") return fail("INVALID_SUITE_ORIGIN");
+      return pipeline.cloneDraft(name, clone.suiteId, clone.imageIds, idempotencyKey);
     }
     const origin = body.origin === "canvas" ? "canvas" : "suite_studio";
     return ok(await deps.repository.createSuite(name, idempotencyKey, origin), 201);
