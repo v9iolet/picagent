@@ -56,7 +56,7 @@ export function SellingPointLayoutModal({ selectedIds, maxCount, smartCapacity, 
                 <div key={layout.id} className="relative grid min-w-0">
                   <button
                     type="button" aria-label={layout.name} aria-describedby={`layout-summary-${layout.id}`}
-                    className="grid cursor-pointer content-start gap-1 rounded-xl border border-border bg-card p-2 text-left hover:border-input disabled:cursor-default aria-pressed:border-primary aria-pressed:bg-muted aria-pressed:ring-1 aria-pressed:ring-primary"
+                    className="grid cursor-pointer content-start gap-1 rounded-xl border border-border bg-card p-2 text-left hover:border-input disabled:cursor-default disabled:opacity-50 aria-pressed:border-primary aria-pressed:bg-muted aria-pressed:ring-1 aria-pressed:ring-primary"
                     aria-pressed={order > 0} disabled={!order && selected.length >= limit}
                     onClick={() => order ? remove(layout.id) : setSelected([...selected, layout])}
                   >

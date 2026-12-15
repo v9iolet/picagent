@@ -249,12 +249,15 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
       }
       // Read the exact assignment sent with this request, including on a delayed retry.
       if (typeof dynamicInput.selling_point_layouts === "string") {
-        const layouts = JSON.parse(dynamicInput.selling_point_layouts);
-        for (const [index, item] of output.items.entries()) {
-          const layout = layouts[index];
-          if (layout) {
-            item.sellingPointLayoutId = layout.id;
-            item.sellingPointLayoutVersion = layout.version ?? 1;
+        let layouts: unknown;
+        try { layouts = JSON.parse(dynamicInput.selling_point_layouts); } catch { layouts = null; }
+        if (Array.isArray(layouts)) {
+          for (const [index, item] of output.items.entries()) {
+            const layout = asRecord(layouts[index]);
+            if (typeof layout.id === "string" && layout.id.trim()) {
+              item.sellingPointLayoutId = layout.id.trim();
+              item.sellingPointLayoutVersion = typeof layout.version === "number" && Number.isInteger(layout.version) && layout.version > 0 ? layout.version : 1;
+            }
           }
         }
       }

@@ -28,7 +28,8 @@ function LayoutGuide({ layout, ratio, fallback }: { layout: SellingPointLayout; 
 export function SellingPointLayoutPreview({
   layout, thumbnail = false, ratio,
 }: { layout: SellingPointLayout; thumbnail?: boolean; ratio?: Ratio }) {
-  const [failed, setFailed] = useState(false);
+  const [failedSrc, setFailedSrc] = useState<string>();
+  const failed = failedSrc === layout.previewImage;
   return (
     <span className={thumbnail ? "size-12 shrink-0" : "grid gap-2"}>
       {!thumbnail && (
@@ -40,7 +41,7 @@ export function SellingPointLayoutPreview({
       <span className="relative block aspect-square w-full overflow-hidden rounded-lg bg-muted">
         {!failed && (
           <img className="aspect-square w-full object-cover" src={layout.previewImage}
-            alt={thumbnail ? "" : `${layout.name}版式示例`} onError={() => setFailed(true)} />
+            alt={thumbnail ? "" : `${layout.name}版式示例`} onError={() => setFailedSrc(layout.previewImage)} />
         )}
         {(failed || ratio) && <LayoutGuide layout={layout} ratio={ratio ?? "1:1"} fallback={failed} />}
       </span>

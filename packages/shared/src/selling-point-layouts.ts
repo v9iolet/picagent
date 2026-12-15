@@ -1,16 +1,5 @@
 import { SUITE_CATEGORY_GROUPS } from "./suite-categories.js";
-
-export const VISUAL_STYLES = [
-  { id: "auto", name: "AI 智能匹配", promptDirective: "根据商品品类、目标市场与平台，安排富有节奏感的商业视觉风格。" },
-  { id: "minimal_luxury", name: "极简高级商业", promptDirective: "采用高质感材质微距、建筑感几何置景、克制的光影对比与高端杂志排版。" },
-  { id: "dark_tech", name: "暗调科技光影", promptDirective: "采用深色质感背景、冷暖轮廓光和高对比科技构图，突出有依据的参数。" },
-  { id: "natural_lifestyle", name: "自然生活氛围", promptDirective: "使用真实自然日光和温润的居家或户外置景，以亲切的生活视角呈现商品。" },
-  { id: "vibrant_promo", name: "活力营销撞色", promptDirective: "使用明快撞色背景、醒目的主副标题层级和易扫读的卖点图标作为视觉锚点。" },
-] as const;
-
-export function resolveVisualStyle(code: unknown) {
-  return VISUAL_STYLES.find(({ id }) => id === code) ?? VISUAL_STYLES[0];
-}
+export { VISUAL_STYLES, resolveVisualStyle, type StylePalette, type VisualStyleSpec } from "./visual-styles.js";
 
 export const SELLING_POINT_LAYOUT_GROUPS = {
   full_bleed: "整幅聚焦",

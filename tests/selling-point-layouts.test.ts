@@ -8,13 +8,15 @@ import {
   SELLING_POINT_LAYOUTS,
 } from "@picagent/shared/selling-point-layouts";
 
-test("visual style presets cover all five choices and fall back to smart matching", () => {
+test("visual style presets cover all seven choices and fall back to smart matching", () => {
   assert.deepEqual(VISUAL_STYLES.map(({ id, name }) => [id, name]), [
     ["auto", "AI 智能匹配"],
     ["minimal_luxury", "极简高级商业"],
     ["dark_tech", "暗调科技光影"],
     ["natural_lifestyle", "自然生活氛围"],
     ["vibrant_promo", "活力营销撞色"],
+    ["warm_wood", "日系原木温润"],
+    ["marble_studio", "轻奢大理石棚拍"],
   ]);
   assert.ok(VISUAL_STYLES.every(({ promptDirective }) => promptDirective.length > 10));
   assert.equal(resolveVisualStyle("dark_tech").id, "dark_tech");

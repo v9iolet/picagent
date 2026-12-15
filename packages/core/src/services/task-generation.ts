@@ -89,7 +89,7 @@ export function createTaskGeneration(deps: StudioDependencies, {
     const { provider, model, channel, imageOptions } = await resolveImage();
     if (deps.modelSettings && !provider) throw new Error("TASK_IMAGE_PROVIDER_NOT_CONFIGURED");
     const now = new Date().toISOString();
-    const checkSuiteImages = isVisualQcEnabled() && !failedAttempt && !editSource && tasks.some(task => task.originKind === "suite_plan");
+    const checkSuiteImages = isVisualQcEnabled() && !failedAttempt && !editSource && !fromOriginal && tasks.some(task => task.originKind === "suite_plan");
     const [suiteForStyle, latestPlanSnapshot, pipeline] = await Promise.all([
       deps.repository.getSuite(suiteId),
       deps.planRepository ? deps.planRepository.getLatestSnapshot(suiteId) : Promise.resolve(null),
