@@ -736,6 +736,40 @@ test("历史批次仅克隆留选图，重排后可追加原图再启动，原�
   assert.deepEqual(await f.repository.getInputImages(f.suite.id), originals);
 });
 
+test("克隆草稿校验请求体和幂等重放的完整图片列表", async () => {
+  const f = await pipelineFixture({ imageCount: 2 });
+  const clone = (imageIds: string[]) => f.app.request("POST", "/api/suites", {
+    headers: { "idempotency-key": "clone-replay" },
+    body: { name: "补图", cloneFrom: { suiteId: f.suite.id, imageIds } },
+  });
+  expectError(await clone([]), 400, "INVALID_REQUEST_BODY");
+  const created = await clone(f.imageIds);
+  assert.equal(created.status, 201);
+  const replay = await clone(f.imageIds);
+  assert.equal(replay.status, 201);
+  assert.equal((replay.body as any).data.id, (created.body as any).data.id);
+  expectError(await clone(f.imageIds.slice(0, 1)), 409, "INVALID_INPUT_IMAGE");
+  assert.equal((await f.repository.listSuites()).length, 2);
+});
+
+test("克隆第二张原图失败时清理本次草稿及复制对象，同一请求可以重试", async () => {
+  const f = await pipelineFixture({ imageCount: 2 });
+  const clone = () => f.app.request("POST", "/api/suites", {
+    headers: { "idempotency-key": "failed-clone" },
+    body: { name: "补图", cloneFrom: { suiteId: f.suite.id, imageIds: f.imageIds } },
+  });
+  const missing = (await f.repository.getInputImages(f.suite.id))[1].thumbnailObjectKey;
+  const thumbnail = await f.storage.get(missing);
+  await f.storage.delete(missing);
+  const keys = f.storage.keys();
+  const suites = await f.repository.listSuites();
+  expectError(await clone(), 409, "PLAN_INPUT_IMAGE_NOT_FOUND");
+  assert.deepEqual(f.storage.keys(), keys);
+  assert.deepEqual(await f.repository.listSuites(), suites);
+  await f.storage.put(thumbnail!);
+  assert.equal((await clone()).status, 201);
+});
+
 test("非强制平台可只出详情，强制白底、空套图和超过总上限在启动前拒绝", async () => {
   const f = await pipelineFixture();
   const counts = { ...twoCards.counts, main: 0 };
@@ -750,6 +784,39 @@ test("非强制平台可只出详情，强制白底、空套图和超过总上�
   assert.equal((await start(f.app, f.suite.id, "detail", { platform: "淘宝", counts })).status, 202);
   await waitPipeline(f.app, f.suite.id, ["completed"]);
   assert.deepEqual((await f.taskRepository.listTasks(f.suite.id)).map(t => t.imageType), ["detail"]);
+});
+
+test("独立确认结构计划仅在实际出主图时检查主图缺失事实", async () => {
+  for (const main of [0, 1]) {
+    const f = await pipelineFixture();
+    await start(f.app, f.suite.id, "review", { ...twoCards, counts: { ...twoCards.counts, main } });
+    await waitPipeline(f.app, f.suite.id, ["completed"]);
+    const snapshot = (await f.planRepository.getLatestSnapshot(f.suite.id))!;
+    assert.ok(snapshot.structure && "mainAllocation" in snapshot.structure);
+    await f.planRepository.appendRevision({
+      ...snapshot, id: randomUUID(), revisionNumber: snapshot.revisionNumber + 1, confirmationStatus: "draft", items: [],
+      structure: { ...snapshot.structure, mainAllocation: { ...snapshot.structure.mainAllocation, missingFacts: ["主图补充事实"] } },
+    });
+    const result = await f.app.request("POST", `/api/suites/${f.suite.id}/structure-plan/confirm`, { body: {} });
+    if (main) expectError(result, 409, "STRUCTURE_PLAN_NEEDS_INPUT");
+    else assert.equal(result.status, 200, JSON.stringify(result.body));
+  }
+});
+
+test("精简模式保留中英文主标题排版，移除副标题、图标等额外元素", async () => {
+  for (const [headline, placement, extra] of [
+    ["方便携带", "顶部排版主标题“方便携带”。", "左侧添加副标题“随身出行”与图标。右侧放置参数栏。底部添加卖点胶囊。添加绿色图标。"],
+    ["65W GaN", 'Place headline "65W GaN" at top center.', " Add badges. Include icons. Add a subtitle."],
+  ]) {
+    const f = await pipelineFixture({ featurePrompt: "保留商品原有印刷图标。" + placement + extra, overlayCopy: [headline, "随身出行"] });
+    await start(f.app, f.suite.id, "minimal", { ...twoCards, counts: { ...twoCards.counts, main: 0 }, textOverlayMode: "minimal" });
+    await waitPipeline(f.app, f.suite.id, ["completed"]);
+    const [item] = (await f.planRepository.getLatestSnapshot(f.suite.id))!.items;
+    assert.ok(item.prompt.includes(placement), item.prompt);
+    assert.match(item.prompt, /保留商品原有印刷图标/);
+    assert.doesNotMatch(item.prompt, /左侧添加|随身出行|右侧放置|底部添加|绿色图标|badges|icons|subtitle/i);
+    assert.ok(f.imageRequests[0].prompt.includes(placement));
+  }
 });
 
 for (const mode of ["none", "minimal", "standard"]) {

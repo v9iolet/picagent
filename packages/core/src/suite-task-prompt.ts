@@ -224,6 +224,9 @@ function itemKey(item: PlanItem): string {
 }
 
 const headlineCategories = new Set(["feature_benefit", "material_detail", "lifestyle_use"]);
+const extraOverlay = /副标(?:题)?|角标|参数[栏框]|卖点胶囊|\b(?:subtitles?|subheadings?|badges?|spec(?:ification)?s? bars?|selling[- ]point (?:pills?|capsules?))\b/iu;
+const iconDirection = /(?:排版|加上|添加|加入|渲染|绘制|展示|放置|标注|印上|配以|搭配|摆放|设置).{0,12}图标|图标\s*[:：“"]|\b(?:add|render|place|include|draw)\b.{0,30}\bicons?\b/iu;
+const overlayDirection = /(?:排版|加上|添加|渲染|绘制|展示|写上|放置|标注|印上).{0,8}(?:标题|文案)|(?:主标题|上图文案)\s*[:：“"]|\b(?:add|render|place|include)\b.{0,30}\b(?:title|headline|text)\b/iu;
 
 // Keep the saved category response and the eventual task consistent, even on older templates.
 export function applyTextOverlay(item: CategoryPromptItem, mode: TextOverlayMode): CategoryPromptItem {
@@ -233,11 +236,13 @@ export function applyTextOverlay(item: CategoryPromptItem, mode: TextOverlayMode
   const headline = title?.text.split(/[\r\n。！？!?]|\.\s/u)[0].trim();
   const textContent = title && headline ? [{ ...title, text: headline }] : [];
   // Discard explicit typesetting directions for rejected copy, retaining the product description.
-  const rejected = item.textContent.filter(line => line.text !== textContent[0]?.text);
-  const prompt = item.prompt.split(/(?<=[。；;，,\n])|(?<=\.)(?=\s)/u).filter(sentence =>
-    !rejected.some(line => sentence.includes(line.text)) &&
-    !/(?:排版|加上|添加|渲染|绘制|展示|写上|放置|标注|印上).{0,8}(?:标题|角标|图标|文案)|(?:主标题|副标题|上图文案|角标|图标)\s*[:：“"]|\b(?:add|render|place|include)\b.{0,30}\b(?:title|headline|subtitle|text|icons?|badge)\b/iu.test(sentence)
-  ).join("").trim() || "以商品实拍原图为依据，按当前类别构图，保持商品外观与印刷内容。";
+  const rejected = item.textContent.map(line => line.text.trim()).filter(text => text && text !== headline);
+  const prompt = item.prompt.split(/(?<=[。；;，,\n])|(?<=\.)(?=\s)/u).filter(sentence => {
+    const direction = headline ? sentence.replaceAll(headline, "") : sentence;
+    if (extraOverlay.test(direction) || iconDirection.test(direction)) return false;
+    if (rejected.some(text => (headline?.includes(text) ? direction : sentence).includes(text))) return false;
+    return !!headline || !overlayDirection.test(sentence);
+  }).join("").trim() || "以商品实拍原图为依据，按当前类别构图，保持商品外观与印刷内容。";
   return { ...item, prompt, textContent, allowsTextOverlay: textContent.length ? "yes" : "no" };
 }
 

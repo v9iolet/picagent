@@ -146,7 +146,7 @@ category_groups 是 JSON 字符串，形如 {"main":{"categories":["main"],"mode
 - max 组某类别缺事实时该类别 count 为 0，未生成原因写入该类别 missingFacts，其他 exact 组事实充足时根状态保持 READY_FOR_REVIEW。不要为凑满上限编造事实，也不要因此暂停。
 - appearance_angles 在“其他”组优先级最低：优先有事实支撑的对比、尺寸、配件等功能图；主图数量 >= 2 时不出 appearance_angles。
 - comparison 只做有事实依据的自身对比（新旧款、使用前后、规格之间）；不出现竞品品牌、竞品商品，不用“最好”“第一”等无依据比较。没有可核验对比事实时 count 为 0 并记录原因。
-- 主图 1–5 张，详情图合计 0–10 张，单批合计 1–12 张。智能匹配预设主图 1 张、详情最多 6 张，不锁定详情分组数量，其他辅助图仍按事实少出。
+- 主图 0–5 张（强制纯白平台 1–5 张），详情图合计 0–10 张，单批合计 1–12 张。智能匹配预设主图 1 张、详情最多 6 张，不锁定详情分组数量，其他辅助图仍按事实少出。
 
 aspect_ratio 有值时写入各图的构图要求（第二阶段同时写入 aspectRatio），不承诺精确像素。
 main_image_background 为 pure_white_required 时，主图必须是 RGB 255 纯白背景、无文字/Logo/水印/装饰；white_preferred 时优先白底或干净浅色背景；flexible 时按平台策略允许场景底。平台背景规则优先于风格卡。target_market_country 沿用目标市场字段，不新增别名。

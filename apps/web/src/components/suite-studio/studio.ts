@@ -72,7 +72,7 @@ export const initialConfig: Config = {
   productCardSummary: null,
   productCardSnapshot: null,
 };
-export function updateSuiteConfig(config: Config, patch: Partial<Config>): Config {
+export function updateSuiteConfig(config: Config, patch: Partial<Config>, displayedCounts = config.counts): Config {
   const locks = { ...config.platformOverrides };
   if (patch.targetMarket !== undefined) locks.targetMarket = true;
   if (patch.outputLanguage !== undefined) locks.outputLanguage = true;
@@ -80,7 +80,8 @@ export function updateSuiteConfig(config: Config, patch: Partial<Config>): Confi
   const next = { ...config, ...patch, counts, platformOverrides: locks };
   const keys = Object.keys(SUITE_CATEGORY_GROUPS) as SuiteCategoryGroupCode[];
   if (patch.counts) {
-    for (const key of keys) if (counts[key] !== config.counts[key]) locks[key] = counts[key];
+    // Compare with what the user saw, without treating an implicit platform as a guest edit.
+    for (const key of keys) if (counts[key] !== displayedCounts[key]) locks[key] = counts[key];
   }
   const defaults = patch.platform && suitePlatformDefaults(patch.platform);
   if (defaults) {

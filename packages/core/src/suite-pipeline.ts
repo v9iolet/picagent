@@ -447,7 +447,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
     }
   };
 
-  const cloneSuiteInputs = async (images: InputImage[], targetSuiteId: string) => {
+  const cloneSuiteInputs = async (images: InputImage[], targetSuiteId: string, copiedKeys?: string[]) => {
     for (const [index, image] of images.entries()) {
       const id = randomUUID();
       const originalKey = `suites/${targetSuiteId}/inputs/${id}/original`;
@@ -459,6 +459,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
         deps.storage.get(image.originalObjectKey.replace(/\/original$/, "/generation-input.jpg")),
       ]);
       if (!original || !thumbnail) throw new Error("INPUT_OBJECT_NOT_FOUND");
+      copiedKeys?.push(originalKey, thumbnailKey, generationKey);
       await deps.storage.put({ key: originalKey, bytes: original.bytes, contentType: original.contentType });
       await deps.storage.put({ key: thumbnailKey, bytes: thumbnail.bytes, contentType: thumbnail.contentType });
       if (generation)
@@ -486,10 +487,25 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
     if (!source || source.origin !== "suite_studio") return fail("INVALID_SUITE_ID", 404);
     const selected = (await deps.repository.getInputImages(source.id)).filter(image => imageIds.includes(image.id));
     if (selected.length !== imageIds.length) return fail("INVALID_INPUT_IMAGE", 404);
-    const draft = await deps.repository.createSuite(name, key && `clone-draft:${key}`, "suite_studio");
-    const existing = await deps.repository.getInputImages(draft.id);
-    if (!existing.length) await cloneSuiteInputs(selected, draft.id);
-    else if (selected.some((image, index) => existing[index]?.sha256 !== image.sha256)) return fail("INVALID_INPUT_IMAGE", 409);
+    // Only the request that created this draft may populate it or roll it back.
+    const draftId = randomUUID();
+    const draft = await deps.repository.createSuite(name, key && `clone-draft:${key}`, "suite_studio", draftId);
+    if (draft.id !== draftId) {
+      const existing = await deps.repository.getInputImages(draft.id);
+      if (existing.length !== selected.length || selected.some((image, index) => existing[index]?.sha256 !== image.sha256)) {
+        return fail("INVALID_INPUT_IMAGE", 409, "该请求对应的草稿原图已变化，请重新提交。");
+      }
+      return ok(draft, 201);
+    }
+    const copiedKeys: string[] = [];
+    try {
+      await cloneSuiteInputs(selected, draft.id, copiedKeys);
+    } catch (error) {
+      const removed = await deps.repository.deleteSuite?.(draft.id).catch(() => null);
+      if (removed) await Promise.allSettled(copiedKeys.map(key => deps.storage.delete(key)));
+      if (error instanceof Error && error.message === "INPUT_OBJECT_NOT_FOUND") return fail("PLAN_INPUT_IMAGE_NOT_FOUND", 409);
+      return fail("STORAGE_WRITE_FAILED", 500, "复制历史原图失败，请稍后重试。");
+    }
     return ok(draft, 201);
   }
 

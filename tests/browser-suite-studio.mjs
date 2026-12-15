@@ -5,6 +5,7 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { createServer } from "./offline-vite.mjs";
 import { chromium } from "playwright";
+import sharp from "sharp";
 import { createSuiteStudioApp } from "@picagent/api/app";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryTaskRepository } from "@picagent/core/repositories/memory-task-repository";
@@ -850,6 +851,83 @@ test("1440×900 帮写、国内零主图、补图克隆和成品交付无遮挡"
   await batch.locator('[data-status="completed"]').waitFor();
   assert.equal(await page.getByRole("group", { name: /^已选原图 / }).count(), 1);
   assert.deepEqual(errors, []);
+});
+
+test("六图历史批次移一补一后，编辑同款、切换批次和刷新都恢复原有六图", async t => {
+  const fixture = await offlineStudio();
+  t.after(fixture.close);
+  const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(10000);
+  const button = name => page.getByRole("button", { name, exact: true });
+  const originals = page.getByRole("group", { name: /^已选原图 / });
+  const upload = page.getByLabel("上传商品原图");
+  const files = await Promise.all(Array.from({ length: 6 }, async (_, i) => ({
+    name: `original-${i}.png`, mimeType: "image/png",
+    buffer: await sharp({ create: { width: 64, height: 64, channels: 3, background: { r: i * 40, g: 140, b: 240 } } }).png().toBuffer(),
+  })));
+  const first = page.getByAltText(files[0].name, { exact: true });
+  const extra = page.getByAltText("gan65-product-tight.jpg", { exact: true });
+  const checkRestored = async () => {
+    await page.getByRole("region", { name: "生成批次" }).locator('[data-status="completed"]').waitFor();
+    await first.waitFor();
+    assert.equal(await originals.count(), 6);
+    assert.equal(await extra.count(), 0);
+    assert.ok(await button("AI 帮写").isEnabled());
+  };
+  const replaceFirst = async () => {
+    await button("移除 " + files[0].name).click();
+    await page.locator('input[aria-label="上传商品原图"]:enabled').waitFor();
+    await upload.setInputFiles("apps/web/public/assets/gan65-product-tight.jpg");
+    await extra.waitFor();
+    assert.equal(await first.count(), 0);
+    assert.equal(await originals.count(), 6);
+    assert.equal(await page.evaluate(() => Object.keys(localStorage).some(key => key.includes("suite-studio:supplements"))), false);
+  };
+  const selectBatch = async url => {
+    await button("生成记录").click();
+    await page.locator(`[data-history-item="${new URL(url).pathname.split("/").at(-1)}"]`).click();
+    await page.waitForURL(url);
+    await checkRestored();
+  };
+  await page.route("**/api/platforms", async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, data: body.data.filter(platform => platform.code === "taobao") } });
+  });
+  await page.goto(fixture.url + "create/suite");
+  await upload.setInputFiles(files);
+  await originals.nth(5).waitFor();
+  await button("自定义配置").click();
+  assert.equal(await page.getByLabel("主图张数", { exact: true }).textContent(), "0");
+  await button("增加主图").click();
+  assert.equal(await page.getByLabel("主图张数", { exact: true }).textContent(), "1");
+  await button("减少其他").click();
+  assert.equal(await page.getByLabel("其他张数", { exact: true }).textContent(), "1");
+  const submit = button("一键生成套图（必出 6 张，另最多 1 张）");
+  await submit.click();
+  await checkRestored();
+  const source = page.url();
+  await replaceFirst();
+  await button("批次菜单").click();
+  await page.getByRole("menuitem", { name: "编辑同款配置" }).click();
+  await checkRestored();
+  await submit.click();
+  await page.waitForURL(url => url.href !== source && url.pathname.startsWith("/create/suite/"));
+  await checkRestored();
+  const second = page.url();
+  await replaceFirst();
+  await selectBatch(source);
+  await selectBatch(second);
+  await replaceFirst();
+  await page.reload();
+  await checkRestored();
+  await button("AI 帮写").click();
+  await button("撤销帮写").waitFor();
+  const request = fixture.calls.filter(call => call.path.endsWith("/ai-write")).at(-1).body;
+  assert.equal(request.inputImageIds.length, 6);
+  assert.equal(request.images, undefined);
 });
 
 test("旧版结构计划模板失败时显示中文发布指引", async (t) => {

@@ -88,7 +88,7 @@ export function registerSuiteRoutes(app: FastifyInstance, services: StudioServic
 
   app.get("/api/suites/feed", respond(({ query }) => pipeline.getFeed(query.toString())));
 
-  app.post("/api/suites", input(schemas.suiteCreateSchema, { origin: "INVALID_SUITE_ORIGIN", _: "EMPTY_NAME" }), respond(async ({ idempotencyKey, body: requestBody }) => {
+  app.post("/api/suites", input(schemas.suiteCreateSchema, { origin: "INVALID_SUITE_ORIGIN", cloneFrom: "INVALID_REQUEST_BODY", _: "EMPTY_NAME" }), respond(async ({ idempotencyKey, body: requestBody }) => {
     const body = asRecord(requestBody, { allowArrays: true });
     const name = "name" in body ? String(body.name).trim() : "";
     if (!name) return fail("EMPTY_NAME");

@@ -24,7 +24,8 @@ async function inlineImage(entry: unknown): Promise<PlanVisionImage | null> {
     if (!["jpeg", "png", "webp"].includes(format) || (pages ?? 1) > 1) return null;
     const type = "image/" + format;
     if ((prefix && prefix[1].toLowerCase() !== type) || (fields.mimeType && fields.mimeType !== type)) return null;
-    const resized = await image.rotate().resize(1280, 1280, { fit: "inside", withoutEnlargement: true }).jpeg().toBuffer();
+    const resized = await image.rotate().resize(1280, 1280, { fit: "inside", withoutEnlargement: true })
+      .flatten({ background: "#ffffff" }).jpeg().toBuffer();
     return { id: randomUUID(), sourceKind: "original", sourceVersionId: null, mimeType: "image/jpeg", bytes: resized };
   } catch { return null; }
 }
@@ -33,7 +34,7 @@ function suggestionFrom(output: unknown) {
   const result = asRecord(typeof output === "string" ? JSON.parse(output) : output);
   const lines = [result.productName, ...[result.sellingPoints, result.visibleParameters, result.targetAudience, result.desiredScenes].flat()];
   const clean = lines.flatMap(item => typeof item === "string" ? item.split(/\r?\n/).map(line => line.trim()) : [])
-    .filter(line => line && !/待补|待填|待确认|暂无|未知|占位|\b(?:TBD|TBC|N\/A|unknown)\b|xx+(?![a-z])|[?？]{2,}|\{.+?\}/iu.test(line));
+    .filter(line => line && !/待补|待填|待确认|暂无|未知|占位|\b(?:TBD|TBC|N\/A|unknown)\b|(?<![a-z])xx+(?![a-z])|[?？]{2,}|\{.+?\}/iu.test(line));
   return Array.from([...new Set(clean)].join("\n")).slice(0, 600).join("");
 }
 
@@ -86,5 +87,10 @@ export async function suiteAiWrite(
     });
     const suggestion = suggestionFrom(output);
     return suggestion ? ok({ suggestion }) : failed();
-  } catch { return failed(); }
+  } catch (error) {
+    if (error instanceof Error && error.message === "LLM_TIMEOUT") {
+      return fail("LLM_TIMEOUT", 504, "AI 帮写超时，请稍后重试。");
+    }
+    return failed();
+  }
 }

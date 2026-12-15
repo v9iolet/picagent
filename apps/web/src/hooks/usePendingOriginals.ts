@@ -68,20 +68,23 @@ export function usePendingOriginals(area: string) {
       return new File([blob], item.filename, { type: blob.type });
     });
   }
-  async function upload(name: string, cloneFrom?: { suiteId: string; imageIds: string[] }) {
-    const files = await readFiles();
-    const suite = await suiteApi.create(name, undefined, cloneFrom);
-    const offset = cloneFrom?.imageIds.length ?? 0;
-    const uploaded: ApiImage[] = [];
-    try {
-      for (const file of files) {
-        uploaded.push(await suiteApi.upload(suite.id, file, offset + uploaded.length + 1));
-      }
-    } catch (error) {
-      await suiteApi.delete(suite.id).catch(() => undefined);
-      throw error;
-    }
-    return { suiteId: suite.id, images: uploaded };
+  async function upload(name: string) {
+    return uploadOriginals(name, await readFiles());
   }
   return { images, entries, storageError, add, remove, reorder, clear, upload, readFiles };
+}
+
+export async function uploadOriginals(name: string, files: File[], cloneFrom?: { suiteId: string; imageIds: string[] }) {
+  const suite = await suiteApi.create(name, undefined, cloneFrom);
+  const offset = cloneFrom?.imageIds.length ?? 0;
+  const uploaded: ApiImage[] = [];
+  try {
+    for (const file of files) {
+      uploaded.push(await suiteApi.upload(suite.id, file, offset + uploaded.length + 1));
+    }
+  } catch (error) {
+    await suiteApi.delete(suite.id).catch(() => undefined);
+    throw error;
+  }
+  return { suiteId: suite.id, images: uploaded };
 }

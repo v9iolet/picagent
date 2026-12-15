@@ -4,7 +4,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useStore } from "zustand";
 import { defaultImageOptions } from "@picagent/shared/model-settings";
 import { productNameFor } from "@picagent/shared/product-name";
-import { suiteApi } from "../api/client";
+import { createIdempotencyKey, suiteApi } from "../api/client";
 import { AppShell } from "../components/AppShell";
 import { useGuestPreview } from "../components/GuestPreviewEmptyState";
 import { GenerationHistoryButton, GenerationHistoryDrawer } from "../components/generation-history/GenerationHistoryDrawer";
@@ -20,7 +20,7 @@ import { modelSettingsReadNotice, useModelSettings, usePlatforms } from "../cont
 import { useDraftScope } from "../context/DraftBoundary";
 import { CreateToolsNav } from "../features/create/CreateToolsNav";
 import { useProduct } from "../features/products/product-queries";
-import { usePendingOriginals } from "../hooks/usePendingOriginals";
+import { uploadOriginals, usePendingOriginals } from "../hooks/usePendingOriginals";
 import { scopedStorage } from "../lib/draft-scope";
 import { queryKeys } from "../lib/query";
 import { ModelSettingsMessage } from "./shared";
@@ -53,7 +53,8 @@ export function SuiteStudioPage({ suiteId, initialProductCardId }: { suiteId?: s
   const [notice, setNotice] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [blank, setBlank] = useState(false);
-  const { excluded } = useStore(workspace.selection);
+  const { excluded, supplements } = useStore(workspace.selection);
+  useEffect(() => () => { workspace.selection.reset(); }, [workspace]);
   const { platforms, error: platformError } = usePlatforms();
   const settings = useModelSettings();
   const { modelSettings } = settings;
@@ -71,8 +72,6 @@ export function SuiteStudioPage({ suiteId, initialProductCardId }: { suiteId?: s
   const batch = useSuiteState(scope, id);
   const state = batch.data;
   const generated = !!(state?.pipeline || state?.cards.length);
-  const supplements = usePendingOriginals(`suite-studio:supplements:${id ?? ""}`);
-  const local = generated ? supplements : pending;
   const images = state?.inputImages.filter(image => !excluded.includes(image.id)) ?? [];
   const [cachedAtEntry] = useState(() => !!target && !!client.getQueryData(queryKeys.suite(scope, target)));
   const hydrated = useRef<string | undefined>(undefined);
@@ -132,15 +131,15 @@ export function SuiteStudioPage({ suiteId, initialProductCardId }: { suiteId?: s
     } else setNotice("未找到指定的商品信息卡，请重新选择或手动填写。");
   }, [cardId, card.data, card.error, card.isFetching, workspace]);
 
-  const patch = (update: Partial<Config>) => {
-    const next = updateSuiteConfig(config, update);
-    if (guest && !isConfigDirty({ ...next, sellingPoints: next.sellingPoints.trim() }, defaultPlatform)) workspace.clear();
-    else workspace.updateConfig(next);
-  };
   const effective = {
     ...(config.platform ? config : updateSuiteConfig(config, { platform: defaultPlatform })),
     size: options.sizes.includes(config.size) ? config.size : options.sizes[0],
     aspectRatio: options.aspectRatios.includes(config.aspectRatio) ? config.aspectRatio : options.aspectRatios[0],
+  };
+  const patch = (update: Partial<Config>) => {
+    const next = updateSuiteConfig(config, update, effective.counts);
+    if (guest && !isConfigDirty({ ...next, sellingPoints: next.sellingPoints.trim() }, defaultPlatform)) workspace.clear();
+    else workspace.updateConfig(next);
   };
 
   const route = (suiteId: string) => navigate({ to: "/create/suite/$suiteId", params: { suiteId } });
@@ -161,7 +160,6 @@ export function SuiteStudioPage({ suiteId, initialProductCardId }: { suiteId?: s
     setRestoreId(null);
     hydrated.current = undefined;
     pending.clear();
-    supplements.clear();
     workspace.clear();
     setNotice("");
     void navigate({ to: "/create/suite", replace: !!deleted });
@@ -169,8 +167,18 @@ export function SuiteStudioPage({ suiteId, initialProductCardId }: { suiteId?: s
 
   const upload = useMutation({
     mutationFn: async (files: File[]) => {
-      if (generated || !id && scope !== "offline") {
-        await local.add(files);
+      if (generated) {
+        workspace.selection.setState(previous => {
+          if (images.length + previous.supplements.length + files.length > 6) throw new Error("每个批次最多上传 6 张商品原图。");
+          const added = files.map(file => ({
+            id: createIdempotencyKey(), file, originalFilename: file.name, thumbnailPreviewUrl: URL.createObjectURL(file),
+          }));
+          return { supplements: [...previous.supplements, ...added] };
+        });
+        return;
+      }
+      if (!id && scope !== "offline") {
+        await pending.add(files);
         return;
       }
       const name = config.productCardSummary?.name || productNameFor(undefined, files[0].name);
@@ -190,9 +198,11 @@ export function SuiteStudioPage({ suiteId, initialProductCardId }: { suiteId?: s
   });
   const remove = useMutation({
     mutationFn: async (imageId: string) => {
-      if (local.entries.some(item => item.id === imageId)) local.remove(imageId);
-      else if (!id) return;
-      else if (generated) workspace.selection.setState(previous => ({ excluded: [...previous.excluded, imageId] }));
+      if (!id) pending.remove(imageId);
+      else if (generated) workspace.selection.setState(previous =>
+        previous.supplements.some(item => item.id === imageId)
+          ? { supplements: previous.supplements.filter(item => item.id !== imageId) }
+          : { excluded: [...previous.excluded, imageId] });
       else {
         await suiteApi.removeInputImage(id, imageId);
         await cache.refresh(id);
@@ -204,14 +214,18 @@ export function SuiteStudioPage({ suiteId, initialProductCardId }: { suiteId?: s
     mutationFn: async () => {
       let source = id;
       let originals = images;
-      if (generated && source && supplements.entries.length) {
-        const name = effective.productCardSummary?.name || productNameFor(effective.sellingPoints, images[0]?.originalFilename ?? supplements.entries[0].filename);
+      if (generated && source && supplements.length) {
+        const name = effective.productCardSummary?.name || productNameFor(effective.sellingPoints, images[0]?.originalFilename ?? supplements[0].originalFilename);
         const clone = images.length ? { suiteId: source, imageIds: images.map(image => image.id) } : undefined;
-        const uploaded = await supplements.upload(name, clone);
-        supplements.clear();
+        const uploaded = await uploadOriginals(name, supplements.map(item => item.file), clone);
         workspace.hydrateFromServer(uploaded.suiteId, effective, false);
-        await route(uploaded.suiteId);
-        return studioApi.start({ suiteId: uploaded.suiteId }, effective);
+        try {
+          return await studioApi.start({ suiteId: uploaded.suiteId }, effective);
+        } catch (error) {
+          // Keep the uploaded draft available for a retry even when generation fails.
+          await route(uploaded.suiteId);
+          throw error;
+        }
       }
       if (!source) {
         const uploaded = await pending.upload(productNameFor(effective.sellingPoints, pending.entries[0].filename));
@@ -259,7 +273,8 @@ export function SuiteStudioPage({ suiteId, initialProductCardId }: { suiteId?: s
     mutationFn: async () => {
       const compressed: string[] = [];
       if (generated || !id) {
-        for (const file of await local.readFiles()) compressed.push(await compressForWriting(file));
+        const files = generated ? supplements.map(item => item.file) : await pending.readFiles();
+        for (const file of files) compressed.push(await compressForWriting(file));
       }
       return studioApi.aiWrite({
         ...(id && images.length && { suiteId: id, inputImageIds: images.map(image => image.id) }),
@@ -274,13 +289,13 @@ export function SuiteStudioPage({ suiteId, initialProductCardId }: { suiteId?: s
   const loading = (!!id && batch.isPending) || (discover && latest.isPending);
   const busy = write.isPending || (loading && !!id) || upload.isPending || generate.isPending || remove.isPending;
   const error = platformError ?? settings.error ?? (discover ? latest.error : null) ?? (state && batch.error);
-  const alert = notice || local.storageError || (error && message(error));
+  const alert = notice || (!generated && pending.storageError) || (error && message(error));
   return <AppShell activeNav="create" crumbs={[{ label: "创建" }, { label: "商品套图" }]} fullHeight inlineModelNotice
     statusText={busy ? "正在处理" : "工作台就绪"} statusTone={busy ? "running" : "pass"}>
     <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto text-sm lg:grid-cols-[68px_390px_minmax(0,1fr)] lg:overflow-hidden">
       <CreateToolsNav activeTool="suite" />
       <ConfigPanel key={id} config={effective} update={patch} platforms={platforms} options={options}
-        images={generated ? [...images, ...supplements.images] : id ? images : pending.images} reorder={!id ? pending.reorder : undefined}
+        images={generated ? [...images, ...supplements] : id ? images : pending.images} reorder={!id ? pending.reorder : undefined}
         busy={busy} historical={generated} generate={submit}
         writing={write.isPending} aiWrite={onSuccess => {
           if (!allowAction() || busy) return;

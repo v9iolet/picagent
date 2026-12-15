@@ -22,7 +22,7 @@ const bytes = await sharp({ create: { width: 48, height: 48, channels: 3, backgr
 const base64 = bytes.toString("base64");
 const dataUrl = "data:image/png;base64," + base64;
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, failure?: string) {
   const { service, reader, admin } = await createRoleSessions();
   const actor = await resolveRequestActor(service, reader);
   const prompts = new MemoryPromptRepository();
@@ -39,7 +39,8 @@ async function fixture(t: TestContext) {
       async generatePlan(input) {
         assert.equal(workspaceOwnerId(), actor.kind === "user" && actor.userId);
         calls.push(input);
-        return { productName: "折叠杯", sellingPoints: ["便携", "参数【待补充】"], visibleParameters: ["XX ml"],
+        if (failure) throw new Error(failure);
+        return { productName: "Maxx 折叠杯", sellingPoints: ["便携", "参数【待补充】"], visibleParameters: ["XX ml"],
           targetAudience: "", desiredScenes: ["露营", "图".repeat(650)] };
       },
     },
@@ -88,7 +89,7 @@ test("本地直传和已建批次按选择顺序帮写，消费已发布模板�
     assert.equal(res.statusCode, 200, res.body);
     const { suggestion } = res.json().data;
     assert.equal([...suggestion].length, 600);
-    assert.match(suggestion, /^折叠杯\n便携\n露营/);
+    assert.match(suggestion, /^Maxx 折叠杯\n便携\n露营/);
     assert.doesNotMatch(suggestion, /待补|XX/);
     const call = calls.at(-1)!;
     assert.equal(call.templateVersionId, template.templateVersionId);
@@ -99,6 +100,25 @@ test("本地直传和已建批次按选择顺序帮写，消费已发布模板�
     if (source.images) assert.equal(call.visionImages?.at(-1)?.mimeType, "image/jpeg");
   }
   assert.equal((await post({ images: Array(6).fill(dataUrl) })).statusCode, 200);
+});
+
+test("套图帮写直传透明 PNG 时用白色填充透明区域", async t => {
+  const { post, calls } = await fixture(t);
+  const png = await sharp({ create: { width: 8, height: 8, channels: 4, background: "transparent" } }).png().toBuffer();
+  assert.equal((await post({ images: [png.toString("base64")] })).statusCode, 200);
+  const pixels = await sharp(calls[0].visionImages![0].bytes).raw().toBuffer();
+  assert.ok(pixels.every(channel => channel >= 250));
+});
+
+test("套图帮写区分视觉模型超时与普通提取失败", async t => {
+  for (const failure of ["LLM_TIMEOUT", "INVALID_OUTPUT"]) {
+    const { post } = await fixture(t, failure);
+    const res = await post({ images: [dataUrl] });
+    const timeout = failure === "LLM_TIMEOUT";
+    assert.equal(res.statusCode, timeout ? 504 : 502);
+    assert.equal(res.json().error.code, timeout ? "LLM_TIMEOUT" : "SUITE_AI_WRITE_FAILED");
+    assert.match(res.json().error.message, timeout ? /超时/ : /清晰原图/);
+  }
 });
 
 test("套图帮写拒绝空图、重复 ID、数量超限、格式伪造和超大图片", async t => {
