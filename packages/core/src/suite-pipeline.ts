@@ -839,6 +839,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
               canAudit: !!version?.isCurrent && !version.isFinal && task.originKind === "suite_plan",
               visualAuditPending: !!version && !!pendingVisualAudit(version),
               visualQc: readVisualQcSummary(version?.contextSnapshot.visualQc),
+              failedAttemptId: latest?.status === "failed" && latest.provider !== "local" ? latest.id : null,
               errorCode: latest?.status === "failed" ? latest.errorCode : null,
               errorMessage: latest?.status === "failed" ? latest.errorMessage : null,
             };

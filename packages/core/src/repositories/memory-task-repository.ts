@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { AplusModuleCode } from "@picagent/shared/aplus";
 import type { CanvasLayout, CompleteTaskAttemptInput, InputImage, PlanSnapshot, SuiteTask, TaskGenerationAttempt, TaskGenerationBatch, TaskImageVersion, TaskPreviewVersion, TaskRepository, TaskResultSlot } from "../types.js";
 
@@ -204,7 +205,7 @@ export class MemoryTaskRepository implements TaskRepository {
     const current = this.versions.get(version.id);
     if (!current?.isCurrent || current.isFinal || current.taskId !== version.taskId ||
         this.tasks.get(current.taskId)?.status === "archived" ||
-        JSON.stringify(current.contextSnapshot) !== JSON.stringify(version.contextSnapshot)) return false;
+        !isDeepStrictEqual(current.contextSnapshot, version.contextSnapshot)) return false;
     const { visualAuditPending: _pending, ...context } = current.contextSnapshot;
     this.versions.set(version.id, { ...current, contextSnapshot: {
       ...context, ...(pending && { visualAuditPending: pending }), ...(result && { visualQc: result }),

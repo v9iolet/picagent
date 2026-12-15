@@ -519,7 +519,7 @@ export function BatchResults({
                 </strong>
               </div>
               {card.previewUrl && updating && <p role="status" className="px-2 pt-2 text-xs text-primary">正在更新这张图…</p>}
-              {card.previewUrl && card.taskStatus === "failed" && <div role="alert" className="bg-red-50 p-2 text-xs text-destructive">
+              {card.previewUrl && !updating && card.taskStatus === "failed" && <div role="alert" className="bg-red-50 p-2 text-xs text-destructive">
                 <strong>生成失败 · </strong><ModelSettingsMessage message={card.errorMessage || "请重试"} code={card.errorCode ?? undefined} />
               </div>}
               {card.sellingPointLayoutName && <Badge variant="secondary" className="mx-2 mt-2 max-w-[calc(100%-1rem)] whitespace-normal">

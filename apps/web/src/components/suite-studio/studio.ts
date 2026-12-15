@@ -136,6 +136,7 @@ export interface StudioState {
   cards: Array<ResolvedDeliverySlot & {
     originKind?: string;
     categoryCode?: string;
+    failedAttemptId?: string | null;
     canAudit?: boolean;
     visualAuditPending?: boolean;
     layeredDesign?: import("@picagent/shared/creation-schemas").TaskRecompositeText | null;

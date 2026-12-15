@@ -232,3 +232,32 @@ test("当前版本核对接受空请求，重复点击复用同一次核对，�
   assert.equal(calls.length, 1);
   assert.equal(checks, 1);
 });
+
+test("内存核对快照忽略键顺序，仍拒绝旧快照覆盖较新的核对", async t => {
+  const { taskRepository, relayout } = await setup(t);
+  const version = await relayout(layered, "audit-order");
+  const contextSnapshot = Object.fromEntries(Object.entries(version.contextSnapshot).reverse());
+  const pending = { id: randomUUID(), expiresAt: Date.now() + 60_000 };
+  assert.ok(await taskRepository.updateVisualAudit({ ...version, contextSnapshot }, pending));
+  assert.equal(await taskRepository.updateVisualAudit(version, null), false);
+  const [current] = (await taskRepository.listTaskVersions(version.taskId)).versions;
+  assert.deepEqual(current.contextSnapshot.visualAuditPending, pending);
+});
+
+test("本地秒改文案写入失败时保留预览，不向结果卡提供付费重试记录", async t => {
+  const { reader, post, app, task, taskRepository, relayout, storage, calls } = await setup(t);
+  const version = await relayout(layered, "before-local-error");
+  storage.put = async () => { throw Error("STORAGE_UNAVAILABLE"); };
+  const result = await post("recomposite-text", { headline: "阅读时光" });
+  assert.equal(result.json().error.code, "GENERATION_PERSIST_FAILED");
+  const failed = (await taskRepository.listTaskVersions(task.id)).attempts.at(-1);
+  assert.equal(failed?.provider, "local");
+  assert.equal(failed?.status, "failed");
+  const state = await app.fastify.inject({ method: "GET", url: `/api/suites/${task.suiteId}/studio-state`, headers: reader });
+  assert.equal(state.statusCode, 200);
+  const [card] = state.json().data.cards;
+  assert.equal(card.versionId, version.id);
+  assert.equal(card.taskStatus, "failed");
+  assert.equal(card.failedAttemptId, null);
+  assert.equal(calls.length, 1);
+});

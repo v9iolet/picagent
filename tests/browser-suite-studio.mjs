@@ -853,6 +853,12 @@ test("1440×900 单卡换版式、秒改文案和按需核对，其他卡仍可�
   const copy = page.getByRole("dialog", { name: "秒改文案" });
   await copy.getByLabel("主标题").fill("收纳方便");
   await copy.getByLabel("副标题").fill("");
+  await copy.getByText("当前版式至少保留 1 条卖点", { exact: true }).waitFor();
+  const remove = copy.getByRole("button", { name: /^移除卖点 / });
+  while (await remove.count() > 1) await remove.last().click();
+  assert.equal(await remove.count(), 1);
+  assert.ok(await button("移除卖点 1", copy).isDisabled());
+  assert.ok(await button("保存文案", copy).isEnabled());
   while (await button("添加卖点", copy).isEnabled()) {
     await button("添加卖点", copy).click();
     await copy.getByPlaceholder("卖点", { exact: true }).last().fill("轻巧");
@@ -878,6 +884,87 @@ test("1440×900 单卡换版式、秒改文案和按需核对，其他卡仍可�
   assert.equal(renders, count);
   assert.ok(await cards.evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth)));
   assert.deepEqual(errors, []);
+});
+
+test("已有成图换版或对照原图修复失败，重试按失败记录重放原图、版式和修复指令", async t => {
+  let failNext = false;
+  const fixture = await offlineStudio(undefined, () => {
+    if (!failNext) return false;
+    failNext = false;
+    return true;
+  }, async () => ({
+    issues: [{ severity: "severe", kind: "wrong_port", description: "右侧接口错位" }],
+    repairDirective: "将错位接口恢复到商品右侧",
+  }));
+  t.after(fixture.close);
+  const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(15000);
+  const button = (name, scope = page) => scope.getByRole("button", { name, exact: true });
+  await page.goto(fixture.url + "create/suite");
+  await page.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
+  await page.waitForURL(/\/create\/suite\/[^/]+$/);
+  await selectSetting(page, "平台", "Amazon");
+  await button("自定义配置").click();
+  for (const group of ["卖点图", "卖点图", "场景图", "场景图", "其他"]) {
+    await page.getByRole("button", { name: new RegExp("^减少" + group) }).click();
+  }
+  await button("选择卖点图版式参考").click();
+  await button("居中撞色大标题").click();
+  await button("应用 1 个版式").click();
+  await page.route("**/api/suites/one-click-generate", route => {
+    const body = route.request().postDataJSON();
+    body.config.layoutRenderMode = "layered_composite";
+    return route.continue({ postData: JSON.stringify(body) });
+  });
+  await button("一键生成套图（2 张）").click();
+  await page.locator('[data-status="completed"]').first().waitFor();
+  const card = page.locator("[data-result-card]").filter({ hasText: "卖点图 · 功能" });
+  const preview = card.locator("img");
+  await button("换版式", card).click();
+  await button("氛围大图＋底部三图标").click();
+  failNext = true;
+  const receipt = page.waitForResponse(res => res.url().endsWith("/relayout"));
+  await button("确认换版式并生成").click();
+  const { taskId } = (await (await receipt).json()).data;
+  const history = async () => (await (await page.request.get(fixture.url + "api/suite-tasks/" + taskId + "/versions")).json()).data;
+  async function retryFrozen() {
+    const alert = card.getByRole("alert").filter({ hasText: "生成失败" });
+    await alert.waitFor();
+    const oldPreview = await preview.getAttribute("src");
+    const { attempts } = await history();
+    const failed = attempts.at(-1);
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.sourceKind, "original");
+    assert.equal(failed.sourceObjectKey, attempts[0].sourceObjectKey);
+    assert.equal(failed.contextSnapshot.layeredPlan.layoutId, "ambient_three_icons");
+    assert.equal(failed.contextSnapshot.inputImages.at(-1).role, "layout_reference");
+    const response = page.waitForResponse(res => res.url().endsWith("/generation-attempts/" + failed.id + "/retry"));
+    await button("重试", card).click();
+    assert.equal((await response).status(), 202);
+    await card.getByText("正在更新这张图…").waitFor();
+    assert.equal(await alert.count(), 0);
+    await button("秒改文案", card).and(page.locator("button:enabled")).waitFor();
+    assert.notEqual(await preview.getAttribute("src"), oldPreview);
+    const replay = (await history()).attempts.at(-1);
+    assert.equal(replay.status, "succeeded");
+    assert.notEqual(replay.id, failed.id);
+    assert.equal(replay.sourceObjectKey, failed.sourceObjectKey);
+    assert.deepEqual(replay.contextSnapshot.inputImages, failed.contextSnapshot.inputImages);
+    assert.deepEqual(replay.contextSnapshot.layeredPlan, failed.contextSnapshot.layeredPlan);
+    assert.deepEqual(replay.promptSnapshot, failed.promptSnapshot);
+    return replay;
+  }
+  await retryFrozen();
+  await card.getByText("版式：氛围大图＋底部三图标").waitFor();
+  await button("核对商品", card).click();
+  await card.getByText("右侧接口错位").waitFor();
+  failNext = true;
+  await button("对照原图修复", card).click();
+  const repair = await retryFrozen();
+  assert.equal(repair.promptSnapshot.redrawMode, "from_original");
+  assert.match(repair.promptSnapshot.providerPrompt, /将错位接口恢复到商品右侧/);
 });
 
 test("1440×900 帮写、国内零主图、补图克隆和成品交付无遮挡", async t => {
