@@ -72,7 +72,7 @@ export function ResultCardActions({
         {canRetry && (
           <Button className="col-span-full" size="sm" type="button" disabled={locked} onClick={() => retry.mutate()}>重试</Button>
         )}
-        <Button variant="ghost" size="sm" type="button" disabled={locked || !onDownload} onClick={onDownload}>下载</Button>
+        <Button variant="ghost" size="sm" type="button" disabled={!onDownload} onClick={onDownload}>下载</Button>
         <Button variant="ghost" size="sm" type="button" disabled={locked} onClick={() => open("redraw")}>重绘</Button>
         <Button variant="ghost" size="sm" type="button" disabled={cannotEdit} onClick={() => onEdit({ card })}>图片编辑</Button>
         <Button variant="ghost" size="sm" type="button" disabled={cannotEdit} onClick={() => onEdit({ card, initialTool: "restore_product" })}>商品还原</Button>

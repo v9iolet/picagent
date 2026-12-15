@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { PURE_WHITE_MAIN_IMAGE_REQUIREMENTS } from "@picagent/shared/platform-main-background";
-import type { CategoryPromptItem, CategoryPromptRequest, PlanItem, PlanSnapshot } from "./types.js";
+import type { CategoryPromptItem, CategoryPromptRequest, PlanItem, PlanSnapshot, ProductTopology } from "./types.js";
 
 function stableValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stableValue);
@@ -38,10 +38,40 @@ function summarizeHumanSupplement(raw: string, textContent: CategoryPromptItem["
 export const MAX_SUITE_REFERENCE_IMAGES = 3;
 const SUITE_ROLE_LABEL = "参考图角色说明：";
 
-export function buildSuiteMultiImageRolePrefix(imageCount: number): string {
-  if (imageCount <= 1) return "";
-  const details = imageCount === 2 ? "第2张图" : `第2–${imageCount}张图`;
-  return `${SUITE_ROLE_LABEL}第1张图为商品主展示视角与主体基准，${details}仅作同一商品的背面/侧面/接口/线材等结构补充参考；整张图只生成一件该商品，不得复制辅助图的拍摄朝向或背景。`;
+export const CABLE_PATTERN = /线材|电源线|充电线|数据线|连接线|自带线|出线口|线缆|接线|电缆|(?:usb|type-c)\s*线|cable|power cord/i;
+export const MULTI_DEVICE_PATTERN = /跨设备|多端连接|双端连接|两端连接|双设备|连接(?:手机|平板|电脑|笔记本|外部设备)|connect(?:s|ed|ing)? to (?:a )?(?:phone|laptop|device)/i;
+
+export function resolveSuiteProductImageLimit(
+  categoryCode: string | null | undefined, options: { productTopology?: ProductTopology; prompt?: string } = {},
+): number {
+  if (categoryCode === "material_detail") return 2;
+  const connected = options.productTopology?.structuralAnchors.some(anchor => {
+    const text = typeof anchor === "string" ? anchor : anchor.text;
+    return CABLE_PATTERN.test(text) || MULTI_DEVICE_PATTERN.test(text);
+  });
+  if (categoryCode === "compatibility_application" || connected) return MAX_SUITE_REFERENCE_IMAGES;
+  const singleHero = categoryCode === "feature_benefit" &&
+    /单主体.{0,12}撞色|撞色.{0,12}单主体|single (?:subject|hero).{0,30}color.block/i.test(options.prompt ?? "");
+  return categoryCode === "main" || singleHero ? 1 : 2;
+}
+
+export function buildSuiteMultiImageRolePrefix(
+  roles: readonly string[], options: { categoryCode?: string | null; prompt?: string } = {},
+): string {
+  const products = roles.flatMap((role, i) => ["product", "product_primary", "product_detail"].includes(role) ? [i + 1] : []);
+  if (!products.length || roles.length <= 1) return "";
+  const primary = roles.indexOf("product_primary") + 1 || products[0];
+  const others = products.filter(index => index !== primary);
+  const detail = options.categoryCode === "material_detail";
+  const base = detail ? "目标细节与材质基准" : "商品主展示视角与主体基准";
+  const prefix = `${SUITE_ROLE_LABEL}第${primary}张图为${base}`;
+  if (!others.length) return `${prefix}，仅此图提供商品外观依据。`;
+  const indices = others.length === 2 && others[1] === others[0] + 1 ? others.join("–") : others.join("、");
+  const panels = detail || /拼图|拼格|多格|[二三四九]宫格|分屏|放大窗|局部特写|collage|multi.panel|inset|grid/i.test(options.prompt ?? "");
+  const count = panels ? "局部放大窗或分格仅展示同一商品的不同细节" :
+    ["appearance_angles", "variant_bundle", "included_items", "comparison"].includes(options.categoryCode ?? "")
+      ? "商品数量和视角遵循本卡构图" : "整张图只生成一件该商品";
+  return `${prefix}，第${indices}张图仅作同一商品的结构补充参考；${count}，不得复制辅助图的拍摄朝向或背景。`;
 }
 
 export function stripSuiteMultiImageRolePrefix(prompt: string): string {
@@ -55,12 +85,12 @@ export function stripSuiteMultiImageRolePrefix(prompt: string): string {
 /** Extracts a concise, positive image-generation prompt from a frozen audit finalPrompt. */
 export function buildProviderImagePrompt(
   finalPrompt: string,
-  options?: { categoryCode?: string | null; pureWhiteMain?: boolean; referenceImageCount?: number },
+  options?: { categoryCode?: string | null; pureWhiteMain?: boolean; inputRoles?: readonly string[] },
 ): string {
   const body = providerPromptBody(finalPrompt, options);
-  const count = options?.referenceImageCount ?? 1;
-  if (!body || count <= 1 || body.includes(SUITE_ROLE_LABEL)) return body;
-  const prefix = buildSuiteMultiImageRolePrefix(count);
+  if (!body || !options?.inputRoles || body.includes(SUITE_ROLE_LABEL)) return body;
+  const prefix = buildSuiteMultiImageRolePrefix(options.inputRoles, { categoryCode: options.categoryCode, prompt: body });
+  if (!prefix) return body;
   if (body.startsWith(PURE_WHITE_MAIN_IMAGE_REQUIREMENTS)) {
     return [PURE_WHITE_MAIN_IMAGE_REQUIREMENTS, prefix, body.slice(PURE_WHITE_MAIN_IMAGE_REQUIREMENTS.length).trimStart()].filter(Boolean).join("\n");
   }
@@ -257,8 +287,15 @@ export function materializeCategoryPlanItems(snapshot: PlanSnapshot, requests: C
       const prompt = composeSuiteTaskPrompt({ globalStyleCard: style, categoryPrompt, platformConstraints, factConstraints: factText || undefined });
       items.push({
         id, ordinal: items.length + 1, imageType: code === "main" ? "main" : "detail", title: output.title, purpose: output.purpose,
+        categoryTemplateVersionId: request.templateVersionId, categoryRequestId: request.id,
         prompt, categoryCode: code, referenceImageIds: output.referenceImageIds, factRefs: output.factRefs, allowsTextOverlay: output.allowsTextOverlay,
-        textContent: output.textContent, aspectRatio: output.aspectRatio, suggestedParams: output.suggestedParams, globalStyleCard: style,
+        textContent: output.textContent, aspectRatio: output.aspectRatio, globalStyleCard: style,
+        // Plan items persist these values in suggested_params_json. Null leaves quality to the channel
+        // instead of inheriting the legacy medium default from the task repositories.
+        suggestedParams: {
+          quality: null, ...output.suggestedParams,
+          categoryTemplateVersionId: request.templateVersionId, categoryRequestId: request.id,
+        },
         promptSha256: promptSha256(prompt),
       });
     }

@@ -273,15 +273,6 @@ export function ConfigPanel({
         </section>
         <section>
           <h2>附加功能</h2>
-          <label className="flex cursor-pointer items-center justify-between gap-2">
-            生图后视觉质检（异常自动纠偏 1 次）
-            <input
-              className="size-4 shrink-0 accent-primary"
-              type="checkbox"
-              checked={c.visualQc}
-              onChange={(e) => update({ visualQc: e.target.checked })}
-            />
-          </label>
           <label className="flex cursor-pointer items-center justify-between gap-2 [&_input]:size-4 [&_input]:accent-primary">
             商品上架文案生成
             <input

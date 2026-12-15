@@ -143,6 +143,19 @@ function isDefaultSuitePlaceholderName(suiteName: string, firstImageFilename?: s
   return false;
 }
 
+function smartExclusions(config: SuitePipelineRun["config"], changes: Record<string, unknown> = {}) {
+  const removed = [
+    ...(Array.isArray(config.excludedCategories) ? config.excludedCategories : []),
+    ...(Array.isArray(changes.removedCategories) ? changes.removedCategories : []),
+    ...Object.entries(asRecord(changes.counts)).filter(([, count]) => count === 0).map(([key]) => key),
+  ];
+  const excluded = new Set(removed);
+  for (const [key, group] of Object.entries(SUITE_CATEGORY_GROUPS)) {
+    if (excluded.has(key)) group.categories.forEach(category => excluded.add(category));
+  }
+  return SMART_SUITE_STRUCTURE_PRESET.selected_detail_categories.filter(code => excluded.has(code));
+}
+
 function normalizeVisualConfig(config: SuitePipelineRun["config"]): SuitePipelineRun["config"] {
   const { count } = buildCategoryGroups(config).selling_points;
   const smart = config.mode === "smart";
@@ -278,6 +291,8 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
         const emphasisRequirements = productCardSnapshot
           ? trimmedSellingPoints
           : rawSellingPoints;
+        const excluded = new Set(smart ? smartExclusions(config) : []);
+        const categories = SMART_SUITE_STRUCTURE_PRESET.selected_detail_categories.filter(code => !excluded.has(code));
         const dynamicInput: Record<string, unknown> = {
           platform: config.platform ?? "",
           target_market_country: config.targetMarket ?? "",
@@ -293,8 +308,8 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
           detail_image_count_min: 0,
           detail_image_count_max: smart ? SMART_SUITE_STRUCTURE_PRESET.detail_image_count_max : details,
           ...(!smart && { category_groups: JSON.stringify(groups) }),
-          selected_detail_categories: JSON.stringify(SMART_SUITE_STRUCTURE_PRESET.selected_detail_categories),
-          category_requirements: JSON.stringify(SMART_SUITE_STRUCTURE_PRESET.category_requirements),
+          selected_detail_categories: JSON.stringify(categories),
+          category_requirements: JSON.stringify(Object.fromEntries(categories.map(code => [code, SMART_SUITE_STRUCTURE_PRESET.category_requirements[code]]))),
         };
         const planResponse = await deps.planGeneration.structure({ suiteId }, `${executionKey}:structure`, {
             templateVersionId: structureTemplate.templateVersionId,
@@ -621,7 +636,9 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
           : [previousSellingPoints, supplement].filter(Boolean).join("\n");
       const previousCounts = asRecord(config.counts);
       const nextCounts = { ...previousCounts, ...asRecord(body.counts) };
-      if (Array.isArray(body.removedCategories))
+      if (config.mode === "smart") {
+        config = { ...config, excludedCategories: smartExclusions(config, body) };
+      } else if (Array.isArray(body.removedCategories))
         for (const category of body.removedCategories.filter((value): value is string => typeof value === "string")) {
           if (category === "feature_benefit" || category === "material_detail") nextCounts.selling_points = 0;
           else if (category === "lifestyle_use") nextCounts.lifestyle = 0;

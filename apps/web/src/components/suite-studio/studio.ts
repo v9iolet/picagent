@@ -58,7 +58,7 @@ export const initialConfig: Config = {
   visualStyle: "auto",
   sellingPointLayouts: [],
   listingCopy: false,
-  visualQc: true,
+  visualQc: false,
   productCardId: null,
   productCardSummary: null,
   productCardSnapshot: null,
@@ -166,7 +166,7 @@ export function fromRun(run: Pipeline | null): Config {
   return {
     ...initialConfig,
     ...config,
-    visualQc: config.visualQc !== false,
+    visualQc: config.visualQc === true,
     counts,
     visualStyle: resolveVisualStyle(config.visualStyle).id,
     sellingPointLayouts: config.mode === "smart"

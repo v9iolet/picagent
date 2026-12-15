@@ -224,3 +224,59 @@ test("第二阶段修正倒序主图，场景图不引入未分配的正面图�
   const { requests } = await waitForStatus(app, suite.id, "succeeded");
   assert.deepEqual(requests.map(request => request.items[0].referenceImageIds), [["img-2", "img-1"], ["img-1"], ["img-1"]]);
 });
+
+test("类别只收到当前证据图的视角、锚点和防错规则，非相关类别不注入长规则", async t => {
+  const templatePath = "prompt/normalized/general-category-prompt-groups.md";
+  const topology = {
+    imageRoles: [
+      { imageId: "img-1", view: "正面", isHeroCandidate: true },
+      { imageId: "img-2", view: "背面", isHeroCandidate: false },
+    ],
+    structuralAnchors: ["整体圆形", { text: "背夹位于挂孔下方，侧边屏齐平", imageIds: ["img-2"] }],
+  };
+  const { app, suite, snapshot, inputs } = await fixture(output, {
+    topology, templatePath, dynamicInput: { human_supplement: "保温杯，不锈钢内胆" },
+  });
+  t.after(() => app.dispose());
+  await app.request("POST", `/api/suites/${suite.id}/category-prompts`, {
+    headers: { "idempotency-key": "subset" }, body: { planSnapshotId: snapshot.id },
+  });
+  await waitForStatus(app, suite.id, "succeeded");
+  const main = inputs.find(input => input.categoryCode === "main")!;
+  assert.deepEqual(JSON.parse(String(main.dynamicInput.product_topology)), topology);
+  assert.match(String(main.dynamicInput.conditional_topology_rules), /挂孔.*夹持/s);
+  assert.match(String(main.dynamicInput.conditional_topology_rules), /跨面拼贴/);
+  assert.doesNotMatch(String(main.dynamicInput.conditional_topology_rules), /出线|线材|接线/);
+  assert.doesNotMatch(main.templateBody, /机头|电源线|挂绳环|同端紧邻/);
+  for (const input of inputs.filter(input => input.categoryCode !== "main")) {
+    assert.deepEqual(JSON.parse(String(input.dynamicInput.product_topology)), {
+      imageRoles: [topology.imageRoles[0]], structuralAnchors: ["整体圆形"],
+    });
+    assert.equal("conditional_topology_rules" in input.dynamicInput, false);
+  }
+});
+
+test("按卖点和类别区分充电线、跨设备和收纳规则，并兼容旧模板", async t => {
+  for (const [description, grouped] of [["内含数据线", true], ["自带线连接手机", true], ["自带线连接手机", false]] as const) {
+    const { app, suite, snapshot, inputs } = await fixture(output, {
+      templatePath: `prompt/normalized/general-category-prompt${grouped ? "-groups" : ""}.md`,
+      dynamicInput: { human_supplement: description },
+    });
+    t.after(() => app.dispose());
+    await app.request("POST", `/api/suites/${suite.id}/category-prompts`, {
+      headers: { "idempotency-key": "rules" }, body: { planSnapshotId: snapshot.id },
+    });
+    await waitForStatus(app, suite.id, "succeeded");
+    for (const input of inputs) {
+      const rules = input.dynamicInput.conditional_topology_rules;
+      if (!grouped) {
+        assert.equal(rules, undefined);
+        continue;
+      }
+      assert.match(String(rules), /单段连续/);
+      assert.equal(String(rules).includes("同端紧邻"), description.includes("连接手机") || input.categoryCode === "lifestyle_use");
+      assert.equal(String(rules).includes("收纳态"), description.includes("自带线"));
+      assert.doesNotMatch(String(rules), /挂孔|跨面拼贴/);
+    }
+  }
+});

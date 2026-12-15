@@ -7,7 +7,7 @@ import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 import { structurePlanDynamicInput } from "@picagent/web/features/plan/plan-input.ts";
-import { enforceHeroFirstAllocations, prioritizeHeroFirstReferenceIds, normalizeStructureOutput, sanitizeProductTopology } from "@picagent/core/services/structure-plan";
+import { enforceHeroFirstAllocations, prioritizeHeroFirstReferenceIds, normalizeStructureOutput, sanitizeProductTopology, validateStructureOutput } from "@picagent/core/services/structure-plan";
 import type { PlanSnapshot } from "@picagent/core/types";
 import { DEFAULT_SUITE_CATEGORY_GROUPS, SMART_SUITE_STRUCTURE_PRESET } from "@picagent/shared/suite-categories";
 
@@ -439,4 +439,30 @@ test("单卡主图位仅在允许范围内前置，优先卡内主视角且纠�
   assert.deepEqual(prioritizeHeroFirstReferenceIds("material_detail", refs, roles, allowed), ["img-1", "macro", "img-2"]);
   assert.deepEqual(prioritizeHeroFirstReferenceIds("main", ["macro", "img-2"], roles, allowed), ["macro", "img-2"]);
   assert.deepEqual(prioritizeHeroFirstReferenceIds("main", [], roles, allowed), []);
+});
+
+test("结构锚点兼容旧文本，按证据图去重、过滤并保留完整结构快照", () => {
+  const draft = normalizeStructureOutput({ ...output, productTopology: {
+    imageRoles: [back, front],
+    structuralAnchors: [
+      "圆柱形", { text: " 背夹 ", imageIds: ["img-1", "img-1", "ghost"] },
+      { text: "按钮", imageIds: ["img-1"] }, { text: "按钮", imageIds: ["img-2"] },
+      { text: "无效", imageIds: ["ghost"] }, { text: "无证据", imageIds: [false] }, { text: " ", imageIds: ["img-1"] },
+    ],
+  } })!;
+  const structure = enforceHeroFirstAllocations(draft, ["img-1", "img-2"]);
+  const subset = sanitizeProductTopology(structure.productTopology, ["img-2"]);
+  assert.deepEqual(subset, { imageRoles: [front], structuralAnchors: ["圆柱形", { text: "按钮", imageIds: ["img-2"] }] });
+  assert.deepEqual(structure.productTopology?.structuralAnchors, [
+    "圆柱形", { text: "背夹", imageIds: ["img-1"] }, { text: "按钮", imageIds: ["img-1", "img-2"] },
+  ]);
+});
+
+test("智能规划校验不能重新分配已排除的类别", () => {
+  const input = { ...dynamicInput, detail_image_count_min: 0, excludedCategories: ["lifestyle_use"] };
+  const plan = normalizeStructureOutput(output)!;
+  assert.equal(validateStructureOutput(plan, input, ["img-1"], ["human_supplement"]), "lifestyle_use");
+  plan.categoryAllocations = plan.categoryAllocations.slice(1);
+  plan.detailImageCount = 1;
+  assert.equal(validateStructureOutput(plan, input, ["img-1"], ["human_supplement"]), null);
 });

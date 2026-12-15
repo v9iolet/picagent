@@ -377,10 +377,15 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   const platform = page.getByLabel("平台", { exact: true });
   const platformTip = page.getByRole("button", { name: "主图背景规范说明" });
   const qc = page.getByRole("checkbox", { name: "生图后视觉质检（异常自动纠偏 1 次）" });
-  assert.equal(await qc.isChecked(), true);
-  await qc.uncheck();
-  assert.equal(await qc.isChecked(), false);
-  await qc.check();
+  assert.equal(await qc.count(), 0);
+  // Exercise the retained opt-in QC result badges without exposing a paid action in the form.
+  let submittedQc;
+  await page.route("**/api/suites/one-click-generate", route => {
+    const body = route.request().postDataJSON();
+    submittedQc = body.config.visualQc;
+    body.config.visualQc = true;
+    return route.continue({ postData: JSON.stringify(body) });
+  }, { times: 1 });
   const refine = page.getByRole("checkbox", { name: "白底精修", exact: true });
   const overseasHint = page.getByText("国际站主图将按纯白背景规范生成，数量以主图配置为准。", { exact: true });
   await platform.selectOption({ label: "Amazon" });
@@ -430,6 +435,7 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   await page.getByRole("button", { name: "一键生成套图（7张）", exact: true }).click();
   const batch = page.getByRole("region", { name: "生成批次" });
   await batch.locator('[data-status="running"]').waitFor();
+  assert.equal(submittedQc, false);
   await page.screenshot({ path: "tests/browser/suite-studio-running.png" });
   await batch.locator('[data-status="completed"]').waitFor({ timeout: 25000 });
   await batch.getByText("便携键盘", { exact: true }).waitFor();

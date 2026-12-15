@@ -19,7 +19,7 @@ import { DETAIL_CATEGORIES } from "@picagent/shared/suite-categories";
 const PHOTO_PATH = "apps/web/public/assets/gan65-product.jpg";
 const LAST_SUITE_STORAGE_KEY = "picagent:suite-studio:last-suite-id:offline";
 
-async function offlineProgressFixture(t, { imageGate, copyGate, providerEdit, imageRetryDelayMs = 0, interceptApi } = {}) {
+async function offlineProgressFixture(t, { imageGate, copyGate, providerEdit, imageRetryDelayMs = 0, interceptApi, missingSellingFacts = false } = {}) {
   const sample = await readFile(PHOTO_PATH);
   const prompts = new MemoryPromptRepository();
   const library = new MemoryLibraryRepository();
@@ -111,14 +111,16 @@ async function offlineProgressFixture(t, { imageGate, copyGate, providerEdit, im
         const groups = input.dynamicInput.category_groups
           ? JSON.parse(input.dynamicInput.category_groups)
           : { main: { count: 1 }, selling_points: { count: 1 }, lifestyle: { count: 0 }, other: { count: 0 } };
+        const selected = JSON.parse(input.dynamicInput.selected_detail_categories);
+        const missing = missingSellingFacts && selected.includes("feature_benefit");
         const counts = {
-          feature_benefit: groups.selling_points.count,
+          feature_benefit: selected.includes("feature_benefit") ? groups.selling_points.count : 0,
           lifestyle_use: groups.lifestyle.count,
           comparison: groups.other.count,
         };
         return {
           schemaVersion: "suite-structure-plan-v2",
-          status: "READY_FOR_REVIEW",
+          status: missing ? "NEEDS_HUMAN_INPUT" : "READY_FOR_REVIEW",
           mainAllocation: {
             category: "main",
             count: groups.main.count,
@@ -128,14 +130,14 @@ async function offlineProgressFixture(t, { imageGate, copyGate, providerEdit, im
             missingFacts: [],
           },
           detailImageCount: Object.values(counts).reduce((a, b) => a + b, 0),
-          categoryAllocations: DETAIL_CATEGORIES.map(([category]) => ({
+          categoryAllocations: DETAIL_CATEGORIES.filter(([category]) => selected.includes(category)).map(([category]) => ({
             category,
             count: counts[category] ?? 0,
             requirement: "optional",
             reason: "展示商品",
             sourceImageIds: [id],
             factRefs: [],
-            missingFacts: [],
+            missingFacts: missing && category === "feature_benefit" ? ["缺少材质"] : [],
           })),
           globalStyleCard: { promptPrefix: "统一棚拍" },
         };
@@ -313,7 +315,10 @@ test("商品套图：切到生图画布再切回自动恢复记录、展示多�
 test("干净会话无 localStorage 直接访问 /create/suite 时，后端运行中批次仍持续自动轮询至完成", async (t) => {
   const imageGate = Promise.withResolvers();
   const { app, calls, page, url, sample } = await offlineProgressFixture(t, {
-    imageGate: imageGate.promise,
+    async providerEdit(call, result) {
+      if (call === 2) await imageGate.promise;
+      return result;
+    },
   });
   try {
     // 直接通过后端接口创建一个正在运行的套图批次
@@ -352,6 +357,18 @@ test("干净会话无 localStorage 直接访问 /create/suite 时，后端运行
     await batch.locator('[data-status="running"]').waitFor();
     await batch.getByRole("progressbar", { name: "套图生成进度" }).waitFor();
 
+    const ready = batch.locator("[data-result-card]").filter({ has: page.locator("img") });
+    await ready.waitFor();
+    assert.equal(await ready.count(), 1);
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      ready.getByRole("button", { name: "下载", exact: true }).click(),
+    ]);
+    assert.equal(await download.failure(), null);
+    assert.ok(await batch.locator('[data-status="running"]').isVisible());
+    await ready.getByRole("button", { name: /^放大/ }).click();
+    await page.getByRole("dialog").waitFor();
+    await page.keyboard.press("Escape");
     // 放行生图，无需刷新或切换 URL，结果区应自动轮询推进至 completed
     imageGate.resolve();
     await batch.locator('[data-status="completed"]').waitFor({ timeout: 12000 });
@@ -382,7 +399,7 @@ test("localStorage 指向已删除的 suiteId 时静默清除并停留在空白 
   );
 });
 
-async function seedSuiteBatch(app, sample, { name, idempotencyKey, counts, expectedStatuses = ["completed"] }) {
+async function seedSuiteBatch(app, sample, { name, idempotencyKey, counts, mode = "custom", expectedStatuses = ["completed"] }) {
   const created = await app.request("POST", "/api/suites", { body: { name } });
   assert.equal(created.status, 201);
   const suiteId = created.body.data.id;
@@ -402,7 +419,7 @@ async function seedSuiteBatch(app, sample, { name, idempotencyKey, counts, expec
         outputLanguage: "英文",
         aspectRatio: "1:1",
         size: "1K",
-        mode: "custom",
+        mode,
         counts,
         sellingPoints: `产品名称：${name}\n核心卖点：长效保温`,
         listingCopy: false,
@@ -628,6 +645,11 @@ test("partial_failed 批次单卡点击失败重试成功后，批次徽标立�
   await failedCard.getByRole("button", { name: "重绘", exact: true }).click();
   await page.getByRole("dialog", { name: "重绘图片" }).getByRole("button", { name: "确认重绘" }).click();
   await page.getByRole("dialog", { name: "重绘图片" }).waitFor({ state: "hidden" });
+  const other = batch.locator("[data-result-card]").filter({ has: page.locator("img") });
+  for (const name of ["重绘", "图片编辑", "下载"]) {
+    assert.equal(await other.getByRole("button", { name, exact: true }).isEnabled(), true);
+  }
+  assert.equal(await failedCard.getByRole("button", { name: "重绘", exact: true }).isDisabled(), true);
   await page.reload();
   assert.equal(await failedCard.getByRole("button", { name: "删除", exact: true }).isDisabled(), true);
   assert.equal(await failedCard.getByRole("button", { name: "重绘", exact: true }).isDisabled(), true);
@@ -764,4 +786,22 @@ test("1440×900 套图工作台：访客预览、补录恢复、后台暂停、�
   await page.getByRole("button", { name: "生成记录", exact: true }).click();
   await history.getByText("暂无生成记录").waitFor();
   assert.deepEqual(errors, []);
+});
+
+test("智能模式跳过缺资料的卖点组后只生成主图", async t => {
+  const { app, page, url, sample, calls } = await offlineProgressFixture(t, { missingSellingFacts: true });
+  const id = await seedSuiteBatch(app, sample, {
+    name: "智能匹配缺资料", idempotencyKey: "smart-skip", mode: "smart", expectedStatuses: ["waiting_human_input"],
+  });
+  await page.goto(url + "create/suite/" + id);
+  const batch = page.getByRole("region", { name: "生成批次" });
+  await batch.getByRole("button", { name: "将卖点图改为 0 张并继续" }).click();
+  await batch.locator('[data-status="completed"]').waitFor({ timeout: 12000 });
+  const resume = calls.find(call => call.path.endsWith("/one-click-generate/resume"));
+  assert.deepEqual(resume.body.counts, { selling_points: 0 });
+  assert.deepEqual(resume.body.removedCategories, ["feature_benefit", "material_detail"]);
+  const state = await app.request("GET", `/api/suites/${id}/studio-state`);
+  assert.deepEqual(state.body.data.pipeline.config.excludedCategories, ["feature_benefit", "material_detail"]);
+  assert.equal(await batch.locator("[data-result-card] img").count(), 1);
+  await batch.getByAltText("便携保温杯主图", { exact: true }).waitFor();
 });

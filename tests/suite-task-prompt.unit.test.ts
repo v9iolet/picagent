@@ -4,7 +4,7 @@ import test from "node:test";
 import { PURE_WHITE_MAIN_IMAGE_REQUIREMENTS } from "@picagent/shared/platform-main-background";
 import { applyStyleOverrideToPrompt } from "@picagent/shared/workbench-delivery";
 import {
-  buildProviderImagePrompt, buildSuiteMultiImageRolePrefix, stripSuiteMultiImageRolePrefix,
+  buildProviderImagePrompt, resolveSuiteProductImageLimit, buildSuiteMultiImageRolePrefix, stripSuiteMultiImageRolePrefix,
   composeSuiteTaskPrompt,
   materializeCategoryPlanItems,
 } from "@picagent/core/suite-task-prompt";
@@ -229,25 +229,52 @@ test("materializeCategoryPlanItems avoids dumping 1600-char human_supplement and
 });
 
 test("套图多图角色说明兼容自由提示词、单图及纯白主图，重绘只移除角色行", () => {
-  const pair = "参考图角色说明：第1张图为商品主展示视角与主体基准，第2张图仅作同一商品的背面/侧面/接口/线材等结构补充参考；整张图只生成一件该商品，不得复制辅助图的拍摄朝向或背景。";
+  const roles = ["product_primary", "product_detail", "product_detail"];
+  const pair = "参考图角色说明：第1张图为商品主展示视角与主体基准，第2张图仅作同一商品的结构补充参考；整张图只生成一件该商品，不得复制辅助图的拍摄朝向或背景。";
   const triple = pair.replace("第2张图", "第2–3张图");
   for (const count of [0, 1]) {
-    assert.equal(buildSuiteMultiImageRolePrefix(count), "");
-    assert.equal(buildProviderImagePrompt(" 商品正面 ", { referenceImageCount: count }), "商品正面");
+    assert.equal(buildSuiteMultiImageRolePrefix(roles.slice(0, count)), "");
+    assert.equal(buildProviderImagePrompt(" 商品正面 ", { inputRoles: roles.slice(0, count) }), "商品正面");
   }
-  assert.equal(buildSuiteMultiImageRolePrefix(2), pair);
-  assert.equal(buildSuiteMultiImageRolePrefix(3), triple);
-  const free = buildProviderImagePrompt("商品正面", { referenceImageCount: 2 });
+  assert.equal(buildSuiteMultiImageRolePrefix(roles.slice(0, 2)), pair);
+  assert.equal(buildSuiteMultiImageRolePrefix(roles.slice(0, 3)), triple);
+  const free = buildProviderImagePrompt("商品正面", { inputRoles: roles.slice(0, 2) });
   assert.equal(free, `${pair}\n商品正面`);
-  assert.equal(buildProviderImagePrompt(free, { referenceImageCount: 2 }), free);
+  assert.equal(buildProviderImagePrompt(free, { inputRoles: roles.slice(0, 2) }), free);
   assert.equal(stripSuiteMultiImageRolePrefix(free), "商品正面");
   assert.equal(stripSuiteMultiImageRolePrefix(pair), "");
   assert.equal(stripSuiteMultiImageRolePrefix("正文\n" + free), "正文\n" + free);
   const main = composeSuiteTaskPrompt({ globalStyleCard: { promptPrefix: "暖光" }, categoryPrompt: "商品正面" });
   const plain = buildProviderImagePrompt(main, { pureWhiteMain: true });
-  assert.equal(buildProviderImagePrompt(main, { pureWhiteMain: true, referenceImageCount: 1 }), plain);
-  const multi = buildProviderImagePrompt(main, { pureWhiteMain: true, referenceImageCount: 3 });
+  assert.equal(buildProviderImagePrompt(main, { pureWhiteMain: true, inputRoles: roles.slice(0, 1) }), plain);
+  const multi = buildProviderImagePrompt(main, { pureWhiteMain: true, inputRoles: roles.slice(0, 3) });
   assert.equal(multi, [PURE_WHITE_MAIN_IMAGE_REQUIREMENTS, triple, "全局风格卡：暖光", "商品正面"].join("\n"));
   assert.equal(stripSuiteMultiImageRolePrefix(multi), plain);
-  assert.equal(buildProviderImagePrompt("商品正面", { pureWhiteMain: true, referenceImageCount: 2 }), PURE_WHITE_MAIN_IMAGE_REQUIREMENTS + "\n" + free);
+  assert.equal(buildProviderImagePrompt("商品正面", { pureWhiteMain: true, inputRoles: roles.slice(0, 2) }), PURE_WHITE_MAIN_IMAGE_REQUIREMENTS + "\n" + free);
+});
+
+test("按镜头与连接证据选择商品图上限", () => {
+  assert.equal(resolveSuiteProductImageLimit("main"), 1);
+  assert.equal(resolveSuiteProductImageLimit("feature_benefit", { prompt: "单主体撞色构图" }), 1);
+  for (const code of ["material_detail", "lifestyle_use", "feature_benefit", "appearance_angles", "size_scale",
+    "included_items", "comparison", "variant_bundle", "packaging_unboxing", "care_instruction"]) {
+    assert.equal(resolveSuiteProductImageLimit(code), 2);
+  }
+  assert.equal(resolveSuiteProductImageLimit("compatibility_application"), 3);
+  for (const anchor of ["自带线连接手机", { text: "多端连接", imageIds: ["a"] }]) {
+    const productTopology = { imageRoles: [], structuralAnchors: [anchor] };
+    assert.equal(resolveSuiteProductImageLimit("lifestyle_use", { productTopology }), 3);
+    assert.equal(resolveSuiteProductImageLimit("material_detail", { productTopology }), 2);
+  }
+});
+
+test("角色说明按实际位置标出商品图，拼格与细节不限制整图一件", () => {
+  const inputRoles = ["layout_reference", "product_primary", "layout_reference", "product_detail"];
+  const prompt = buildProviderImagePrompt("四宫格拼图", { inputRoles });
+  assert.match(prompt, /第2张图为商品主展示.*第4张图仅作/);
+  assert.doesNotMatch(prompt, /第1张|第3张|整张图只生成一件/);
+  assert.match(prompt, /局部放大窗/);
+  assert.equal(stripSuiteMultiImageRolePrefix(prompt), "四宫格拼图");
+  assert.match(buildSuiteMultiImageRolePrefix(["layout_reference", "product"]), /第2张图.*仅此图/);
+  assert.match(buildSuiteMultiImageRolePrefix(inputRoles, { categoryCode: "material_detail" }), /目标细节与材质基准/);
 });
