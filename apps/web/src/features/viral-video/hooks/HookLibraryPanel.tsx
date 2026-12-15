@@ -96,12 +96,13 @@ export function HookLibraryPanel({
   }, [product]);
   const filters = manual ?? suggestedHookFilters(language);
   const matching = useHookPages(category, { ...filters, productCategory }, visible);
-  // Only broaden an automatic language suggestion when no category has a match.
+  // Counts already include silent hooks, even when no spoken hook matches the language.
   const fallback = !manual && !!filters.language && !matching.error &&
     matching.data?.pages[0].categories.every(item => item.count === 0) === true;
   const allLanguages = useHookPages(category, { productCategory }, visible && fallback);
   const page = fallback ? allLanguages : matching;
   const active: HookMetadataFilters = fallback ? {} : filters;
+  const hasFilter = Boolean(active.language || active.speechMode || productCategory);
   const [autoplay, setAutoplay] = useState(false);
   const [preview, setPreview] = useState("");
   const [manage, setManage] = useState(false);
@@ -187,8 +188,11 @@ export function HookLibraryPanel({
           setManual({});
         }}>清空筛选</Button>
       </div>
-      {fallback && <p className="mb-3 text-xs text-muted-foreground">
-        {productCategory && "该品类"}暂无标注为{hookLanguages[filters.language!]}的钩子，已显示全部语言。
+      {active.language && !active.speechMode && <p className="mb-3 text-xs text-muted-foreground">
+        无口播钩子适用于所有语言。
+      </p>}
+      {fallback && items.length > 0 && <p className="mb-3 text-xs text-muted-foreground">
+        {productCategory && "该品类"}暂无适用于{hookLanguages[filters.language!]}的钩子，已显示全部语言。
       </p>}
       <div role="group" aria-label="钩子列表" className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,158px),1fr))] gap-3">
         {items.map((hook) => (
@@ -208,8 +212,8 @@ export function HookLibraryPanel({
       </p>}
       {page.isFetching ? <p role="status">正在加载钩子…</p> :
         !page.error && (items.length === 0 ? <p role="status" className="py-8 text-center text-sm text-muted-foreground">
-          {category !== "all" && !manual && !productCategory
-            ? "该分类暂无内置钩子符合当前条件，可通过「管理/新增钩子」上传自己的钩子。"
+          {category !== "all" && !hasFilter
+            ? "该分类暂无内置钩子，可通过「管理/新增钩子」上传自己的钩子。"
             : "暂无符合条件的钩子，请调整或清空筛选。"}
         </p> :
           page.hasNextPage && <Button variant="outline" className="mt-3" onClick={() => void page.fetchNextPage()}>加载更多</Button>)}

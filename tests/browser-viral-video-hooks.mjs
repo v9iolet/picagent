@@ -221,6 +221,12 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   assert.equal(await card.getAttribute("data-selected"), "true");
   await btn("清空筛选").click();
   await btn("加载更多").waitFor();
+  await btn("痛点直击").click();
+  await panel.getByRole("status").filter({ hasText: /该分类暂无内置钩子.*上传自己的钩子/ }).waitFor();
+  await filter("钩子语言", "英语");
+  await panel.getByText("暂无符合条件的钩子，请调整或清空筛选。").waitFor();
+  await btn("清空筛选").click();
+  await btn("加载更多").waitFor();
   await btn("＋ 管理/新增钩子").click();
   await choose("浏览器测试钩子");
   await dialog.getByText("钩子标注（选填）").click();

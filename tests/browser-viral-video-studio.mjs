@@ -151,15 +151,28 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   }
   await btn("林青").click();
   await checkPressedHover(btn("林青"), { borderTopColor: "rgb(34, 115, 84)", backgroundColor: "rgb(243, 250, 246)" });
-  await page.getByLabel("钩子列表").getByText(builtinHooks.find(hook => hook.languages.includes("zh-Hans")).name).waitFor();
+  const grid = page.getByLabel("钩子列表");
+  const chinese = grid.getByText(builtinHooks.find(hook => hook.languages.includes("zh-Hans")).name);
+  await chinese.waitFor();
+  const silent = builtinHooks.filter(hook => hook.speechMode === "none");
   await choose("目标市场", "韩国");
-  await page.getByText("暂无标注为韩语的钩子，已显示全部语言。").waitFor();
+  await chinese.waitFor({ state: "detached" });
+  assert.equal(await page.getByLabel("钩子语言").innerText(), "韩语");
+  for (const hook of silent) await grid.getByText(hook.name).waitFor();
+  assert.equal(await page.getByText(/已显示全部语言/).count(), 0);
+  const productFilter = page.getByLabel("适用品类");
+  await productFilter.fill("美发");
+  await page.getByText("该品类暂无适用于韩语的钩子，已显示全部语言。").waitFor();
+  await chinese.waitFor();
+  assert.equal(await grid.getByRole("article").count(), 1);
+  await productFilter.clear();
+  await grid.getByText(silent[0].name).waitFor();
   await choose("目标市场", "日本");
   assert.equal(await page.getByLabel("视频语言").innerText(), "日语");
-  const grid = page.getByLabel("钩子列表");
   await grid.getByText("日语开场").waitFor();
   assert.equal(await page.getByLabel("钩子语言").innerText(), "日语");
-  assert.equal(await grid.getByRole("article").count(), 1);
+  assert.equal(await chinese.count(), 0);
+  for (const hook of silent) await grid.getByText(hook.name).waitFor();
   await choose("视频语言", "纯音乐无口播");
   assert.equal(await page.getByLabel("口播模式").innerText(), "无口播");
   assert.equal(await page.getByLabel("钩子语言").innerText(), "全部语言");
@@ -199,7 +212,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await checkPressedHover(page.getByLabel("钩子分类").getByRole("button", { pressed: true }), activePillColors);
   assert.equal(await grid.getByText("日语开场").count(), 0);
   const sources = await grid.locator("video").evaluateAll(videos => videos.map(video => new URL(video.src).pathname));
-  for (const { id } of builtinHooks.filter(hook => hook.speechMode === "none")) {
+  for (const { id } of silent) {
     assert.ok(sources.includes(`/api/viral-video/hooks/${id}/video`));
   }
   for (const [index, { id }] of builtinHooks.slice(0, 2).entries()) {
@@ -429,6 +442,13 @@ test("1440×900 爆款视频访客预览、登录认领、出镜达人、钩子�
   assert.equal(await button("管理预设").count(), 0);
   assert.equal(await page.getByLabel(/商品卖点 & 视频要求/).inputValue(), "轻便随行杯");
   assert.equal(calls.filter(call => call.method === "POST" && call.path.startsWith("/api/viral-video")).length, 0);
+  const grid = page.getByLabel("钩子列表");
+  await page.getByText("无口播钩子适用于所有语言。").waitFor();
+  assert.equal(await page.getByLabel("钩子语言").innerText(), "中文");
+  for (const hook of builtinHooks) await grid.getByText(hook.name, { exact: true }).waitFor();
+  assert.equal(await grid.getByRole("article").count(), 5);
+  assert.equal(await grid.getByText("无口播", { exact: true }).count(), 4);
+  assert.equal(await grid.getByText("出镜口播", { exact: true }).count(), 1);
   await check("config", submit, page.getByRole("combobox", { name: "目标市场" }), button("＋ 管理/新增钩子"));
   await button("查看全部出镜达人").click();
   const dialog = page.getByRole("dialog");

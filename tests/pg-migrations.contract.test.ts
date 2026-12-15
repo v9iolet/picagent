@@ -4024,6 +4024,12 @@ test("069 钩子仓储读写完整标注，筛选和计数随编辑、软删除�
   await withMigratedSchemas(async ({ pool }) => {
     const repo = new PostgresViralVideoRepository(pool);
     const [seed] = await repo.listHooks("all", null, 1);
+    const silent = await repo.listHooks("all", null, 50, { speechMode: "none" });
+    assert.equal(silent.length, 4);
+    assert.deepEqual(await repo.listHooks("all", null, 50, { language: "ko" }), silent);
+    const counts = { suspense_reveal: 1, scene_transition: 1, sensory_impact: 2 };
+    assert.deepEqual(await repo.hookCounts({ language: "ko" }), counts);
+    assert.deepEqual(await repo.hookCounts({ language: "zh-Hans" }), { ...counts, talking_hook: 1 });
     const hook = {
       ...seed, id: randomUUID(), isBuiltin: false, createdAt: timestamp, techniques: ["微距"],
       productCategories: ["家居", "测试饮具"], requiredFeatures: ["杯盖"], markets: ["china"],
@@ -4041,6 +4047,11 @@ test("069 钩子仓储读写完整标注，筛选和计数随编辑、软删除�
     const patch = { languages: [], revealAtMs: null };
     assert.deepEqual(await repo.updateHook(hook.id, patch), { ...hook, ...patch });
     assert.deepEqual(await repo.hookCounts(filters), {});
+    const tagged = await repo.updateHook(hook.id, { speechMode: "none", languages: ["en"] });
+    const lang = { language: "ko", productCategory: "测试饮具" };
+    assert.deepEqual(await repo.listHooks("all", null, 50, lang), [tagged]);
+    assert.deepEqual(await repo.hookCounts(lang), { [hook.categoryCode]: 1 });
+    assert.deepEqual(await repo.hookCounts({ ...lang, speechMode: "on_camera" }), {});
     await repo.deleteHook(hook.id);
     assert.deepEqual(await repo.hookCounts({ productCategory: "测试饮具" }), {});
   });

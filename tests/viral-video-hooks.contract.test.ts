@@ -241,6 +241,39 @@ test("钩子标签每项最多 64 字、每组最多 32 项，去空白后按首
   }
 });
 
+test("语言筛选和分类计数始终包含无口播钩子，未标语言的口播不匹配", async t => {
+  const { app } = setup();
+  t.after(() => app.dispose());
+  const silent = builtinHooks.filter(hook => hook.speechMode === "none");
+  const zh = (await app.request("GET", path + "?language=zh-Hans")).body.data;
+  assert.deepEqual(zh.items.map(h => h.id), builtinHooks.map(h => h.id));
+  const ko = (await app.request("GET", path + "?language=ko")).body.data;
+  assert.deepEqual(ko.items.map(h => h.id), silent.map(h => h.id));
+  for (const page of [zh, ko]) {
+    for (const category of page.categories) {
+      assert.equal(category.count, page.items.filter(h => h.categoryCode === category.code).length);
+    }
+  }
+  const create = async (speechMode: string, languages: string[]) => {
+    const result = await app.request("POST", path, { body: {
+      ...externalHook, productCategories: ["测试配件"], speechMode, languages,
+    } });
+    assert.equal(result.status, 201);
+    return result.body.data.id;
+  };
+  const tagged = await create("none", ["en"]);
+  await create("voiceover", []);
+  await create("on_camera", ["en"]);
+  const query = new URLSearchParams({ language: "ko", productCategory: "测试配件" });
+  const page = (await app.request("GET", path + "?" + query)).body.data;
+  assert.deepEqual(page.items.map(h => h.id), [tagged]);
+  assert.deepEqual(page.categories.filter(c => c.count).map(c => [c.code, c.count]), [["sensory_impact", 1]]);
+  query.set("speechMode", "voiceover");
+  const spoken = (await app.request("GET", path + "?" + query)).body.data;
+  assert.deepEqual(spoken.items, []);
+  assert.ok(spoken.categories.every(c => c.count === 0));
+});
+
 test("语言、品类、口播和比例可组合筛选，分类计数不受当前分类和分页影响", async t => {
   const { app } = setup();
   t.after(() => app.dispose());
