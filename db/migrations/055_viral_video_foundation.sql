@@ -7,6 +7,7 @@ ALTER TABLE suite_workbench.suite_pipeline_runs
     'base_refining', 'structure_planning', 'category_prompting', 'image_generating',
     'replica_analyzing', 'aplus_planning', 'awaiting_confirmation', 'viral_scripting', 'video_generating', 'done'
   ));
+-- Defer validation of existing rows (including newer stages) to 068 on replay.
 ALTER TABLE prompt_library.prompt_templates
   DROP CONSTRAINT IF EXISTS prompt_templates_stage_check,
   ADD CONSTRAINT prompt_templates_stage_check CHECK (stage IN (
@@ -14,7 +15,7 @@ ALTER TABLE prompt_library.prompt_templates
     'listing_copy', 'replica_prompt', 'product_onboarding', 'aplus_plan', 'aplus_module_rule',
     'aplus_image', 'aplus_ai_write',
     'viral_video_script', 'viral_video_type_rule', 'viral_video_ai_write', 'viral_video_creator_prompt'
-  ));
+  )) NOT VALID;
 ALTER TABLE prompt_library.prompt_template_versions
   DROP CONSTRAINT IF EXISTS prompt_template_versions_stage_check,
   ADD CONSTRAINT prompt_template_versions_stage_check CHECK (stage IN (
@@ -22,7 +23,7 @@ ALTER TABLE prompt_library.prompt_template_versions
     'listing_copy', 'replica_prompt', 'product_onboarding', 'aplus_plan', 'aplus_module_rule',
     'aplus_image', 'aplus_ai_write',
     'viral_video_script', 'viral_video_type_rule', 'viral_video_ai_write', 'viral_video_creator_prompt'
-  ));
+  )) NOT VALID;
 
 CREATE TABLE IF NOT EXISTS suite_workbench.viral_video_batches (
   suite_id uuid PRIMARY KEY REFERENCES suite_workbench.suites ON DELETE CASCADE,

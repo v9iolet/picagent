@@ -218,6 +218,9 @@ export async function exerciseStudioIsolation(pool?: Pool) {
       await hidden("POST", "/api/aplus/ai-write", { suiteId: other.id });
       await hidden("POST", "/api/listing-copies", { sourceSuiteId: other.id });
       await hidden("POST", "/api/suite-tasks/" + own.taskId + "/generation", { editSourceVersionId: other.versionId });
+      await hidden("POST", "/api/tasks/" + other.taskId + "/generate", { redrawMode: "from_original" }, "INVALID_SUITE_TASK");
+      await hidden("POST", "/api/tasks/" + other.taskId + "/generate", { repairPreset: "invalid" }, "INVALID_SUITE_TASK");
+      await hidden("POST", "/api/tasks/" + own.taskId + "/generate", { editSourceVersionId: other.versionId, redrawMode: "from_original" });
       await hidden("PATCH", "/api/viral-video/" + own.videoSuite + "/tasks/" + own.videoTask + "/current-version", { versionId: other.videoVersion });
       const editPath = "/api/image-editor/sessions/" + own.taskId;
       const source = { sourceCardId: own.taskId, sourceVersionId: own.versionId, parentVersionId: own.versionId };

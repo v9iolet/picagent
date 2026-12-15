@@ -79,6 +79,11 @@ fields:
     label: "分组数量配置（JSON 字符串）"
     type: textarea
     required: false
+  - key: product_domain
+    label: "商品品类偏好"
+    type: select
+    options: ["auto", "electronics", "beauty", "apparel", "food", "furniture", "household", "seafood"]
+    required: false
   - key: visual_style
     label: "视觉风格"
     type: text
@@ -107,6 +112,12 @@ fields:
 
 提供 `selling_point_layouts` 时，可参考其构图差异规划卖点图组的展示节奏；版式不提供商品事实，也不改变分组数量约束，具体版式由第二阶段落实到单卡。
 
+### 品类与整套配色
+
+`product_domain` 为手选品类时遵循该选择。为 auto 或未提供时，结合商品原图和已确认资料在 `detectedDomain` 中给出 code、0 到 1 的 confidence 和简短依据 reason。可选编码为 electronics（3C数码）、beauty（美妆个护）、apparel（服饰鞋包）、food（食品饮料）、furniture（家具家装）、household（百货杯壶）、seafood（生鲜海产），不适用时用 general。品类判断不提供新商品事实。
+
+在 `stylePalette` 中建议与风格卡一致的主色 primary、辅色 secondary、底色 background，可附强调色 accent 与字体气质 typographyTone。颜色均用 #RRGGBB。色板只指导视觉设计，不改变实物颜色或平台主图背景。
+
 ### 商品视角识别与物理拓扑锚点
 
 1. 先按输入原图顺序与标识核对全部 1–6 张附图。`index` 从 1 开始，对应附图顺序，`id` 是该图的 UUID。在 `productTopology.imageRoles` 中逐图写出 `imageId`（原样复制 id）、`view`（视角和可见部件）与布尔值 `isHeroCandidate`。干净、完整的正面或前侧主体图标为 true，纯背面图、纯包装盒图和纯局部微距图标为 false。
@@ -131,7 +142,7 @@ main_image_background 为 pure_white_required 时，主图必须是 RGB 255 纯�
 严格按以下规则返回：
 
 1. JSON 根对象就是计划对象。禁止包在 `suite_structure_plan`、`data`、`result` 或任何其他外层字段中。
-2. 根对象必须包含 `schemaVersion`、`status`、`mainAllocation`、`detailImageCount`、`categoryAllocations`、`globalStyleCard` 这 6 个字段，另允许可选字段 `productTopology`，字段名和大小写必须完全一致。
+2. 根对象必须包含 `schemaVersion`、`status`、`mainAllocation`、`detailImageCount`、`categoryAllocations`、`globalStyleCard` 这 6 个字段，另允许可选字段 `productTopology`、`detectedDomain` 和 `stylePalette`，字段名和大小写必须完全一致。
 3. `categoryAllocations` 必须为每个 `selected_detail_categories` 中的类别各返回一行，不能省略任何已勾选类别；不得返回未勾选类别。
 4. `sourceImageIds` 只能使用输入中的图片 ID；`factRefs` 只能使用冻结 Chunk ID 或固定引用 `human_supplement`（当 `human_supplement` 或 `emphasis_requirements` 任一有值时）。没有可引用事实时返回空数组，不能编造 ID。
 5. 未传 category_groups 且没有可靠事实时仍须返回完整根对象：`status` 为 `NEEDS_HUMAN_INPUT`，相关主图或类别写入 `missingFacts`；不要省略类别或改写成其他结构。
@@ -201,6 +212,24 @@ main_image_background 为 pure_white_required 时，主图必须是 RGB 255 纯�
     "mainAllocation": { "type": "object", "additionalProperties": false, "required": ["category", "count", "reason", "sourceImageIds", "factRefs", "missingFacts"], "properties": { "category": { "const": "main" }, "count": { "type": "integer", "minimum": 0 }, "reason": { "type": "string" }, "sourceImageIds": { "type": "array", "items": { "type": "string" } }, "factRefs": { "type": "array", "items": { "type": "string" } }, "missingFacts": { "type": "array", "items": { "type": "string" } } } },
     "detailImageCount": { "type": "integer", "minimum": 0 },
     "categoryAllocations": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["category", "requirement", "count", "reason", "sourceImageIds", "factRefs", "missingFacts"], "properties": { "category": { "type": "string" }, "requirement": { "enum": ["required", "optional"] }, "count": { "type": "integer", "minimum": 0 }, "reason": { "type": "string" }, "sourceImageIds": { "type": "array", "items": { "type": "string" } }, "factRefs": { "type": "array", "items": { "type": "string" } }, "missingFacts": { "type": "array", "items": { "type": "string" } } } } },
+    "detectedDomain": {
+      "type": "object", "additionalProperties": false, "required": ["code", "confidence", "reason"],
+      "properties": {
+        "code": { "enum": ["electronics", "beauty", "apparel", "food", "furniture", "household", "seafood", "general"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "reason": { "type": "string", "minLength": 1 }
+      }
+    },
+    "stylePalette": {
+      "type": "object", "additionalProperties": false, "required": ["primary", "secondary", "background"],
+      "properties": {
+        "primary": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "secondary": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "background": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "accent": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "typographyTone": { "type": "string", "maxLength": 60 }
+      }
+    },
     "productTopology": {
       "type": "object",
       "additionalProperties": false,

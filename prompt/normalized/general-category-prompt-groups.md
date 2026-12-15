@@ -87,6 +87,14 @@ fields:
     label: "主图背景规范"
     type: text
     required: false
+  - key: domain_visual_rules
+    label: "命中品类的视觉规则"
+    type: textarea
+    required: false
+  - key: style_palette
+    label: "整套统一色板（JSON 字符串）"
+    type: textarea
+    required: false
   - key: visual_style
     label: "视觉风格"
     type: text
@@ -110,6 +118,8 @@ fields:
 按附图从 1 开始的 index 核对 ID，只从 reference_image_ids 选图，referenceImageIds[0] 放主展示视角，material_detail 优先目标细节图。主图默认只选一张，其余镜头按需补一张关联视角，复杂连接最多三张，不重复。依据 product_topology 和参考图保持部件位置与数量真实，不编造不可见连接，有 conditional_topology_rules 时按其中与本镜头相关的规则构图。
 
 ### 商业排版与卖点图版式
+
+将 `domain_visual_rules` 中适合本镜头的视觉规则落实到构图和细节，规则不提供商品事实，不改变类别、平台和版式要求。按 `style_palette` 的 primary、secondary、background 和可选 accent、typographyTone 统一非商品区域配色及字体气质，颜色编码只作设计参考，不印在图上。平台纯白主图和实物原色优先。
 
 有 `visual_style` 时，在全局风格卡的品牌基调下融入该风格。背景明暗色阶、景别、机位、光线方向和明暗反差必须按各图职责明显区分，避免重复的灰白平光摆拍；每张卡 `prompt` 应精炼聚焦正向视觉画面、光影与商业版式（建议 150–260 英文词或 200–350 中文字符），不要堆砌冗长商品参数清单。
 

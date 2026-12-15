@@ -7,6 +7,7 @@ import { runWithRequestActor, runWithOwnerUserId } from "@picagent/core/auth/req
 import { createModelChannelNetwork } from "@picagent/core/providers/model-channel-network";
 import { exerciseAdminUsers } from "./admin-users-contract.js";
 import { exerciseWorkspaceIsolation } from "./workspace-isolation-fixture.js";
+import { SUITE_DOMAINS } from "@picagent/shared/suite-domains";
 import { VIRAL_TYPES, VIRAL_SHORT_DRAMA_TYPES, isViralLeafType } from "@picagent/shared/viral-video";
 import { exerciseViralBatch } from "./viral-video-repository.js";
 import { PostgresViralVideoRepository } from "@picagent/core/repositories/postgres-viral-video-repository";
@@ -2157,6 +2158,7 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
     const aplusCodes = ["aplus.ai-write", "aplus.image", "aplus.plan", ...APLUS_MODULES.map(({ code }) => `aplus.module.${code}`)].sort();
     const editorCodes = ["image-editor.add_text", "image-editor.change_text", "image-editor.erase", "image-editor.outpaint", "image-editor.re_edit", "image-editor.redraw", "image-editor.restore_product"];
 
+    const suiteCodes = ["suite.ai-write", ...SUITE_DOMAINS.map(({ code }) => "suite.domain." + code)].sort();
     const viralCodes = [
       "viral-video.ai-write", "viral-video.creator-prompt", "viral-video.script-plan",
       ...Object.keys({ ...VIRAL_TYPES, ...VIRAL_SHORT_DRAMA_TYPES }).filter(isViralLeafType).map(type => "viral-video.rule." + type),
@@ -2166,7 +2168,7 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
     const initialPublished = await prompts.listPublished();
     assert.deepEqual(
       initialPublished.map((item) => item.code).sort(),
-      [...aplusCodes, ...editorCodes, "product.onboarding", "replica.compose", "replica.high", ...viralCodes],
+      [...aplusCodes, ...editorCodes, "product.onboarding", "replica.compose", "replica.high", ...suiteCodes, ...viralCodes],
     );
     assert.equal(initialPublished.find((i) => i.code === "replica.compose")?.versionNo, 2);
     assert.equal(initialPublished.find((i) => i.code === "replica.high")?.versionNo, 2);
@@ -2219,18 +2221,19 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
         "product.onboarding",
         "replica.compose",
         "replica.high",
+        ...suiteCodes,
         ...viralCodes,
       ],
     );
 
     // Library repository filters published vs retired vs all accurately with usedBy
     const libPublished = await library.listResources({ resourceType: "prompt_template", status: "published", pageSize: 100 });
-    assert.equal(libPublished.items.length, 7 + aplusCodes.length + editorCodes.length + viralCodes.length);
+    assert.equal(libPublished.items.length, 7 + aplusCodes.length + editorCodes.length + suiteCodes.length + viralCodes.length);
     assert.ok(libPublished.items.every((item) => (item.usedBy?.length ?? 0) > 0));
     const libRetired = await library.listResources({ resourceType: "prompt_template", status: "retired", pageSize: 100 });
     assert.equal(libRetired.items.length, 13); // 10 reverse + 2 plan + 1 repair
     const libAll = await library.listResources({ resourceType: "prompt_template", pageSize: 100 });
-    assert.equal(libAll.items.length, 20 + aplusCodes.length + editorCodes.length + viralCodes.length);
+    assert.equal(libAll.items.length, 20 + aplusCodes.length + editorCodes.length + suiteCodes.length + viralCodes.length);
 
     // 3. Active template copy -> edit draft -> draft filtering -> publish flow works end-to-end in PG
     const baseRefine = activeAfterImport.find((i) => i.code === "general.base_refine")!;
@@ -2300,6 +2303,7 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
         "product.onboarding",
         "replica.compose",
         "replica.high",
+        ...suiteCodes,
         ...viralCodes,
       ],
     );
@@ -3951,6 +3955,38 @@ test("056 publishes the 16 normalized viral video templates byte-for-byte and pr
     assert.equal(await prompts.getPublishedVersion(rule.templateVersionId, rule.stage), null);
     for (const record of records) {
       assert.equal((await prompts.listVersions(record.templateId)).length, record === script ? 2 : 1);
+    }
+  });
+});
+
+test("068 publishes eight exact suite templates and preserves edits and retirements across replay", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const prompts = new PostgresPromptRepository(pool);
+    const records = [];
+    assert.equal((await prompts.listPublished("suite_domain_rule")).length, 7);
+    assert.equal((await prompts.listPublished("suite_ai_write")).length, 1);
+    for (const name of ["suite-ai-write", ...SUITE_DOMAINS.map(({ code }) => "suite-domain-rule-" + code)]) {
+      const path = "prompt/normalized/" + name + ".md";
+      const record = parseNormalizedPromptMarkdown(await readFile(workspacePath(path), "utf8"), path);
+      const usedBy = record.stage === "suite_ai_write" ? ["套图·AI 帮写"] : ["套图·品类视觉规则"];
+      assert.deepEqual(await prompts.getPublishedVersion(record.templateVersionId, record.stage),
+        { ...record, versionNo: 1, status: "published", usedBy });
+      records.push(record);
+    }
+    const [writer, rule] = records;
+    const draft = await prompts.copyVersion(rule.templateVersionId);
+    assert.ok(draft);
+    const body = rule.body + "\n保留这条自定义视觉要求。";
+    await prompts.updateDraft(draft.templateVersionId, { body });
+    await prompts.publishVersion(draft.templateVersionId);
+    await prompts.retireVersion(writer.templateVersionId);
+    await pool.query(await readFile(workspacePath("db/migrations/068_suite_modular_templates.sql"), "utf8"));
+    await runMigrations(pool);
+    assert.equal((await prompts.getPublishedVersion(draft.templateVersionId, rule.stage))?.body, body);
+    assert.deepEqual(await prompts.listPublished(writer.stage), []);
+    assert.equal((await prompts.getVersion(writer.templateVersionId))?.status, "retired");
+    for (const record of records) {
+      assert.equal((await prompts.listVersions(record.templateId)).length, record === rule ? 2 : 1);
     }
   });
 });

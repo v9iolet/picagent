@@ -4,6 +4,7 @@ import { nonEmptyStringSchema } from "./validation.js";
 export const PROMPT_STAGES = [
   "base_refine", "plan", "structure_plan", "category_prompt", "task_image",
   "reverse_prompt", "listing_copy", "replica_prompt", "product_onboarding",
+  "suite_domain_rule", "suite_ai_write",
   "aplus_plan", "aplus_module_rule", "aplus_image", "aplus_ai_write",
   "viral_video_script", "viral_video_type_rule", "viral_video_ai_write", "viral_video_creator_prompt",
 ] as const;

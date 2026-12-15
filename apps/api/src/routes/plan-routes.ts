@@ -73,7 +73,10 @@ export function registerPlanRoutes(app: FastifyInstance, {
     const validationError = validateStructureOutput(candidate, { ...latest.dynamicInput, selected_detail_categories: selectedCategories, category_requirements: categoryRequirements }, latest.inputImageIds, [...latest.chunks.map((chunk) => chunk.sourceChunkId), ...supplementRef]);
     if (validationError) return fail("STRUCTURE_PLAN_INVALID", 409);
     if (candidate.status !== "READY_FOR_REVIEW" || candidate.mainAllocation.missingFacts.length > 0 || candidate.categoryAllocations.some((row) => row.count > 0 && row.missingFacts.length > 0)) return fail("STRUCTURE_PLAN_NEEDS_INPUT", 409);
+    // A review may change allocations and the style prefix, never the resolved rule or batch palette.
     const { schemaVersion: _schemaVersion, ...confirmedStructure } = candidate;
+    const { detectedDomain, domainCode, domainRuleVersionId, styleSpec, stylePalette } = latest.structure;
+    Object.assign(confirmedStructure, { detectedDomain, domainCode, domainRuleVersionId, styleSpec, stylePalette });
     const next: PlanSnapshot = { ...latest, id: randomUUID(), revisionNumber: latest.revisionNumber + 1, revisionKind: "human", parentSnapshotId: latest.id, confirmationStatus: "confirmed", confirmationMode: "human", confirmedAt: new Date().toISOString(), structure: confirmedStructure, createdAt: new Date().toISOString() };
     return ok(planSnapshotView(await appendConfirmedSnapshot(next)));
   }));

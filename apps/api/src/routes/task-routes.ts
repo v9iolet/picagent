@@ -14,6 +14,7 @@ import { fail } from "@picagent/core/api-errors";
 import { ok, asRecord } from "@picagent/core/api-response";
 import { isProductImageResource, isStoredProductImageReference } from "@picagent/core/library-reference-policy";
 import { createHash } from "node:crypto";
+import { resolveSuiteRepairPreset } from "@picagent/shared/suite-repair-presets";
 import { ADDITIONAL_PROMPT_MAX_LENGTH } from "@picagent/shared/workbench-delivery";
 import type { TaskRepository, SuiteTask } from "@picagent/core/types";
 import type { FastifyInstance } from "fastify";
@@ -224,7 +225,7 @@ export function registerTaskRoutes(app: FastifyInstance, {
     catch (error) { return fail(error instanceof Error ? error.message : "TASK_INVALID_SOURCE", 409); }
   }));
 
-  app.post("/api/suite-tasks/:taskId/generation", keyed(schemas.taskGenerationSchema.nullish(), "APLUS_INVALID_ADDITIONAL_PROMPT"), respondKeyed(async ({ params, idempotencyKey, body: requestBody }) => {
+  const generateTask = respondKeyed(async ({ params, idempotencyKey, body: requestBody }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const task = await deps.taskRepository.getTask(params.taskId);
     if (!task || task.status === "archived") return fail("INVALID_SUITE_TASK", 404);
@@ -235,31 +236,45 @@ export function registerTaskRoutes(app: FastifyInstance, {
       return fail("APLUS_INVALID_ADDITIONAL_PROMPT", 400);
     }
     const additionalPrompt = typeof rawAdditionalPrompt === "string" ? rawAdditionalPrompt.trim() : "";
-    const promptSuffix = additionalPrompt ? `\n\n单卡人工补充：${additionalPrompt}` : "";
-    if (typeof body.editSourceVersionId === "string") {
-      try {
-        const { versions } = await deps.taskRepository.listTaskVersions(task.id);
-        const version = versions.find((item) => item.id === body.editSourceVersionId);
-        if (!version) return fail("TASK_CURRENT_VERSION_NOT_FOUND", workspaceOwnerId() ? 404 : 409);
-        const result = await createTaskBatch(task.suiteId, [task], "single", idempotencyKey, undefined, {}, { version, versions, promptSuffix });
-        return ok({ batchId: result.batch.id, status: result.batch.status }, result.duplicate ? 200 : 202);
-      } catch (error) { return fail(error instanceof Error ? error.message : "TASK_INVALID_SOURCE", 409); }
-    }
-    const singleTaskPrompt = typeof body.promptDraft === "string" ? body.promptDraft : undefined;
-    const prompt = (singleTaskPrompt ?? task.promptDraft) + promptSuffix;
-    const generationTask = prompt === task.promptDraft ? task
-      : { ...task, promptDraft: prompt, promptSha256: createHash("sha256").update(prompt).digest("hex") };
+    const preset = resolveSuiteRepairPreset(body.repairPreset);
+    const redrawMode = body.redrawMode === "from_original" || body.redrawMode === "from_current" ? body.redrawMode : undefined;
+    if ((redrawMode || preset) && task.originKind !== "suite_plan") return fail("INVALID_REQUEST_BODY", 400);
+    const instructions = [preset?.promptDirective, additionalPrompt].filter(Boolean).join("\n");
+    const promptSuffix = instructions ? `\n\n单卡人工补充：${instructions}` : "";
     try {
       const history = await deps.taskRepository.listTaskVersions(task.id);
+      if (typeof body.editSourceVersionId === "string") {
+        const version = history.versions.find(item => item.id === body.editSourceVersionId);
+        if (!version) return fail("TASK_CURRENT_VERSION_NOT_FOUND", workspaceOwnerId() ? 404 : 409);
+        if (redrawMode === "from_current" && !version.isCurrent) return fail("TASK_CURRENT_VERSION_NOT_FOUND", 409);
+        if (!redrawMode) {
+          const result = await createTaskBatch(task.suiteId, [task], "single", idempotencyKey, {
+            editSource: { version, versions: history.versions, promptSuffix }, repairPreset: preset?.id,
+          });
+          return ok({ batchId: result.batch.id, status: result.batch.status }, result.duplicate ? 200 : 202);
+        }
+      }
+      const singleTaskPrompt = typeof body.promptDraft === "string" ? body.promptDraft : undefined;
+      const prompt = (singleTaskPrompt ?? task.promptDraft) + promptSuffix;
+      const generationTask = prompt === task.promptDraft ? task
+        : { ...task, promptDraft: prompt, promptSha256: createHash("sha256").update(prompt).digest("hex") };
       const currentVersion = history.versions.find((version) => version.isCurrent);
       const currentAttempt = history.attempts.find((attempt) => attempt.id === currentVersion?.attemptId);
       const sourceUnchanged = (currentAttempt?.contextSnapshot.sourceRevision ?? 0) === (task.sourceRevision ?? 0);
-      const useCurrentVersionAsSource = task.originKind !== "replica" && task.originKind !== "aplus" && currentVersion && sourceUnchanged;
-      const result = await createTaskBatch(task.suiteId, [generationTask], "single", idempotencyKey, undefined, useCurrentVersionAsSource ? { [task.id]: currentVersion.id } : {}, undefined, singleTaskPrompt);
+      const useCurrentVersionAsSource = redrawMode !== "from_original" && task.originKind !== "replica" &&
+        task.originKind !== "aplus" && currentVersion && sourceUnchanged;
+      if (redrawMode === "from_current" && !useCurrentVersionAsSource) return fail("TASK_CURRENT_VERSION_NOT_FOUND", 409);
+      const result = await createTaskBatch(task.suiteId, [generationTask], "single", idempotencyKey, {
+        currentVersionId: useCurrentVersionAsSource ? currentVersion.id : undefined,
+        singleTaskPrompt, redrawMode, repairPreset: preset?.id,
+      });
       return ok({ batchId: result.batch.id, status: result.batch.status }, result.duplicate ? 200 : 202);
     }
     catch (error) { return fail(error instanceof Error ? error.message : "TASK_INVALID_SOURCE", 409); }
-  }));
+  });
+  for (const path of ["/api/suite-tasks/:taskId/generation", "/api/tasks/:taskId/generate"]) {
+    app.post(path, keyed(schemas.taskGenerationSchema.nullish(), { additionalPrompt: "APLUS_INVALID_ADDITIONAL_PROMPT" }), generateTask);
+  }
 
   app.post("/api/generation-attempts/:attemptId/retry", keyed(), respondKeyed(async ({ params, idempotencyKey }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
@@ -269,7 +284,7 @@ export function registerTaskRoutes(app: FastifyInstance, {
     const slot = await deps.taskRepository.getSlot(failed.slotId); if (!slot) return fail("INVALID_TASK_BATCH", 404);
     const task = await deps.taskRepository.getTask(slot.taskId); if (!task || !await deps.repository.getSuite(task.suiteId)) return fail("INVALID_SUITE_TASK", 404);
     if (failed.status !== "failed") return fail("INVALID_TASK_ATTEMPT", 409);
-    try { const result = await createTaskBatch(task.suiteId, [task], "retry", idempotencyKey, failed); return ok({ batchId: result.batch.id, status: result.batch.status }, result.duplicate ? 200 : 202); }
+    try { const result = await createTaskBatch(task.suiteId, [task], "retry", idempotencyKey, { failedAttempt: failed }); return ok({ batchId: result.batch.id, status: result.batch.status }, result.duplicate ? 200 : 202); }
     catch (error) { return fail(error instanceof Error ? error.message : "TASK_INVALID_SOURCE", 409); }
   }));
 

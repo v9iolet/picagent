@@ -9,6 +9,7 @@ import type {
   ProductCardSummary,
   ProductCardSupplierImage,
 } from "@picagent/shared/product-card";
+import type { SuiteVisualSnapshot } from "@picagent/shared/suite-domains";
 import type { PromptStage } from "./prompt-library.js";
 
 export type SuiteStatus = "draft" | "in_progress";
@@ -396,7 +397,7 @@ export interface ProductTopology {
   imageRoles: ProductTopologyImageRole[];
   structuralAnchors: Array<string | { text: string; imageIds?: string[] }>;
 }
-export interface StructurePlanV2 {
+export interface StructurePlanV2 extends SuiteVisualSnapshot {
   productTopology?: ProductTopology;
   status: "READY_FOR_REVIEW" | "NEEDS_HUMAN_INPUT";
   mainAllocation: MainStructureAllocation;
