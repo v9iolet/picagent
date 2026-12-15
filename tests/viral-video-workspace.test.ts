@@ -1,9 +1,52 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { defaultHookMetadata, formatHookDuration } from "@picagent/shared/viral-video-hooks";
 import type { ViralBatchState, ViralVersion } from "@picagent/web/api/viral-video.ts";
+import { readHookMetadata, suggestedHookFilters } from "@picagent/web/features/viral-video/hooks/hook-metadata.ts";
 import { createVideoDraftStore } from "@picagent/web/features/viral-video/viral-video-draft-store.ts";
 import { videoInterval, videoKeys } from "@picagent/web/features/viral-video/viral-video-queries.ts";
 import { createQueryClient, switchQueryScope } from "@picagent/web/lib/query.ts";
+
+test("钩子建议只按实际语言或无口播筛选，时长保留一位小数", () => {
+  assert.deepEqual(suggestedHookFilters(), {});
+  assert.deepEqual(suggestedHookFilters("zh-Hans"), { language: "zh-Hans" });
+  assert.deepEqual(suggestedHookFilters("pure_music"), { speechMode: "none" });
+  assert.equal(formatHookDuration(5), "5.0s");
+  assert.equal(formatHookDuration(4.86), "4.9s");
+});
+
+test("管理钩子时保留原有标签，区分未标注和第零秒，可清空所有标注", () => {
+  const original = { ...defaultHookMetadata(), techniques: ["侧光，推近"], markets: ["china"], revealAtMs: 500 };
+  const data = new FormData();
+  data.set("speechMode", "none");
+  data.set("aspectRatio", "9:16");
+  data.set("techniques", "侧光，推近");
+  data.set("productCategories", " 饮具、厨具,饮具， ");
+  data.set("revealAt", "0");
+  assert.deepEqual(readHookMetadata(data, original), {
+    ...defaultHookMetadata(), techniques: ["侧光，推近"], productCategories: ["饮具", "厨具"], revealAtMs: 0,
+  });
+  data.set("productCategories", "长".repeat(65));
+  assert.throws(() => readHookMetadata(data, original), /64 字/);
+  data.set("productCategories", "");
+  data.set("techniques", "");
+  data.set("revealAt", "");
+  assert.deepEqual(readHookMetadata(data, original), defaultHookMetadata());
+});
+
+test("揭晓时刻去除首尾空白，非法数值单独提示", () => {
+  const data = new FormData();
+  data.set("speechMode", "none");
+  data.set("aspectRatio", "9:16");
+  data.set("revealAt", "  \t ");
+  assert.equal(readHookMetadata(data).revealAtMs, null);
+  data.set("revealAt", " 1.001 ");
+  assert.equal(readHookMetadata(data).revealAtMs, 1001);
+  for (const invalid of ["-1", "abc", "0.0001"]) {
+    data.set("revealAt", invalid);
+    assert.throws(() => readHookMetadata(data), /揭晓时刻.*非负秒数.*3 位小数/);
+  }
+});
 
 test("爆款视频编剧、排队或渲染时轮询，所有版本结束后停止", () => {
   const interval = (status: string, ...versions: ViralVersion["status"][]) => videoInterval({

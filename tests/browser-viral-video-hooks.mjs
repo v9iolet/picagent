@@ -13,12 +13,15 @@ import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) => {
   const viralVideoRepository = new MemoryViralVideoRepository();
   const [base] = await viralVideoRepository.listHooks("all", null, 1);
-  for (let i = 1; i <= 20; i++) {
+  for (let i = 1; i <= 27; i++) {
     await viralVideoRepository.createHook({
       ...base,
       id: randomUUID(),
       name: "跨页钩子" + i,
       categoryCode: "talking_hook",
+      languages: ["en"],
+      speechMode: "voiceover",
+      productCategories: ["饮具"],
       sortOrder: 100 + i,
     });
   }
@@ -89,6 +92,9 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   await choose("跨页钩子20");
   assert.equal(await dialog.getByLabel("名称", { exact: true }).inputValue(), "跨页钩子20");
   assert.ok(await dialog.getByLabel("名称", { exact: true }).isDisabled());
+  await dialog.getByText("钩子标注（选填）").click();
+  assert.ok(await dialog.getByLabel("适用品类").isDisabled());
+  assert.ok(await dialog.getByRole("checkbox", { name: "英语" }).isDisabled());
   assert.equal(await dialog.getByRole("button", { name: "删除钩子" }).count(), 0);
   await choose("新增钩子");
   await dialog
@@ -126,10 +132,31 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   await choose("外部公网 HTTPS 链接", "视频来源");
   await dialog.getByLabel("视频链接", { exact: true }).fill(mediaUrl);
   await dialog.getByLabel("时长（秒）").fill("3.3333333333333335");
+  await dialog.getByText("钩子标注（选填）").click();
+  await choose("出镜口播", "口播模式");
+  await choose("1:1", "画面比例");
+  await dialog.getByLabel("适用品类").fill("饮具，厨具");
+  await dialog.getByLabel("手法标签").fill("反转、遮挡");
+  await dialog.getByLabel("所需商品特征").fill("透明");
+  await dialog.getByRole("checkbox", { name: "中文" }).check();
+  await dialog.getByRole("checkbox", { name: "中国" }).check();
+  await dialog.getByRole("checkbox", { name: "产品演示" }).check();
+  const reveal = dialog.getByLabel("揭晓时刻（秒）");
+  await reveal.fill("16");
+  await dialog.getByText("钩子标注（选填）").click();
+  assert.ok(await reveal.isHidden());
+  await btn("保存钩子").click();
+  assert.ok(await reveal.isVisible());
+  assert.ok(await reveal.evaluate(input => input === document.activeElement && input.validity.rangeOverflow));
+  await reveal.fill("4");
+  await btn("保存钩子").click();
+  await dialog.getByRole("alert").filter({ hasText: "揭晓时刻不能超过钩子视频时长" }).waitFor();
+  await reveal.fill("1.235");
   await btn("保存钩子").click();
   const card = panel.getByRole("article").filter({ hasText: "浏览器测试钩子" });
   const player = card.locator("video");
   await card.getByText("3.3s", { exact: true }).waitFor();
+  await card.getByText("出镜口播", { exact: true }).waitFor();
   assert.equal(await btn("全部").getAttribute("aria-pressed"), "true");
   const element = await player.elementHandle();
   await card.hover();
@@ -149,6 +176,50 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   await field.getByRole("button", { name: "预览浏览器测试钩子" }).click();
   await page.waitForFunction(v => v.paused, element);
   assert.equal(await dialog.locator("video").evaluate((v) => v.muted), false);
+  for (const text of ["跟拍商品亮相。", "饮具、厨具", "反转、遮挡", "1.235 秒", "出镜口播 · 中文"])
+    await dialog.getByText(text, { exact: true }).waitFor();
+  await btn("关闭").click();
+  await page.getByRole("switch").uncheck();
+  const filter = async (label, name) => {
+    await panel.getByRole("combobox", { name: label }).click();
+    await page.getByRole("option", { name, exact: true }).click();
+  };
+  await filter("钩子语言", "英语");
+  await filter("口播模式", "画外音");
+  await panel.getByLabel("适用品类").fill("饮具");
+  await btn("情绪口播").click();
+  const more = page.waitForRequest(request => {
+    const url = new URL(request.url());
+    return url.pathname === "/api/viral-video/hooks" && url.searchParams.has("cursor");
+  });
+  await btn("加载更多").click();
+  const params = new URL((await more).url()).searchParams;
+  assert.deepEqual([params.get("category"), params.get("language"), params.get("speechMode"), params.get("productCategory")],
+    ["talking_hook", "en", "voiceover", "饮具"]);
+  await panel.getByText("跨页钩子27", { exact: true }).waitFor();
+  assert.equal(await panel.getByRole("article").count(), 27);
+  await panel.getByLabel("适用品类").fill("厨具");
+  await panel.getByText(/暂无符合条件/).waitFor();
+  await filter("钩子语言", "中文");
+  await filter("口播模式", "出镜口播");
+  await btn("全部").click();
+  await card.waitFor();
+  assert.equal(await panel.getByRole("article").count(), 1);
+  assert.equal(await card.getAttribute("data-selected"), "true");
+  await btn("清空筛选").click();
+  await btn("加载更多").waitFor();
+  await btn("＋ 管理/新增钩子").click();
+  await choose("浏览器测试钩子");
+  await dialog.getByText("钩子标注（选填）").click();
+  assert.equal(await dialog.getByLabel("画面比例").innerText(), "1:1");
+  assert.equal(await dialog.getByLabel("所需商品特征").inputValue(), "透明");
+  for (const name of ["中文", "中国", "产品演示"])
+    assert.ok(await dialog.getByRole("checkbox", { name }).isChecked());
+  await reveal.fill("");
+  await dialog.getByLabel("适用品类").fill("");
+  await btn("保存钩子").click();
+  await field.getByRole("button", { name: "预览浏览器测试钩子" }).click();
+  await dialog.getByText("未标注", { exact: true }).nth(1).waitFor();
   await btn("关闭").click();
   await btn("＋ 管理/新增钩子").click();
   await choose("浏览器测试钩子");
@@ -175,6 +246,7 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
     assert.equal(created.status, 201);
   }
   await btn("质感特写").click();
+  await panel.getByRole("article").filter({ hasText: "同源预览甲" }).getByText("4.0s", { exact: true }).waitFor();
   await btn("预览同源预览甲").click();
   const firstPlayer = await dialog.locator("video").elementHandle();
   await btn("下一条").click();

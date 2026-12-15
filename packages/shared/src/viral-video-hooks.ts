@@ -68,5 +68,5 @@ export interface HookPage {
 }
 
 export function formatHookDuration(seconds: number) {
-  return `${Number(seconds.toFixed(1))}s`;
+  return `${seconds.toFixed(1)}s`;
 }

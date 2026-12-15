@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import type { CreatorMarket } from "@picagent/shared/viral-video-creators";
-import type { HookFilter, HookView } from "@picagent/shared/viral-video-hooks";
+import type { HookFilter, HookMetadataFilters, HookView } from "@picagent/shared/viral-video-hooks";
 import { inFlight, viralVideoApi, type ViralBatchState } from "../../api/viral-video";
 import { listCreators } from "../../api/viral-video-creators";
 import { hookApi } from "../../api/viral-video-hooks";
@@ -52,13 +52,13 @@ export function useCreators(library: Library, market?: CreatorMarket, enabled = 
   });
 }
 
-export function useHookPages(category: HookFilter, visible: boolean) {
+export function useHookPages(category: HookFilter, filters: HookMetadataFilters, visible: boolean) {
   const scope = useDraftScope();
   return useInfiniteQuery({
-    queryKey: [...videoKeys.hooks(scope), "pages", category],
+    queryKey: [...videoKeys.hooks(scope), "pages", category, filters],
     enabled: visible && scope !== "guest",
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ signal, pageParam }) => hookApi.list(category, pageParam, signal),
+    queryFn: ({ signal, pageParam }) => hookApi.list(category, filters, pageParam, signal),
     getNextPageParam: page => page.nextCursor,
     staleTime: 0,
     retry: false,
@@ -74,7 +74,7 @@ export function useHookChoices() {
       const hooks: HookView[] = [];
       let cursor: string | undefined;
       do {
-        const page = await hookApi.list("all", cursor, signal);
+        const page = await hookApi.list("all", {}, cursor, signal);
         hooks.push(...page.items);
         cursor = page.nextCursor ?? undefined;
       } while (cursor && !signal.aborted);

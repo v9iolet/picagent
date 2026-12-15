@@ -40,6 +40,8 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   }
   const viralVideoRepository = new MemoryViralVideoRepository();
   const [builtin] = await viralVideoRepository.listHooks("all", null, 1);
+  await viralVideoRepository.createHook({ ...builtin, id: randomUUID(), name: "日语开场",
+    languages: ["ja"], speechMode: "on_camera", isBuiltin: false, sortOrder: -1 });
   await viralVideoRepository.createHook({ ...builtin, id: randomUUID(), name: "本地上传开头", videoSourceKind: "upload",
     externalVideoUrl: null, externalCoverUrl: null, videoObjectKey: "offline/clip.mp4", isBuiltin: false, sortOrder: 999 });
   const deps = { viralVideoRepository, productCardRepository, promptRepository: prompts, repository: new MemorySuiteRepository(), storage: new MemoryStorage(),
@@ -155,9 +157,16 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   }
   await btn("林青").click();
   await checkPressedHover(btn("林青"), { borderTopColor: "rgb(34, 115, 84)", backgroundColor: "rgb(243, 250, 246)" });
+  await page.getByText("暂无标注为中文的钩子，已显示全部语言。").waitFor();
   await choose("目标市场", "日本");
   assert.equal(await page.getByLabel("视频语言").innerText(), "日语");
+  const grid = page.getByLabel("钩子列表");
+  await grid.getByText("日语开场").waitFor();
+  assert.equal(await page.getByLabel("钩子语言").innerText(), "日语");
+  assert.equal(await grid.getByRole("article").count(), 1);
   await choose("视频语言", "纯音乐无口播");
+  assert.equal(await page.getByLabel("口播模式").innerText(), "无口播");
+  assert.equal(await page.getByLabel("钩子语言").innerText(), "全部语言");
   await choose("目标市场", "韩国");
   assert.equal(await page.getByLabel("视频语言").innerText(), "纯音乐无口播");
   await page.getByRole("button", { name: /^带货短剧/ }).click();
@@ -192,7 +201,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await checkViewTabs("开头钩子库", "当前结果");
   await page.getByLabel("钩子列表").getByRole("article").last().waitFor();
   await checkPressedHover(page.getByLabel("钩子分类").getByRole("button", { pressed: true }), activePillColors);
-  const grid = page.getByLabel("钩子列表");
+  assert.equal(await grid.getByText("日语开场").count(), 0);
   const sources = await grid.locator("video").evaluateAll(videos => videos.map(video => video.src));
   assert.equal(sources.filter(src => /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-720\.mp4$/.test(src)).length, 18);
   for (const { id, width, height } of posters) {
@@ -251,6 +260,18 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await page.getByLabel("参考开头钩子").getByRole("button", { name: "移除" }).click();
   await btn("林青").click();
   await choose("平台与比例", "抖音 · 9:16");
+  const warning = page.getByRole("status").filter({ hasText: "引用的开头含口播" });
+  assert.equal(await warning.count(), 0);
+  await btn("清空筛选").click();
+  await grid.getByRole("article").filter({ hasText: "日语开场" }).getByRole("button", { name: "使用此开头" }).click();
+  await warning.waitFor();
+  await choose("视频语言", "日语");
+  await warning.waitFor({ state: "hidden" });
+  assert.equal(await page.getByLabel("钩子语言").innerText(), "全部语言");
+  await choose("视频语言", "纯音乐无口播");
+  await page.getByRole("switch", { name: "跟随语言设置" }).check();
+  await warning.waitFor();
+  assert.ok(await btn("生成 1 条爆款视频（10s）").isEnabled());
   await btn("生成 1 条爆款视频（10s）").click();
   await page.waitForURL(/\/create\/viral-video\/[0-9a-f-]+$/);
   await btn("原样重试").waitFor();

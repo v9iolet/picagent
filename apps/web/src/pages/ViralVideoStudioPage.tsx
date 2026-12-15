@@ -134,7 +134,7 @@ export default function ViralVideoStudioPage({ suiteId, productCardId }: Props) 
             library={guest ? <div className="mx-auto grid max-w-md justify-items-center gap-3 py-6">
               <GuestPreviewEmptyState name="开头钩子库" description="管理并复用自己的视频开场素材。" />
               <Button variant="outline" onClick={allowAction}>管理/新增钩子</Button>
-            </div> : <HookLibraryPanel value={draft.hook} onChange={hook => patch({ hook })} />}
+            </div> : <HookLibraryPanel language={draft.language} value={draft.hook} onChange={hook => patch({ hook })} />}
           />
         </main>
       </div>

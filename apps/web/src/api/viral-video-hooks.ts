@@ -1,9 +1,12 @@
 import { deleteJson, getJson, patchJson, postJson, request } from "./http";
-import type { HookFields, HookFilter, HookPage, HookView } from "@picagent/shared/viral-video-hooks";
+import type { HookFields, HookFilter, HookMetadataFilters, HookPage, HookView } from "@picagent/shared/viral-video-hooks";
 const path = "/api/viral-video/hooks";
 export const hookApi = {
-  list(category: HookFilter, cursor?: string, signal?: AbortSignal) {
+  list(category: HookFilter, filters: HookMetadataFilters, cursor?: string, signal?: AbortSignal) {
     const query = new URLSearchParams({ category });
+    for (const [key, value] of Object.entries(filters)) {
+      if (value) query.set(key, value);
+    }
     if (cursor) query.set("cursor", cursor);
     return getJson<HookPage>(path + "?" + query, { signal });
   },
