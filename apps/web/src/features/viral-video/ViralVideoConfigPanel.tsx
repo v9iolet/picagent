@@ -286,6 +286,11 @@ export function ViralVideoConfigPanel({
           </small>
         )}
         {notice && <p role="alert"><ModelSettingsMessage message={notice} /></p>}
+        {language === "pure_music" && draft.hook?.speechMode && draft.hook.speechMode !== "none" && (
+          <p role="status" className="rounded-md bg-amber-50 p-2 text-amber-900">
+            已选纯音乐无口播，引用的开头含口播。可换用无口播钩子，也可继续生成。
+          </p>
+        )}
         {healthRetry ? (
           <p role="alert">
             读取公网存储配置失败{" "}
