@@ -310,6 +310,86 @@ test("视频规格能力按模型填充，支持保存修改与取消视频能�
   assert.equal(savedModel().videoOptions, undefined);
 });
 
+test("1440×900 卖点版式真图、筛选、比例预览、排序及智能模式应用", async t => {
+  const fixture = await offlineStudio();
+  t.after(fixture.close);
+  const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(8000);
+  await page.goto(fixture.url + "create/suite");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  assert.equal(await button("智能匹配").getAttribute("aria-pressed"), "true");
+  await button("预览 / 指定卖点图版式").click();
+  const dialog = page.getByRole("dialog", { name: "选择卖点图版式", exact: true });
+  const gallery = dialog.getByRole("group", { name: "内置版式" });
+  const images = gallery.locator("img");
+  await images.nth(14).waitFor();
+  assert.equal(await images.count(), 15);
+  await images.evaluateAll(nodes => Promise.all(nodes.map(img => img.decode())));
+  assert.ok(await images.evaluateAll(nodes => nodes.every(img => img.naturalWidth > 0 && img.naturalWidth === img.naturalHeight)));
+  assert.equal(new Set(await images.evaluateAll(nodes => nodes.map(img => img.src))).size, 15);
+  assert.ok(await images.evaluateAll(nodes => nodes.every(img => {
+    const rect = img.getBoundingClientRect();
+    const zoom = img.closest("button").nextElementSibling.getBoundingClientRect();
+    return rect.width > 0 && Math.abs(rect.width - rect.height) < 1 && zoom.bottom <= rect.top;
+  })));
+  assert.equal(await gallery.getByText("仅手动指定", { exact: true }).count(), 3);
+  const unobstructed = async locator => {
+    assert.ok(await locator.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      return rect.x >= 0 && rect.y >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight &&
+        node.scrollWidth <= node.clientWidth + 1 &&
+        node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    }), String(locator));
+  };
+  await unobstructed(dialog.locator("section").first());
+  await unobstructed(gallery);
+  await unobstructed(button("应用 0 个版式"));
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.screenshot({ path: "tests/browser/suite-studio-layouts.png" });
+  for (const [name, count] of [["整幅聚焦", 3], ["点缀标注", 5], ["窗带分区", 4], ["拼格矩阵", 3], ["全部", 15]]) {
+    await button(`${name} ${count}`).click();
+    assert.equal(await images.count(), count);
+  }
+  await button("放大预览 场景主图＋圆形放大镜").click();
+  const zoom = page.getByRole("dialog", { name: "场景主图＋圆形放大镜", exact: true });
+  await zoom.waitFor();
+  await unobstructed(zoom.locator("img"));
+  for (const [ratio, value] of [["1:1", 1], ["3:4", 0.75]]) {
+    await button(ratio + " 框线").click();
+    const frame = await zoom.locator("svg").boundingBox();
+    assert.ok(Math.abs(frame.width / frame.height - value) < 0.01);
+    await unobstructed(button(ratio + " 框线"));
+  }
+  await page.keyboard.press("Escape");
+  await zoom.waitFor({ state: "hidden" });
+  await dialog.waitFor();
+  for (const name of ["微距材质标注", "居中撞色大标题", "氛围大图＋底部三图标", "悬浮数据卡"]) await button(name).click();
+  const selected = dialog.getByRole("list", { name: "已选版式" });
+  await button("上移 居中撞色大标题").click();
+  assert.match(await selected.getByRole("listitem").first().textContent(), /居中撞色大标题/);
+  await button("下移 微距材质标注").click();
+  assert.match(await selected.getByRole("listitem").nth(2).textContent(), /微距材质标注/);
+  assert.ok(await selected.locator("img").evaluateAll(nodes => nodes.length === 4 && nodes.every(img => img.width === 48 && img.height === 48)));
+  await unobstructed(selected);
+  await unobstructed(button("应用 4 个版式"));
+  await button("应用 4 个版式").click();
+  await dialog.waitFor({ state: "hidden" });
+  assert.equal(await button("自定义配置").getAttribute("aria-pressed"), "true");
+  assert.equal(await page.getByLabel("卖点图张数", { exact: true }).textContent(), "4");
+  await button("选择卖点图版式参考").click();
+  assert.match(await selected.getByRole("listitem").first().textContent(), /居中撞色大标题/);
+  assert.match(await selected.getByRole("listitem").nth(2).textContent(), /微距材质标注/);
+  await button("移除 悬浮数据卡").click();
+  await dialog.getByText("AI 补齐 1 张").waitFor();
+  await button("应用 3 个版式").click();
+  await page.route("**/suite/layouts/hero_color_block.webp", route => route.abort());
+  await button("选择卖点图版式参考").click();
+  await button("居中撞色大标题").getByText("版式示意").waitFor();
+  await button("居中撞色大标题").locator("svg").waitFor();
+});
+
 test("商品套图：空态、静默草稿、平台联动、七张实图、选中 ZIP 与全屏交付入口", async (t) => {
   let mainChecks = 0;
   const fixture = await offlineStudio(undefined, undefined, async ({ categoryCode }) => {

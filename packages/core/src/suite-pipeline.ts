@@ -10,7 +10,7 @@ import { requiresPureWhiteMainImage } from "@picagent/shared/platform-main-backg
 import { mergeProductCardFacts, readProductCardSnapshot } from "@picagent/shared/product-card";
 import { productNameFor } from "@picagent/shared/product-name";
 import { SUITE_CATEGORY_GROUPS, SMART_SUITE_STRUCTURE_PRESET } from "@picagent/shared/suite-categories";
-import { resolveSellingPointLayouts } from "@picagent/shared/selling-point-layouts";
+import { resolveSellingPointLayouts, sellingPointLayoutInput, SELLING_POINT_LAYOUTS } from "@picagent/shared/selling-point-layouts";
 import { resolveVisualStyle } from "@picagent/shared/visual-styles";
 import { isSuiteDomain } from "@picagent/shared/suite-domains";
 import { resolveDeliverySlots, type DeliveryEditChildLike } from "@picagent/shared/workbench-delivery";
@@ -306,7 +306,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
           aspect_ratio: config.aspectRatio ?? "1:1",
           visual_style: visualStyle,
           product_domain: config.productDomain ?? "auto",
-          ...(layouts.length > 0 && { selling_point_layouts: JSON.stringify(layouts) }),
+          ...(layouts.length > 0 && { selling_point_layouts: sellingPointLayoutInput(layouts) }),
           main_image_background: requiresPureWhiteMainImage(platform) ? "pure_white_required" : "flexible",
           main_image_count: smart ? SMART_SUITE_STRUCTURE_PRESET.main_image_count : groups.main.count,
           detail_image_count_min: 0,
@@ -514,6 +514,13 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
       );
       if (existing) {
         return ok({ suiteId: suite.id, pipeline: existing }, existing.status === "running" ? 202 : 200);
+      }
+    }
+    if (Array.isArray(config.sellingPointLayouts) && config.sellingPointLayouts.length) {
+      const [template] = await deps.promptRepository?.listPublished("category_prompt") ?? [];
+      if (!template) return fail("CATEGORY_PROMPT_TEMPLATE_NOT_FOUND", 404);
+      if (!template.inputSchema.some(field => field.key === "selling_point_layouts")) {
+        return fail("CATEGORY_TEMPLATE_LAYOUTS_UNSUPPORTED", 409);
       }
     }
     const missing = await deps.missingCreationModel?.();
@@ -763,8 +770,13 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
             const latest = task.attempts.at(-1);
             const version = suite.origin === "suite_studio" && !card.isEditedDerived
               ? task.versions.find(version => version.id === card.versionId) : undefined;
+            const { sellingPointLayoutId, sellingPointLayoutVersion } = version?.promptSnapshot ?? task.generationParams;
+            const layout = SELLING_POINT_LAYOUTS.find(entry => entry.id === sellingPointLayoutId);
             return {
               ...card, taskStatus: task.status,
+              ...(layout && typeof sellingPointLayoutVersion === "number" && {
+                sellingPointLayoutId: layout.id, sellingPointLayoutName: layout.name, sellingPointLayoutVersion,
+              }),
               visualQc: readVisualQcSummary(version?.contextSnapshot.visualQc),
               errorCode: latest?.status === "failed" ? latest.errorCode : null,
               errorMessage: latest?.status === "failed" ? latest.errorMessage : null,

@@ -14,7 +14,7 @@ import type { StudioDependencies } from "../app-dependencies.js";
 import type { CategoryPromptLlmInput, CategoryPromptRequest, CategoryPromptRepository, PlanAttempt, PlanVisionImage, PlanSnapshot, LlmClient } from "../types.js";
 import {
   createPlanServices, summarizeOutput, designerFactsText, normalizeStructureOutput, validateStructureOutput, enforceHeroFirstAllocations,
-  prioritizeHeroFirstReferenceIds, sanitizeProductTopology,
+  prioritizeHeroFirstReferenceIds, sanitizeProductTopology, savedSellingPointLayoutIds,
   parseCategoryGroups, normalizeCategoryPromptOutput, llmSource, platformForPlanning, samePlanItems,
 } from "./structure-plan.js";
 
@@ -167,6 +167,10 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
       template = published ? await deps.promptRepository.getPublishedVersion(published.templateVersionId, "category_prompt") : null;
     }
     if (!template) return fail("CATEGORY_PROMPT_TEMPLATE_NOT_FOUND", 404);
+    const selectedLayouts = savedSellingPointLayoutIds(snapshot);
+    if (Array.isArray(selectedLayouts) && selectedLayouts.length && !template.inputSchema.some(field => field.key === "selling_point_layouts")) {
+      return fail("CATEGORY_TEMPLATE_LAYOUTS_UNSUPPORTED", 409);
+    }
     const humanInput = snapshot.humanInput;
     const platformValue = typeof snapshot.dynamicInput.platform === "string" ? snapshot.dynamicInput.platform.trim() : "";
     const platformProfile = platformValue && deps.platformRepository ? await deps.platformRepository.find(platformValue) : null;
@@ -241,6 +245,17 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
         const topology = sanitizeProductTopology(snapshot.structure.productTopology, snapshot.inputImageIds);
         for (const item of output.items) {
           item.referenceImageIds = prioritizeHeroFirstReferenceIds(item.category, item.referenceImageIds, topology, allowedReferenceImageIds);
+        }
+      }
+      // Read the exact assignment sent with this request, including on a delayed retry.
+      if (typeof dynamicInput.selling_point_layouts === "string") {
+        const layouts = JSON.parse(dynamicInput.selling_point_layouts);
+        for (const [index, item] of output.items.entries()) {
+          const layout = layouts[index];
+          if (layout) {
+            item.sellingPointLayoutId = layout.id;
+            item.sellingPointLayoutVersion = layout.version ?? 1;
+          }
         }
       }
       await categoryPromptRepository.completeRequest(request.id, output.items, summary);

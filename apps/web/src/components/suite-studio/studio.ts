@@ -16,7 +16,7 @@ import {
   SUITE_CATEGORY_GROUPS,
   type SuiteCategoryGroupCode,
 } from "@picagent/shared/suite-categories";
-import { resolveSellingPointLayouts, resolveVisualStyle } from "@picagent/shared/selling-point-layouts";
+import { SELLING_POINT_LAYOUTS, resolveSellingPointLayouts, resolveVisualStyle } from "@picagent/shared/selling-point-layouts";
 import {
   buildFeedUrl,
   type GenerationHistoryFeedPage,
@@ -93,7 +93,11 @@ export interface StudioState {
   pipeline: Pipeline | null;
   listingCopy: ApiListingSummary | null;
   inputImages: ApiImage[];
-  cards: Array<ResolvedDeliverySlot & { visualQc?: VisualQcSummary | null; taskStatus?: ApiTaskStatus; errorCode: string | null; errorMessage: string | null }>;
+  cards: Array<ResolvedDeliverySlot & {
+    sellingPointLayoutId?: string;
+    sellingPointLayoutName?: string;
+    sellingPointLayoutVersion?: number;
+    visualQc?: VisualQcSummary | null; taskStatus?: ApiTaskStatus; errorCode: string | null; errorMessage: string | null }>;
   planning: {
     snapshot: ApiPlanSnapshot | null;
     notGeneratedReasons: { category: string; reasons: string[] }[];
@@ -172,7 +176,7 @@ export function fromRun(run: Pipeline | null): Config {
     visualStyle: resolveVisualStyle(config.visualStyle).id,
     sellingPointLayouts: config.mode === "smart"
       ? []
-      : resolveSellingPointLayouts(config.sellingPointLayouts, counts.selling_points).map(({ id }) => id),
+      : resolveSellingPointLayouts(config.sellingPointLayouts, SELLING_POINT_LAYOUTS.length).map(({ id }) => id),
     productCardId,
     productCardSummary,
     productCardSnapshot,

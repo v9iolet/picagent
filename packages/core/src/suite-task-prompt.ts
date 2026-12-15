@@ -299,9 +299,13 @@ export function materializeCategoryPlanItems(snapshot: PlanSnapshot, requests: C
             output.allowsTextOverlay !== "no" && styleSpec && `图标采用${styleSpec.iconStroke}`,
           ].filter(Boolean).join("，")
         : "";
-      const globalStyleCard = styleDetails ? { promptPrefix: `${styleText(style)}。设计参考（色号不上图）：${styleDetails}` } : style;
+      const globalStyleCard = styleDetails ? { promptPrefix: `${styleText(style).replace(/[。！？.!?]+$/u, "")}。设计参考（色号不上图）：${styleDetails}` } : style;
       const prompt = composeSuiteTaskPrompt({ globalStyleCard, categoryPrompt, platformConstraints, factConstraints: factText || undefined });
+      const { sellingPointLayoutId, sellingPointLayoutVersion } = output;
+      const binding = sellingPointLayoutId && sellingPointLayoutVersion
+        ? { sellingPointLayoutId, sellingPointLayoutVersion } : {};
       items.push({
+        ...binding,
         id, ordinal: items.length + 1, imageType: code === "main" ? "main" : "detail", title: output.title, purpose: output.purpose,
         categoryTemplateVersionId: request.templateVersionId, categoryRequestId: request.id,
         prompt, categoryCode: code, referenceImageIds: output.referenceImageIds, factRefs: output.factRefs, allowsTextOverlay: output.allowsTextOverlay,
@@ -309,7 +313,7 @@ export function materializeCategoryPlanItems(snapshot: PlanSnapshot, requests: C
         // Plan items persist these values in suggested_params_json. Null leaves quality to the channel
         // instead of inheriting the legacy medium default from the task repositories.
         suggestedParams: {
-          quality: null, ...output.suggestedParams, ...visuals,
+          quality: null, ...output.suggestedParams, ...visuals, ...binding,
           categoryTemplateVersionId: request.templateVersionId, categoryRequestId: request.id,
         },
         promptSha256: promptSha256(prompt),

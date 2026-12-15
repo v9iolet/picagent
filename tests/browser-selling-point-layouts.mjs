@@ -8,7 +8,7 @@ import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import { fulfillApi } from "./offline-http.mjs";
 import { createServer } from "./offline-vite.mjs";
 
-test("商品套图：选择视觉风格、管理九套版式、缩减张数并提交", async (t) => {
+test("商品套图：选择视觉风格、管理十五套版式、缩减张数并提交", async (t) => {
   const api = createSuiteStudioApp({ repository: new MemorySuiteRepository(), storage: new MemoryStorage() });
   t.after(() => api.dispose());
   const vite = await createServer({
@@ -78,7 +78,7 @@ test("商品套图：选择视觉风格、管理九套版式、缩减张数并�
   await entry.click();
   const dialog = page.getByRole("dialog", { name: "选择卖点图版式", exact: true });
   await dialog.waitFor();
-  assert.equal(await dialog.locator("button[aria-pressed] svg").count(), 9);
+  assert.equal(await dialog.locator("button[aria-pressed] img").count(), 15);
   await dialog.getByText("暂未选择版式", { exact: true }).waitFor();
   const hero = dialog.getByRole("button", { name: "居中撞色大标题", exact: true });
   const macro = dialog.getByRole("button", { name: "微距材质标注", exact: true });
@@ -112,6 +112,7 @@ test("商品套图：选择视觉风格、管理九套版式、缩减张数并�
 
   const decrease = page.getByRole("button", { name: "减少卖点图", exact: true });
   await decrease.click();
+  await page.getByText("再减少 1 张卖点图将移除最后一个已选版式。").waitFor();
   await decrease.click();
   assert.equal(await page.getByLabel("卖点图张数", { exact: true }).textContent(), "1");
   await entry.getByText("已选 1 个版式", { exact: true }).waitFor();
@@ -131,6 +132,19 @@ test("商品套图：选择视觉风格、管理九套版式、缩减张数并�
   await decrease.click();
   assert.equal(await entry.isDisabled(), true);
   assert.equal(await entry.getByText(/已选/).count(), 0);
+
+  studioState.pipeline.config = { ...config, sellingPointLayouts: ["macro_callout_lines", "hero_color_block"] };
+  await page.reload();
+  await entry.getByText("已选 2 个版式", { exact: true }).waitFor();
+  await entry.click();
+  await dialog.getByRole("alert").filter({ hasText: "只保留前 1 个版式" }).waitFor();
+  await selected.getByRole("button", { name: "上移 居中撞色大标题" }).click();
+  await dialog.getByRole("button", { name: "应用 1 个版式" }).click();
+  await entry.getByText("已选 1 个版式", { exact: true }).waitFor();
+  await entry.click();
+  assert.match(await selected.getByRole("listitem").first().textContent(), /居中撞色大标题/);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
 
   studioState.pipeline.config = { mode: "custom" };
   await page.setViewportSize({ width: 390, height: 740 });

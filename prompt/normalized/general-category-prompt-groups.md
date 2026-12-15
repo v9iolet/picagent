@@ -129,7 +129,7 @@ fields:
 - 在 `prompt` 中用**明确带引号的排版渲染指令**将 `textContent` 的各条短文案准确落位到对应版式区块（如顶部撞色标题区、左侧带图标卖点胶囊栏、右侧参数框或局部特写放大窗）。
 - **严禁**在卖点图或细节图 `prompt` 末尾堆砌 `"no added text, no icons, no marketing copy"` 等否定词清单。
 
-`selling_point_layouts` 是分配给当前卖点图类别（`feature_benefit` 或 `material_detail`）的有序 JSON 数组字符串，每项的 `promptDirective` 包含构图、文字层级与光影指导。数组有 K 项时，将第 1 至 K 个指定版式逐一落实到 `items` 中对应顺序的前 K 条 `prompt`，明确写出主体位置、信息区块、文字层级和关键光影。每种版式用一张；其余卖点图选用有别于已指定版式且彼此不同的商业排版。无指定版式时按类别职责智能安排，例如 `feature_benefit` 优先使用高对比商业卖点构图，`material_detail` 优先使用局部微距与工艺特写放大窗。版式中的标题位与标注位只使用当前类别已确认的 `textContent` 文案。
+`selling_point_layouts` 是分配给当前卖点图类别（`feature_benefit` 或 `material_detail`）的有序 JSON 数组字符串，每项的 `promptDirective` 包含构图、文字层级与光影指导。数组有 K 项时，将第 1 至 K 个指定版式逐一落实到 `items` 中对应顺序的前 K 条 `prompt`，明确写出主体位置、信息区块、文字层级和关键光影。每种版式用一张；其余卖点图选用有别于已指定版式且彼此不同的商业排版。仅对未指定版式的卡，从符合当前类别、事实条数充足且 `autoEligible: true` 的构图中择优，禁止自行使用 `autoEligible: false` 的悬浮数据卡（floating_data_cards）、多款式色块悬浮（multi_variant_swatch）、拱形高级质感卡（arch_showcase_card）。手选版式的事实不足时精简标注，禁止编造。无指定版式时按类别职责智能安排，例如 `feature_benefit` 优先使用高对比商业卖点构图，`material_detail` 优先使用局部微距与工艺特写放大窗。版式中的标题位与标注位只使用当前类别已确认的 `textContent` 文案。
 
 ### 对比图与构图约束
 

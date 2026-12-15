@@ -2,7 +2,7 @@ import { createWorkbenchStore } from "../../lib/workbench-store";
 import type { DraftScope } from "../../lib/draft-scope";
 import { createTextStorageStore, createWebStorageStore, type StorageLike } from "../../lib/draft-storage";
 import { readProductCardSnapshot } from "@picagent/shared/product-card";
-import { resolveSellingPointLayouts, resolveVisualStyle } from "@picagent/shared/selling-point-layouts";
+import { SELLING_POINT_LAYOUTS, resolveSellingPointLayouts, resolveVisualStyle } from "@picagent/shared/selling-point-layouts";
 import { SUITE_CATEGORY_GROUPS, type SuiteCategoryGroupCode } from "@picagent/shared/suite-categories";
 import { sanitizeSelectedProductCardSummary } from "../product-card-picker/types";
 import { initialConfig, type Config, type Counts } from "./studio";
@@ -103,7 +103,7 @@ export function sanitizeSuiteConfig(raw: unknown): Config {
     sellingPointLayouts:
       mode === "smart"
         ? []
-        : resolveSellingPointLayouts(data.sellingPointLayouts, counts.selling_points).map(({ id }) => id),
+        : resolveSellingPointLayouts(data.sellingPointLayouts, SELLING_POINT_LAYOUTS.length).map(({ id }) => id),
     visualQc: data.visualQc === true,
     listingCopy: typeof data.listingCopy === "boolean" ? data.listingCopy : initialConfig.listingCopy,
     productCardId: rawCardId,
