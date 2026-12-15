@@ -58,10 +58,13 @@ export function withIcons(items: Item[]) {
 export function confirmedCopy(textContent: unknown, layout: SellingPointLayout): LayeredCopy | undefined {
   if (!Array.isArray(textContent)) return;
   const lines = textContent.map(entry => typeof entry === "string" ? entry : entry?.text)
-    .filter((text): text is string => typeof text === "string" && !!text.trim()).map(text => text.trim());
-  if (!lines.length || lines.length > 5) return;
+    .filter((text): text is string => typeof text === "string")
+    .map(text => text.replace(/[\x00-\x1f\x7f]+/g, " ").trim())
+    .filter(Boolean);
+  if (!lines.length || lines.length > 5 || lines.some(line => line.length > 160)) return;
   const headline = lines.shift()!;
   const subheadline = lines.length === 4 || layout.variants["1:1"].subtitleBox ? lines.shift() : undefined;
+  if (layout.variants["1:1"].featureBoxes && lines.length === 0) return;
   return { headline, subheadline, items: withIcons(lines.map(title => ({ title }))) };
 }
 
@@ -154,8 +157,8 @@ export async function compositeSuiteLayout(base: Buffer, design: LayeredDesign, 
     label(title, subtitle ? { ...box, height: split } : box, scale, true, center);
     if (subtitle) label(subtitle, { ...box, top: box.top + split, height: box.height - split }, Math.min(scale * 0.72, 0.032), false, center);
   }
-  if (design.items.length > 3) throw new Error("text_overflow");
-  if (design.items.some(item => !item.title.trim() || !Object.hasOwn(icons, item.icon))) throw new Error("empty_slot");
+  if (design.items.length > 3 || (featureBoxes && design.items.length > featureBoxes.length)) throw new Error("text_overflow");
+  if ((featureBoxes && design.items.length === 0) || design.items.some(item => !item.title.trim() || !Object.hasOwn(icons, item.icon))) throw new Error("empty_slot");
   const title = pixels(titleBox);
   panel(title);
   lines(inset(title, Math.ceil(short * 0.01)), design.headline, subtitleBox ? undefined : design.subheadline, 0.081, true);

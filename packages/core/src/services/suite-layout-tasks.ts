@@ -62,11 +62,15 @@ export async function recompositeTaskText(deps: StudioDependencies, task: SuiteT
   if (!base || imageHash(base.bytes) !== design.baseBackgroundSha256 ||
       (design.zoomCrop && (!zoom || imageHash(zoom.bytes) !== design.zoomCrop.sha256))) throw new Error("TASK_INVALID_SOURCE");
   const copy = {
-    headline: request.headline, subheadline: request.subheadline ?? design.subheadline,
+    headline: request.headline,
+    subheadline: request.subheadline === null ? undefined : (request.subheadline ?? design.subheadline),
     items: request.items ? withIcons(request.items.map((item, i) => ({ ...item, icon: item.icon ?? design.items[i]?.icon }))) : design.items,
   };
   const result = await compositeSuiteLayout(base.bytes, { ...design, ...copy }, zoom ? { bytes: zoom.bytes, objectKey: zoom.key } : undefined)
-    .catch(() => { throw new Error("TASK_LAYERED_TEXT_INVALID"); });
+    .catch((error: unknown) => {
+      const code = error instanceof Error ? error.message : "";
+      throw new Error(["text_overflow", "empty_slot", "unsafe_margin"].includes(code) ? "TASK_LAYERED_TEXT_INVALID" : "TASK_INVALID_SOURCE");
+    });
   const now = new Date().toISOString();
   const batchId = randomUUID(), slotId = randomUUID(), attemptId = randomUUID();
   const objectKey = `suites/${task.suiteId}/tasks/${task.id}/versions/${randomUUID()}/final.png`;
@@ -74,12 +78,14 @@ export async function recompositeTaskText(deps: StudioDependencies, task: SuiteT
   const lineage = { tool: "recomposite_text", parentVersionId: source.id, sourceVersionId: source.id, sourceTaskId: task.id };
   // task_image_versions requires a unique attempt. Use the same reservation and current/final
   // transaction as generation, but never enqueue this local operation or resolve a model.
-  const finalPrompt = `基于冻结底图进行本地排版，文案为 ${JSON.stringify(copy)}`;
+  const recompositeSummary = `基于冻结底图进行本地排版，文案为 ${JSON.stringify(copy)}`;
   const { providerPrompt: _provider, repairedProviderPrompt: _repair, ...sourcePrompt } = source.promptSnapshot;
+  const finalPrompt = typeof sourcePrompt.finalPrompt === "string" && sourcePrompt.finalPrompt.trim()
+    ? sourcePrompt.finalPrompt : recompositeSummary;
   const attempt: TaskGenerationAttempt = {
     id: attemptId, slotId, attemptNo: 1, provider: "local", model: "sharp", endpoint: "/v1/images/edits",
-    requestSummary: { ...lineage, local: true }, promptSha256: promptSha256(finalPrompt),
-    promptSnapshot: { ...sourcePrompt, ...lineage, finalPrompt, textContent: copy },
+    requestSummary: { ...lineage, local: true }, promptSha256: promptSha256(recompositeSummary),
+    promptSnapshot: { ...sourcePrompt, ...lineage, finalPrompt, recompositeSummary, textContent: copy },
     contextSnapshot: {
       ...context, ...lineage, channel: null, model: "sharp", visualQcEnabled: false,
       layeredDesign: result.layeredDesign, layeredValidation: result.validation,

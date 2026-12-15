@@ -238,6 +238,7 @@ export function registerTaskRoutes(app: FastifyInstance, {
     ...relayout,
     schema: { ...relayout.schema, params: schemas.taskParamsSchema, response: { 202: envelope(schemas.taskRelayoutResultSchema) } },
   }, respondKeyed(async ({ params, body, idempotencyKey }) => {
+    if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const task = await layoutTask(params.taskId);
     if (!task) return fail("INVALID_SUITE_TASK", 404);
     if (task.imageType !== "detail" || (task.categoryCode && !["feature_benefit", "material_detail"].includes(task.categoryCode)))
@@ -259,6 +260,7 @@ export function registerTaskRoutes(app: FastifyInstance, {
     ...recomposite,
     schema: { ...recomposite.schema, params: schemas.taskParamsSchema, response: { 200: envelope(schemas.taskRecompositeResultSchema) } },
   }, respond(async ({ params, body }) => {
+    if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
     const task = await layoutTask(params.taskId);
     if (!task) return fail("INVALID_SUITE_TASK", 404);
     try {

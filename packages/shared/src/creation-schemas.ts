@@ -61,7 +61,7 @@ export const layoutIconSchema = z.enum([
 ]);
 const overlayText = text.trim().min(1).max(160).regex(/^[^\x00-\x1f]+$/);
 export const taskRecompositeTextSchema = z.strictObject({
-  versionId: uuid.optional(), headline: overlayText, subheadline: overlayText.optional(),
+  versionId: uuid.optional(), headline: overlayText, subheadline: overlayText.nullish(),
   items: z.array(z.strictObject({
     icon: layoutIconSchema.optional(), title: overlayText, subtitle: overlayText.optional(),
   })).max(3).optional(),
