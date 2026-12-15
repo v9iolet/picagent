@@ -34,6 +34,20 @@ test("管理钩子时保留原有标签，区分未标注和第零秒，可清�
   assert.deepEqual(readHookMetadata(data, original), defaultHookMetadata());
 });
 
+test("揭晓时刻去除首尾空白，非法数值单独提示", () => {
+  const data = new FormData();
+  data.set("speechMode", "none");
+  data.set("aspectRatio", "9:16");
+  data.set("revealAt", "  \t ");
+  assert.equal(readHookMetadata(data).revealAtMs, null);
+  data.set("revealAt", " 1.001 ");
+  assert.equal(readHookMetadata(data).revealAtMs, 1001);
+  for (const invalid of ["-1", "abc", "0.0001"]) {
+    data.set("revealAt", invalid);
+    assert.throws(() => readHookMetadata(data), /揭晓时刻.*非负秒数.*3 位小数/);
+  }
+});
+
 test("爆款视频编剧、排队或渲染时轮询，所有版本结束后停止", () => {
   const interval = (status: string, ...versions: ViralVersion["status"][]) => videoInterval({
     run: { status }, tasks: [{ versions: versions.map(status => ({ status })) }],

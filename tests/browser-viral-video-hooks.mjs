@@ -141,10 +141,17 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   await dialog.getByRole("checkbox", { name: "中文" }).check();
   await dialog.getByRole("checkbox", { name: "中国" }).check();
   await dialog.getByRole("checkbox", { name: "产品演示" }).check();
-  await dialog.getByLabel("揭晓时刻（秒）").fill("4");
+  const reveal = dialog.getByLabel("揭晓时刻（秒）");
+  await reveal.fill("16");
+  await dialog.getByText("钩子标注（选填）").click();
+  assert.ok(await reveal.isHidden());
+  await btn("保存钩子").click();
+  assert.ok(await reveal.isVisible());
+  assert.ok(await reveal.evaluate(input => input === document.activeElement && input.validity.rangeOverflow));
+  await reveal.fill("4");
   await btn("保存钩子").click();
   await dialog.getByRole("alert").filter({ hasText: "揭晓时刻不能超过钩子视频时长" }).waitFor();
-  await dialog.getByLabel("揭晓时刻（秒）").fill("1.235");
+  await reveal.fill("1.235");
   await btn("保存钩子").click();
   const card = panel.getByRole("article").filter({ hasText: "浏览器测试钩子" });
   const player = card.locator("video");
@@ -208,7 +215,7 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   assert.equal(await dialog.getByLabel("所需商品特征").inputValue(), "透明");
   for (const name of ["中文", "中国", "产品演示"])
     assert.ok(await dialog.getByRole("checkbox", { name }).isChecked());
-  await dialog.getByLabel("揭晓时刻（秒）").fill("");
+  await reveal.fill("");
   await dialog.getByLabel("适用品类").fill("");
   await btn("保存钩子").click();
   await field.getByRole("button", { name: "预览浏览器测试钩子" }).click();

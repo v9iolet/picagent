@@ -161,7 +161,8 @@ function HookMetadataEditor({ hook, disabled }: { hook?: HookView; disabled: boo
       </div>
     </div>;
   }
-  return <details className="rounded-md border border-solid border-border p-2.5">
+  return <details className="rounded-md border border-solid border-border p-2.5"
+    onInvalidCapture={event => { event.currentTarget.open = true; }}>
     <summary className="cursor-pointer">钩子标注（选填）</summary>
     <div className="mt-3 grid gap-3">
       <div className="grid grid-cols-2 gap-2">
