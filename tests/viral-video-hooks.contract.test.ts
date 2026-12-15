@@ -10,6 +10,7 @@ import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-
 import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import { parseHookVideo } from "@picagent/core/viral-video/hook-media";
+import { builtinHooks } from "@picagent/core/viral-video/hook-seeds";
 import { createRoleSessions } from "./role-sessions-fixture.js";
 
 function box(type: string, ...data: Buffer[]) {
@@ -193,7 +194,7 @@ function assertMetadata(hook: Record<string, unknown>, expected: Record<string, 
   for (const [key, value] of Object.entries(expected)) assert.deepEqual(hook[key], value, key);
 }
 
-test("内置钩子和旧版创建请求都有默认标注，编辑只改指定字段并允许清空", async t => {
+test("旧版创建请求使用默认标注，编辑只改指定字段并允许清空", async t => {
   const { app } = setup();
   t.after(() => app.dispose());
   const defaults = {
@@ -203,8 +204,6 @@ test("内置钩子和旧版创建请求都有默认标注，编辑只改指定�
   const legacy = await app.request("POST", path, { body: externalHook });
   assert.equal(legacy.status, 201);
   assertMetadata(legacy.body.data, defaults);
-  const list = (await app.request("GET", path)).body.data;
-  assertMetadata(list.items.find(h => h.isBuiltin), defaults);
 
   const created = await app.request("POST", path, { body: { ...externalHook, ...metadata } });
   assert.equal(created.status, 201);
@@ -240,6 +239,39 @@ test("钩子标签每项最多 64 字、每组最多 32 项，去空白后按首
     assert.equal(invalid.status, 400);
     assert.equal(invalid.body.error.code, "HOOK_INPUT_INVALID");
   }
+});
+
+test("语言筛选和分类计数始终包含无口播钩子，未标语言的口播不匹配", async t => {
+  const { app } = setup();
+  t.after(() => app.dispose());
+  const silent = builtinHooks.filter(hook => hook.speechMode === "none");
+  const zh = (await app.request("GET", path + "?language=zh-Hans")).body.data;
+  assert.deepEqual(zh.items.map(h => h.id), builtinHooks.map(h => h.id));
+  const ko = (await app.request("GET", path + "?language=ko")).body.data;
+  assert.deepEqual(ko.items.map(h => h.id), silent.map(h => h.id));
+  for (const page of [zh, ko]) {
+    for (const category of page.categories) {
+      assert.equal(category.count, page.items.filter(h => h.categoryCode === category.code).length);
+    }
+  }
+  const create = async (speechMode: string, languages: string[]) => {
+    const result = await app.request("POST", path, { body: {
+      ...externalHook, productCategories: ["测试配件"], speechMode, languages,
+    } });
+    assert.equal(result.status, 201);
+    return result.body.data.id;
+  };
+  const tagged = await create("none", ["en"]);
+  await create("voiceover", []);
+  await create("on_camera", ["en"]);
+  const query = new URLSearchParams({ language: "ko", productCategory: "测试配件" });
+  const page = (await app.request("GET", path + "?" + query)).body.data;
+  assert.deepEqual(page.items.map(h => h.id), [tagged]);
+  assert.deepEqual(page.categories.filter(c => c.count).map(c => [c.code, c.count]), [["sensory_impact", 1]]);
+  query.set("speechMode", "voiceover");
+  const spoken = (await app.request("GET", path + "?" + query)).body.data;
+  assert.deepEqual(spoken.items, []);
+  assert.ok(spoken.categories.every(c => c.count === 0));
 });
 
 test("语言、品类、口播和比例可组合筛选，分类计数不受当前分类和分页影响", async t => {
@@ -348,14 +380,23 @@ test("种子分页、上传和 Range 与图片库隔离，软删除撤销预览"
     const { app, storage, viralVideoRepository } = setup(publicMedia);
     const first = (await app.request("GET", path + "?limit=2")).body.data;
     assert.equal(first.categories.length, 6);
-    assert.ok(first.categories.every((c) => c.count === 3));
+    assert.deepEqual(Object.fromEntries(first.categories.map(c => [c.code, c.count])), {
+      painpoint_strike: 0, suspense_reveal: 1, product_closeup: 0,
+      scene_transition: 1, sensory_impact: 2, talking_hook: 1,
+    });
     const seeds = (await app.request("GET", path + "?limit=24")).body.data.items;
-    assert.equal(seeds.length, 18);
-    for (const seed of seeds) {
-      assert.deepEqual([seed.width, seed.height], [720, 1280]);
-      assert.equal(seed.canPassVideoReference, true);
-      assert.match(seed.videoPreviewUrl, /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-720\.mp4$/);
-      assert.match(seed.coverPreviewUrl, /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-thumb-720-0\.jpg$/);
+    assert.equal(seeds.length, 5);
+    assert.deepEqual(seeds.map(seed => seed.id), builtinHooks.map(seed => seed.id));
+    for (const [index, seed] of seeds.entries()) {
+      assertMetadata(seed, builtinHooks[index]);
+      assert.deepEqual([seed.width, seed.height], [768, 1344]);
+      assert.ok(seed.durationSeconds >= 4 && seed.durationSeconds <= 6);
+      assert.equal(seed.videoSourceKind, "upload");
+      assert.equal(seed.canPassVideoReference, publicMedia);
+      assert.equal(seed.videoPreviewUrl, path + "/" + seed.id + "/video");
+      assert.equal(seed.coverPreviewUrl, path + "/" + seed.id + "/cover");
+      assert.ok(seed.techniques.length && seed.productCategories.length && seed.compatibleTypes.length);
+      assert.ok(seed.revealAtMs > 0 && seed.revealAtMs <= 3000);
     }
     const next = (await app.request("GET", path + "?limit=2&cursor=" + encodeURIComponent(first.nextCursor)))
       .body.data;

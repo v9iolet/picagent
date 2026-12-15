@@ -8,7 +8,7 @@ import { createSuiteStudioApp } from "@picagent/api/app";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { randomUUID } from "node:crypto";
 import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
-import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { hookMediaStorage } from "./viral-hook-media-fixture.mjs";
 
 test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) => {
   const viralVideoRepository = new MemoryViralVideoRepository();
@@ -25,10 +25,11 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
       sortOrder: 100 + i,
     });
   }
+  const clip = await readFile(new URL("./fixtures/viral-video-vertical.mp4", import.meta.url));
   const app = createSuiteStudioApp({
     viralVideoRepository,
     repository: new MemorySuiteRepository(),
-    storage: new MemoryStorage(),
+    storage: await hookMediaStorage(clip),
   });
   const vite = await createServer({
     configFile: false, resolve: { dedupe: ["@tanstack/react-query"] },
@@ -47,7 +48,6 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   const mediaUrl = "https://cdn.example.com/hook.mp4";
-  const clip = await readFile(new URL("./fixtures/viral-video-vertical.mp4", import.meta.url));
   let uploads = 0;
   const uploaded = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -75,15 +75,28 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   const panel = page.getByRole("region", { name: "开头钩子库" });
   const field = page.getByRole("region", { name: "参考开头钩子" });
   await btn("选择开头钩子").click();
+  for (const label of ["痛点直击", "质感特写"]) {
+    await btn(label).click();
+    await panel.getByRole("status").filter({ hasText: /该分类暂无内置钩子.*上传自己的钩子/ }).waitFor();
+    assert.equal(await panel.getByRole("article").count(), 0);
+    assert.equal(await panel.getByRole("alert").count(), 0);
+    assert.ok(await btn("＋ 管理/新增钩子").isEnabled());
+    assert.equal(await btn(label).getAttribute("aria-pressed"), "true");
+    if (process.env.VIDEO_SCREENSHOTS) {
+      await page.screenshot({ path: process.env.VIDEO_SCREENSHOTS + "/" + label + ".png", animations: "disabled" });
+    }
+  }
   await btn("视觉冲击").click();
-  await panel.getByText("鲜榨果汁倾泻亮相", { exact: true }).waitFor();
-  assert.equal(await panel.getByRole("article").count(), 3);
-  await btn("预览冰杯倾倒气泡冲击").click();
+  const nextName = "冰块激起水花，落定露出整只杯子";
+  await panel.getByText(nextName, { exact: true }).waitFor();
+  assert.equal(await panel.getByRole("article").count(), 2);
+  await btn("预览小物贴近镜头，退回掌心看清真身").click();
   const dialog = page.getByRole("dialog");
+  await page.waitForFunction(() => document.querySelector('[role="dialog"] video')?.readyState >= 2);
   await btn("下一条").click();
-  await dialog.getByRole("heading", { name: "鲜榨果汁倾泻亮相" }).waitFor();
+  await dialog.getByRole("heading", { name: nextName }).waitFor();
   await dialog.getByText("使用此开头").click();
-  await field.getByText("鲜榨果汁倾泻亮相", { exact: true }).waitFor();
+  await field.getByText(nextName, { exact: true }).waitFor();
   await btn("＋ 管理/新增钩子").click();
   const choose = async (name, label = "选择钩子") => {
     await dialog.getByRole("combobox", { name: label }).click();
@@ -206,6 +219,12 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   await card.waitFor();
   assert.equal(await panel.getByRole("article").count(), 1);
   assert.equal(await card.getAttribute("data-selected"), "true");
+  await btn("清空筛选").click();
+  await btn("加载更多").waitFor();
+  await btn("痛点直击").click();
+  await panel.getByRole("status").filter({ hasText: /该分类暂无内置钩子.*上传自己的钩子/ }).waitFor();
+  await filter("钩子语言", "英语");
+  await panel.getByText("暂无符合条件的钩子，请调整或清空筛选。").waitFor();
   await btn("清空筛选").click();
   await btn("加载更多").waitFor();
   await btn("＋ 管理/新增钩子").click();

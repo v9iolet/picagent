@@ -23,7 +23,7 @@ export class MemoryHookRepository implements HookRepository {
   private deleted = new Set<string>();
   private matches(row: HookRecord, { language, productCategory, speechMode, aspectRatio }: HookMetadataFilters) {
     return this.visible(row) && !this.deleted.has(row.id) &&
-      (language === undefined || row.languages.includes(language)) &&
+      (language === undefined || row.speechMode === "none" || row.languages.includes(language)) &&
       (productCategory === undefined || row.productCategories.includes(productCategory)) &&
       (speechMode === undefined || row.speechMode === speechMode) &&
       (aspectRatio === undefined || row.aspectRatio === aspectRatio);
@@ -101,7 +101,7 @@ function updatedKeys(patch: Partial<HookFields>) {
 }
 const table = "suite_workbench.viral_video_hooks";
 const matchingHooks = `deleted_at IS NULL AND (is_builtin OR owner_user_id IS NOT DISTINCT FROM $1::uuid)
-  AND ($2::text IS NULL OR languages @> ARRAY[$2])
+  AND ($2::text IS NULL OR speech_mode = 'none' OR languages @> ARRAY[$2])
   AND ($3::text IS NULL OR product_categories @> ARRAY[$3])
   AND ($4::text IS NULL OR speech_mode = $4)
   AND ($5::text IS NULL OR aspect_ratio = $5)`;

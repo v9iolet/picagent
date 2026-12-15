@@ -4024,6 +4024,12 @@ test("069 钩子仓储读写完整标注，筛选和计数随编辑、软删除�
   await withMigratedSchemas(async ({ pool }) => {
     const repo = new PostgresViralVideoRepository(pool);
     const [seed] = await repo.listHooks("all", null, 1);
+    const silent = await repo.listHooks("all", null, 50, { speechMode: "none" });
+    assert.equal(silent.length, 4);
+    assert.deepEqual(await repo.listHooks("all", null, 50, { language: "ko" }), silent);
+    const counts = { suspense_reveal: 1, scene_transition: 1, sensory_impact: 2 };
+    assert.deepEqual(await repo.hookCounts({ language: "ko" }), counts);
+    assert.deepEqual(await repo.hookCounts({ language: "zh-Hans" }), { ...counts, talking_hook: 1 });
     const hook = {
       ...seed, id: randomUUID(), isBuiltin: false, createdAt: timestamp, techniques: ["微距"],
       productCategories: ["家居", "测试饮具"], requiredFeatures: ["杯盖"], markets: ["china"],
@@ -4041,17 +4047,28 @@ test("069 钩子仓储读写完整标注，筛选和计数随编辑、软删除�
     const patch = { languages: [], revealAtMs: null };
     assert.deepEqual(await repo.updateHook(hook.id, patch), { ...hook, ...patch });
     assert.deepEqual(await repo.hookCounts(filters), {});
+    const tagged = await repo.updateHook(hook.id, { speechMode: "none", languages: ["en"] });
+    const lang = { language: "ko", productCategory: "测试饮具" };
+    assert.deepEqual(await repo.listHooks("all", null, 50, lang), [tagged]);
+    assert.deepEqual(await repo.hookCounts(lang), { [hook.categoryCode]: 1 });
+    assert.deepEqual(await repo.hookCounts({ ...lang, speechMode: "on_camera" }), {});
     await repo.deleteHook(hook.id);
     assert.deepEqual(await repo.hookCounts({ productCategory: "测试饮具" }), {});
   });
 });
 
-test("057 seeds match memory and replay preserves edits and soft deletion", { skip }, async () => {
+// Migration 057 already contains the final pre-070 library for fresh installs.
+// Freeze historical upgrade checks against that SQL, independent of today's memory seeds.
+async function loadPre070Hooks(pool: Pool) {
+  await pool.query("DELETE FROM suite_workbench.viral_video_hooks");
+  await pool.query(await readFile(workspacePath("db/migrations/057_viral_video_hook_seeds.sql"), "utf8"));
+  return new PostgresViralVideoRepository(pool).listHooks("all", null, 50);
+}
+
+test("057 重放保留历史库的编辑与软删除", { skip }, async () => {
   await withMigratedSchemas(async ({pool}) => {
-    const { builtinHooks } = await import("@picagent/core/viral-video/hook-seeds");
     const repo = new PostgresViralVideoRepository(pool);
-    const seeds = await repo.listHooks("all", null, 50);
-    assert.deepEqual(seeds.map(({ createdAt, ...row }) => row), builtinHooks.map(({ createdAt, ...row }) => row));
+    const seeds = await loadPre070Hooks(pool);
     const [edited, removed] = seeds;
     await repo.updateHook(edited.id, {name:"管理员修改"});
     assert.ok(await repo.deleteHook(removed.id));
@@ -4061,6 +4078,48 @@ test("057 seeds match memory and replay preserves edits and soft deletion", { sk
     assert.equal((await repo.getHook(edited.id))?.name, "管理员修改");
     assert.equal(await repo.getHook(removed.id), null);
     assert.equal((await repo.listHooks("all", null, 50)).length, seeds.length-1);
+  });
+});
+
+test("070 只删除旧公共内置项，新库与内存一致，重放不覆盖管理员编辑、软删除或个人项", { skip }, async () => {
+  const { builtinHooks } = await import("@picagent/core/viral-video/hook-seeds");
+  const sql = await readFile(workspacePath("db/migrations/070_viral_video_hook_library_v2.sql"), "utf8");
+  await withMigratedSchemas(async ({ pool, schemas }) => {
+    const repo = new PostgresViralVideoRepository(pool);
+    const list = () => repo.listHooks("all", null, 50);
+    assert.deepEqual(await list(), builtinHooks);
+    const legacy = await loadPre070Hooks(pool);
+    const [first, second] = legacy;
+    const suite = await new PostgresSuiteRepository(pool).createSuite("历史批次", undefined, "viral_video");
+    await repo.createBatch({ suiteId: suite.id, inputSnapshot: {}, productCardSnapshot: null,
+      hookSnapshot: { ...first }, creatorSnapshot: null, planSnapshot: null }, []);
+    await pool.query(sql);
+    assert.deepEqual(await list(), builtinHooks);
+    assert.deepEqual((await repo.getBatch(suite.id))?.hookSnapshot, first);
+    assert.equal((await pool.query("SELECT id FROM suite_workbench.viral_video_hooks WHERE id = ANY($1::uuid[])",
+      [legacy.map(h => h.id)])).rowCount, 0);
+
+    const owner = randomUUID();
+    await pool.query("INSERT INTO suite_workbench.auth_users(id, username, password_hash, role) VALUES ($1,'hookowner','unused','user')", [owner]);
+    // Exercise both ownership guards independently, even for a reserved historical ID.
+    await repo.createHook({ ...first, isBuiltin: false });
+    await runWithOwnerUserId(owner, () => repo.createHook(second));
+    const personal = { ...first, id: randomUUID(), isBuiltin: false };
+    await runWithOwnerUserId(owner, () => repo.createHook(personal));
+    const extra = { ...first, id: randomUUID(), name: "管理员新增" };
+    await repo.createHook(extra);
+    await pool.query("UPDATE suite_workbench.viral_video_hooks SET is_builtin=true WHERE id IN ($1, $2)", [second.id, extra.id]);
+    const edited = await repo.updateHook(builtinHooks[0].id, { name: "管理员修改", techniques: ["新手法"] });
+    assert.ok(edited);
+    assert.ok(await repo.deleteHook(builtinHooks[1].id));
+    const before = await migrationData(pool, schemas);
+    await pool.query(sql);
+    await pool.query(sql);
+    assert.deepEqual(await migrationData(pool, schemas), before);
+    assert.deepEqual(await repo.getHook(edited.id), edited);
+    assert.equal(await repo.getHook(builtinHooks[1].id), null);
+    assert.deepEqual(await runWithOwnerUserId(owner, () => repo.getHook(personal.id)), personal);
+    assert.deepEqual(await repo.getHook(extra.id), extra);
   });
 });
 
@@ -4194,19 +4253,18 @@ test("059 upgrades legacy media and summaries, preserving uploaded and non-built
 });
 
 test("060 upgrades Ticket 10 defaults and preserves admin edits across replays", { skip }, async () => {
-  const { builtinHooks } = await import("@picagent/core/viral-video/hook-seeds");
   const { creatorSeeds } = await import("@picagent/core/viral-video/creator-seeds");
   await withMigratedSchemas(async ({ pool, schemas }) => {
     const repo = new PostgresViralVideoRepository(pool);
     const query = { scope: "system" as const, market: null, afterId: null, afterTime: null, limit: 50 };
     const upgrade = await readFile(workspacePath("db/migrations/060_viral_video_vertical_hooks_and_creators.sql"), "utf8");
     const mediaUpgrade = await readFile(workspacePath("db/migrations/059_viral_video_real_seeds.sql"), "utf8");
+    const expected = await loadPre070Hooks(pool);
     await loadTicket10Seeds(pool);
     await pool.query(mediaUpgrade);
     await pool.query(upgrade);
     const hooks = await repo.listHooks("all", null, 50);
-    assert.equal(hooks.length, 18);
-    assert.deepEqual(hooks.map(({ createdAt, ...row }) => row), builtinHooks.map(({ createdAt, ...row }) => row));
+    assert.deepEqual(hooks.map(({ createdAt, ...row }) => row), expected.map(({ createdAt, ...row }) => row));
     const creators = await repo.listCreators(query);
     assert.equal(creators.length, 22);
     assert.deepEqual(creators.map(row => ({ ...row, createdAt: new Date(row.createdAt).toISOString() })), creatorSeeds);

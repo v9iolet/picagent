@@ -13,7 +13,7 @@ import { ModelSettings } from "@picagent/core/model-settings";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
 import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
-import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { hookMediaStorage } from "./viral-hook-media-fixture.mjs";
 import { emptyProductCardFields } from "@picagent/shared/product-card";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 import { readZipEntries } from "@picagent/core/zip";
@@ -87,7 +87,7 @@ test("从商品卡到爆款视频成片、改词对比、下载与删除批次",
     productCardRepository,
     promptRepository: prompts,
     viralVideoRepository: new MemoryViralVideoRepository(),
-    storage: new MemoryStorage(),
+    storage: await hookMediaStorage(clip, true),
     provider: {
       async edit() {
         imageCalls++;
@@ -143,12 +143,14 @@ test("从商品卡到爆款视频成片、改词对比、下载与删除批次",
     },
   };
   const writer = createSuiteStudioApp(deps);
+  const submittedVideos = [];
   const app = createSuiteStudioApp({
     ...deps,
     modelSettings: new ModelSettings({ read: async () => settings }),
     videoPollIntervalMs: 450,
     videoProvider: {
       async submitTask(req) {
+        submittedVideos.push(req.videos);
         return { providerTaskId: String(++submits), rawStatus: "queued", renderedPrompt: req.prompt };
       },
       async queryTask({ providerTaskId }) {
@@ -249,6 +251,11 @@ test("从商品卡到爆款视频成片、改词对比、下载与删除批次",
   scriptGate.resolve();
   await btn("重试编剧规划").click();
   await page.getByText("部分失败", { exact: true }).waitFor();
+  assert.equal(submittedVideos.length, 2);
+  for (const urls of submittedVideos) {
+    assert.equal(urls.length, 1);
+    assert.match(decodeURIComponent(urls[0]), /^https:\/\/public-storage\.test\/media\/viral-hooks\/[\da-f-]+\/video\.mp4$/);
+  }
   await page.getByText(/生成失败 · 参考素材格式错误/).waitFor();
   const modal = page.getByRole("dialog", { name: "视频预览与改词" });
   const failedCard = page.getByLabel("视频结果列表").getByRole("article").filter({ has: btn("原样重试") });
