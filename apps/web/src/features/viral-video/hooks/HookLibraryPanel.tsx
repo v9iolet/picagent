@@ -155,7 +155,9 @@ export function HookLibraryPanel({
         <Button variant="outline" onClick={() => page.isFetchNextPageError ? void page.fetchNextPage() : void page.refetch()}>重试</Button>
       </p>}
       {page.isFetching ? <p role="status">正在加载钩子…</p> :
-        !page.error && (items.length === 0 ? <p>当前分类暂无钩子</p> :
+        !page.error && (items.length === 0 ? <p role="status" className="py-8 text-center text-sm text-muted-foreground">
+          {category === "all" ? "暂无钩子" : "该分类暂无内置钩子"}，可通过「管理/新增钩子」上传自己的钩子。
+        </p> :
           page.hasNextPage && <Button variant="outline" className="mt-3" onClick={() => void page.fetchNextPage()}>加载更多</Button>)}
       {preview && (
         <HookPreviewModal

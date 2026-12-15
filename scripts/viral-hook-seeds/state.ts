@@ -15,7 +15,12 @@ export interface SeedTask {
   failed?: boolean;
   stripAudio?: boolean;
   original?: { mediaId: string; sha256: string };
-  downloaded?: { mediaId: string; videoSha256: string; audioStripped: boolean };
+  downloaded?: {
+    mediaId: string;
+    videoSha256: string;
+    audioStripped: boolean;
+    audioFadeOut?: { startSeconds: number; endSeconds: number; codec: "aac" };
+  };
   qc?: Quality;
   review?: { status: "approved" | "rejected"; reason: string; reviewer: string; at: string; noWatermark: boolean };
   published?: { mediaId: string; at: string };
@@ -59,7 +64,12 @@ export class SeedState {
       const { qc, review } = task;
       lines.push(`## ${seed.name}（${seed.id}）`, "", `模型 ${task.model}，任务键 \`${task.key}\``, "");
       if (task.original) lines.push(`[原始下载](${seed.id}/original-${task.original.mediaId}.mp4)`, "");
-      if (task.downloaded) lines.push(`[质检视频](${seed.id}/video.mp4) · ${task.downloaded.audioStripped ? "已无损去音轨" : "保留原始音频设置"}`, "");
+      if (task.downloaded) {
+        const fade = task.downloaded.audioFadeOut;
+        const audio = fade ? `AAC 音频在 ${fade.startSeconds}–${fade.endSeconds} 秒淡出，之后静音`
+          : task.downloaded.audioStripped ? "已无损去音轨" : "保留原始音频设置";
+        lines.push(`[质检视频](${seed.id}/video.mp4) · ${audio}`, "");
+      }
       if (qc?.frames) {
         const links = qc.frames.map((time, i) => `[${time}s](${seed.id}/frame-${i + 1}.webp)`);
         lines.push(links.join(" · "), "", `![人工检查水印和乱码](${seed.id}/contact-sheet.webp)`, "");
@@ -73,7 +83,7 @@ export class SeedState {
         lines.push(qc ? "未通过，" + qc.reason : task.failed ? "上游失败" : task.providerTaskId ? "待续查或质检" : "提交结果未知，需对账", "");
       }
       if (review) lines.push(`${review.status} · ${review.reviewer} · ${review.reason}`, "");
-      if (task.published) lines.push("已发布 " + task.published.mediaId, "");
+      lines.push(task.published ? "已发布 " + task.published.mediaId : "未发布", "");
     }
     await atomicWrite(join(this.dir, "qc-report.md"), lines.join("\n"));
   }
