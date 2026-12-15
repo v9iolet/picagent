@@ -57,6 +57,8 @@ const GEMINI_404_FALLBACK = { fallbackFromProvider: PROVIDER_NAMES["gemini-gener
 
 export class GptImageProvider implements ImageProvider {
   readonly supportsMultipleImages = true;
+  // Use the common ceiling across all supported protocols (including DashScope).
+  readonly maxReferenceImages = 10;
   constructor(private readonly baseUrl: string, private readonly apiKey: string, private readonly timeoutMs = 600_000) {}
 
   async edit(request: ImageEditRequest) {

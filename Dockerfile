@@ -21,7 +21,11 @@ COPY --from=builder /app/apps/web/dist/ /usr/share/nginx/html/
 COPY deploy/nginx/default.conf /etc/nginx/conf.d/default.conf
 EXPOSE 80
 
-FROM workspace AS api
+FROM workspace AS image-runtime
+# Sharp uses Pango for the same CJK and Latin typography on API and worker.
+RUN apk add --no-cache font-noto-cjk font-noto
+
+FROM image-runtime AS api
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3001
 # Reuse Corepack and pnpm without shipping their caches in the Node images.
 RUN --mount=type=cache,id=picagent-tools,target=/root/.cache \
@@ -36,7 +40,7 @@ USER node
 EXPOSE 3001 9464
 CMD ["node", "apps/api/dist/index.js"]
 
-FROM workspace AS worker
+FROM image-runtime AS worker
 ENV NODE_ENV=production
 RUN --mount=type=cache,id=picagent-tools,target=/root/.cache \
     --mount=type=cache,id=picagent-pnpm,target=/pnpm/store \

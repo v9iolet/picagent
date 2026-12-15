@@ -131,7 +131,7 @@ export class MemoryTaskRepository implements TaskRepository {
     return entries;
   }
   async updateTask(id: string, patch: Partial<Pick<SuiteTask, "title" | "purpose" | "promptDraft" | "sourceInputImageId" | "generationParams" | "status" | "sourceLibraryReferenceId" | "sourceResourceVersionId" | "sourceRevision">>) { const current = this.tasks.get(id); if (!current) return null; const now = new Date().toISOString(); const changed = patch.promptDraft !== undefined && patch.promptDraft !== current.promptDraft; const archivedAt = patch.status === "archived" ? (current.archivedAt ?? now) : current.archivedAt; const next = { ...current, ...patch, archivedAt, promptRevision: changed ? current.promptRevision + 1 : current.promptRevision, updatedAt: now }; this.tasks.set(id, next); return next; }
-  async beginBatch(input: { batch: TaskGenerationBatch; slots: TaskResultSlot[]; attempts: TaskGenerationAttempt[] }, singleTaskPrompt?: string) {
+  async beginBatch(input: { batch: TaskGenerationBatch; slots: TaskResultSlot[]; attempts: TaskGenerationAttempt[]; singleTaskParams?: SuiteTask["generationParams"] }, singleTaskPrompt?: string) {
     const { batch } = input;
     const scope = `${batch.suiteId}:${batch.idempotencyKey}`;
     const existing = this.batchKeys.get(scope);
@@ -148,7 +148,7 @@ export class MemoryTaskRepository implements TaskRepository {
     if (singleTaskPrompt !== undefined) {
       const task = this.tasks.get(batch.taskIds[0])!;
       const revision = task.promptRevision + Number(task.promptDraft !== singleTaskPrompt);
-      this.tasks.set(task.id, { ...task, promptDraft: singleTaskPrompt, promptRevision: revision, promptSha256: createHash("sha256").update(singleTaskPrompt).digest("hex") });
+      this.tasks.set(task.id, { ...task, generationParams: input.singleTaskParams ?? task.generationParams, promptDraft: singleTaskPrompt, promptRevision: revision, promptSha256: createHash("sha256").update(singleTaskPrompt).digest("hex") });
       input.attempts[0].promptSnapshot.promptRevision = revision;
     }
     this.batches.set(batch.id, batch);

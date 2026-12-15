@@ -159,7 +159,7 @@ export class PostgresTaskRepository implements TaskRepository {
       patch.sourceInputImageId !== undefined, patch.sourceLibraryReferenceId !== undefined, patch.sourceResourceVersionId !== undefined]);
     return r.rows[0] ?? null;
   }
-  async beginBatch(input: { batch: TaskGenerationBatch; slots: TaskResultSlot[]; attempts: TaskGenerationAttempt[] }, singleTaskPrompt?: string) {
+  async beginBatch(input: { batch: TaskGenerationBatch; slots: TaskResultSlot[]; attempts: TaskGenerationAttempt[]; singleTaskParams?: SuiteTask["generationParams"] }, singleTaskPrompt?: string) {
     const c = await this.pool.connect();
     try {
       await c.query("BEGIN");
@@ -178,9 +178,11 @@ export class PostgresTaskRepository implements TaskRepository {
       if (running.rowCount) throw new Error("TASK_GENERATION_IN_PROGRESS");
       if (singleTaskPrompt !== undefined) {
         const updated = await c.query<{ revision: number }>(`UPDATE suite_workbench.suite_tasks SET prompt_draft=$2,
-          prompt_sha256=$3, prompt_revision=prompt_revision + (prompt_draft <> $2)::int
+          prompt_sha256=$3, prompt_revision=prompt_revision + (prompt_draft <> $2)::int,
+          generation_params_json=COALESCE($4::jsonb,generation_params_json)
           WHERE id=$1 RETURNING prompt_revision AS revision`,
-        [input.batch.taskIds[0], singleTaskPrompt, createHash("sha256").update(singleTaskPrompt).digest("hex")]);
+        [input.batch.taskIds[0], singleTaskPrompt, createHash("sha256").update(singleTaskPrompt).digest("hex"),
+          input.singleTaskParams ? JSON.stringify(input.singleTaskParams) : null]);
         input.attempts[0].promptSnapshot.promptRevision = updated.rows[0].revision;
       }
       await c.query("INSERT INTO suite_workbench.task_generation_batches (id,suite_id,kind,requested_count,task_ids_json,status,idempotency_key,created_at,started_at) VALUES ($1,$2,$3,$4,$5,'running',$6,$7,$7)", [input.batch.id,input.batch.suiteId,input.batch.kind,input.batch.requestedCount,JSON.stringify(input.batch.taskIds),input.batch.idempotencyKey,input.batch.createdAt]);

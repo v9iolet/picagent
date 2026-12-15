@@ -246,7 +246,7 @@ export interface VideoProvider {
   downloadVideo(request: VideoDownloadRequest): Promise<VideoDownloadResult>;
 }
 
-export interface ImageProvider { supportsMultipleImages?: boolean; edit(request: ImageEditRequest): Promise<ImageEditResult> }
+export interface ImageProvider { supportsMultipleImages?: boolean; maxReferenceImages?: number; edit(request: ImageEditRequest): Promise<ImageEditResult> }
 
 export interface RagChunkRef { id: string; version: string }
 export interface RagChunkSummary { id: string; version: string; title: string; summary: string; fieldValues: Record<string, unknown>; sourceKind: string; sourceAssetPaths: string[]; contentSha256: string }
@@ -615,7 +615,7 @@ export interface TaskRepository {
   getTask(taskId: string): Promise<SuiteTask | null>;
   listTasks(suiteId: string): Promise<SuiteTask[]>;
   updateTask(taskId: string, patch: Partial<Pick<SuiteTask, "title" | "purpose" | "promptDraft" | "sourceInputImageId" | "generationParams" | "status" | "sourceLibraryReferenceId" | "sourceResourceVersionId" | "sourceRevision">>): Promise<SuiteTask | null>;
-  beginBatch(input: { batch: TaskGenerationBatch; slots: TaskResultSlot[]; attempts: TaskGenerationAttempt[] }, singleTaskPrompt?: string): Promise<{ batch: TaskGenerationBatch; slots: TaskResultSlot[]; attempts: TaskGenerationAttempt[]; duplicate: boolean }>;
+  beginBatch(input: { batch: TaskGenerationBatch; slots: TaskResultSlot[]; attempts: TaskGenerationAttempt[]; singleTaskParams?: SuiteTask["generationParams"] }, singleTaskPrompt?: string): Promise<{ batch: TaskGenerationBatch; slots: TaskResultSlot[]; attempts: TaskGenerationAttempt[]; duplicate: boolean }>;
   getBatch(batchId: string): Promise<TaskGenerationBatch | null>;
   listBatches(suiteId: string): Promise<TaskGenerationBatch[]>;
   getSlot(slotId: string): Promise<TaskResultSlot | null>;

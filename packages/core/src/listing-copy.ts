@@ -14,7 +14,7 @@ export type ListingImage = Pick<
   | "height"
   | "sha256"
   | "originalFilename"
->;
+> & { role?: string };
 export interface ListingVersion {
   id: string;
   versionNumber: number;

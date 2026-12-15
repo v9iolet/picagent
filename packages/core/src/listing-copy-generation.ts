@@ -1,3 +1,4 @@
+import { productReferences } from "./product-image-role.js";
 import { isUuid } from "./http/validators.js";
 import { now } from "./api-response.js";
 import {
@@ -64,8 +65,10 @@ export function listingOperations(deps: ListingGenerationDependencies) {
       if (!template) throw new ListingError("LISTING_TEMPLATE_NOT_PUBLISHED");
       const llm = await deps.vision();
       if (!llm) throw new ListingError("LLM_NOT_CONFIGURED");
+      const products = productReferences(job.inputImages);
+      if (!products.length) throw new ListingError("INPUT_IMAGES_REQUIRED");
       const visionImages = await Promise.all(
-        job.inputImages.map(async (i) => {
+        products.map(async (i) => {
           const object = await deps.storage.get(i.originalObjectKey);
           if (!object) throw new ListingError("INPUT_OBJECT_NOT_FOUND");
           return {
@@ -110,7 +113,7 @@ export function listingOperations(deps: ListingGenerationDependencies) {
           templateVersionId: template.templateVersionId,
           templateCode: template.code,
           templateVersionNo: template.versionNo,
-          input: { ...input, images: job.inputImages.map((i) => ({ id: i.id, sha256: i.sha256 })) },
+          input: { ...input, images: products.map((i) => ({ id: i.id, sha256: i.sha256 })) },
           model: { name: llm.provider, model: llm.model, isFake: llm.isFake, channel: llm.channel },
         },
       };
