@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { VIRAL_HOOK_CATEGORIES } from "@picagent/shared/viral-video";
 import { formatHookDuration } from "@picagent/shared/viral-video-hooks";
-import type { HookFilter, HookView } from "@picagent/shared/viral-video-hooks";
+import type { HookFilter, HookMetadataFilters, HookView } from "@picagent/shared/viral-video-hooks";
 import { Badge } from "../../../components/shadcn/badge";
 import { Button } from "../../../components/shadcn/button";
 import { Card } from "../../../components/shadcn/card";
+import { Input } from "../../../components/shadcn/input";
 import { Switch } from "../../../components/shadcn/switch";
+import { VideoSelect } from "../VideoSelect";
 import { useHookPages } from "../viral-video-queries";
+import { hookLanguages, speechModes, suggestedHookFilters } from "./hook-metadata";
 import { HookManageModal } from "./HookManageModal";
 import { HookPreviewModal } from "./HookPreviewModal";
 
@@ -55,6 +58,7 @@ function HookCard({
           hook.coverPreviewUrl && <img src={hook.coverPreviewUrl} alt="" loading="lazy" />
         )}
         <Badge className="absolute top-2 right-2 bg-black/70 text-white">{formatHookDuration(hook.durationSeconds)}</Badge>
+        <Badge className="absolute bottom-2 left-2 bg-black/70 text-white">{speechModes[hook.speechMode]}</Badge>
         {selected && <Badge className="absolute top-2 left-2 bg-emerald-800 text-white">已引用</Badge>}
       </button>
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 p-2.5">
@@ -72,16 +76,32 @@ function HookCard({
 }
 
 export function HookLibraryPanel({
+  language,
   value,
   onChange,
   visible = true,
 }: {
+  language?: string;
   value: HookView | null;
   onChange(hook: HookView | null): void;
   visible?: boolean;
 }) {
   const [category, setCategory] = useState<HookFilter>("all");
-  const page = useHookPages(category, visible);
+  const [manual, setManual] = useState<HookMetadataFilters>();
+  const [product, setProduct] = useState("");
+  const [productCategory, setProductCategory] = useState<string>();
+  useEffect(() => {
+    const timer = window.setTimeout(() => setProductCategory(product.trim() || undefined), 250);
+    return () => window.clearTimeout(timer);
+  }, [product]);
+  const filters = manual ?? suggestedHookFilters(language);
+  const matching = useHookPages(category, { ...filters, productCategory }, visible);
+  // Only broaden an automatic language suggestion when no category has a match.
+  const fallback = !manual && !!filters.language && !matching.error &&
+    matching.data?.pages[0].categories.every(item => item.count === 0) === true;
+  const allLanguages = useHookPages(category, { productCategory }, visible && fallback);
+  const page = fallback ? allLanguages : matching;
+  const active: HookMetadataFilters = fallback ? {} : filters;
   const [autoplay, setAutoplay] = useState(false);
   const [preview, setPreview] = useState("");
   const [manage, setManage] = useState(false);
@@ -115,6 +135,7 @@ export function HookLibraryPanel({
     };
   }, []);
   const items = page.data?.pages.flatMap(p => p.items) ?? [];
+  const products = new Set(items.flatMap(hook => hook.productCategories));
   return (
     <section ref={panel} hidden={!visible} aria-label="开头钩子库">
       <header className="flex flex-wrap items-center justify-between gap-2">
@@ -138,6 +159,37 @@ export function HookLibraryPanel({
           </Button>
         ))}
       </div>
+      <div role="group" aria-label="钩子筛选" className="mb-3 flex flex-wrap items-end gap-2">
+        <div className="min-w-32 flex-1">
+          <VideoSelect label="钩子语言" value={active.language ?? "all"} options={{ all: "全部语言", ...hookLanguages }}
+            onChange={value => setManual({ ...active, language: value === "all" ? undefined : value })} />
+        </div>
+        <div className="min-w-32 flex-1">
+          <VideoSelect label="口播模式" value={active.speechMode ?? "all"} options={{ all: "全部模式", ...speechModes }}
+            onChange={value => setManual({ ...active, speechMode: value === "all" ? undefined : value as HookView["speechMode"] })} />
+        </div>
+        <label className="grid min-w-36 flex-1 gap-1 text-xs text-secondary-foreground">
+          适用品类
+          <Input type="search" list="hook-products" placeholder="输入完整品类名" maxLength={64} value={product}
+            onChange={event => setProduct(event.target.value)}
+            onBlur={() => setProductCategory(product.trim() || undefined)} />
+        </label>
+        <datalist id="hook-products">
+          {[...products].map(name => <option key={name} value={name} />)}
+        </datalist>
+        {language && <label className="flex h-8 items-center gap-1.5 text-xs">
+          <Switch checked={!manual} onCheckedChange={enabled => setManual(enabled ? undefined : active)} />跟随语言设置
+        </label>}
+        <Button type="button" variant="ghost" onClick={() => {
+          setCategory("all");
+          setProduct("");
+          setProductCategory(undefined);
+          setManual({});
+        }}>清空筛选</Button>
+      </div>
+      {fallback && <p className="mb-3 text-xs text-muted-foreground">
+        {productCategory && "该品类"}暂无标注为{hookLanguages[filters.language!]}的钩子，已显示全部语言。
+      </p>}
       <div role="group" aria-label="钩子列表" className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,158px),1fr))] gap-3">
         {items.map((hook) => (
           <HookCard
@@ -155,7 +207,7 @@ export function HookLibraryPanel({
         <Button variant="outline" onClick={() => page.isFetchNextPageError ? void page.fetchNextPage() : void page.refetch()}>重试</Button>
       </p>}
       {page.isFetching ? <p role="status">正在加载钩子…</p> :
-        !page.error && (items.length === 0 ? <p>当前分类暂无钩子</p> :
+        !page.error && (items.length === 0 ? <p>暂无符合条件的钩子，请调整或清空筛选。</p> :
           page.hasNextPage && <Button variant="outline" className="mt-3" onClick={() => void page.fetchNextPage()}>加载更多</Button>)}
       {preview && (
         <HookPreviewModal

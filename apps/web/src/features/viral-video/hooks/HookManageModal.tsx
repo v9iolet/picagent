@@ -1,16 +1,19 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { VIRAL_HOOK_CATEGORIES } from "@picagent/shared/viral-video";
+import { VIRAL_HOOK_CATEGORIES, VIRAL_MARKETS, VIRAL_SHORT_DRAMA_TYPES, VIRAL_TYPES } from "@picagent/shared/viral-video";
+import { defaultHookMetadata } from "@picagent/shared/viral-video-hooks";
 import type { HookCategory, HookFields, HookView } from "@picagent/shared/viral-video-hooks";
 import { uploadWithProgress } from "../../../api/http";
 import { hookApi } from "../../../api/viral-video-hooks";
 import { Button } from "../../../components/shadcn/button";
+import { Checkbox } from "../../../components/shadcn/checkbox";
 import { Input } from "../../../components/shadcn/input";
 import { Sheet, SheetContent, SheetTitle } from "../../../components/shadcn/sheet";
 import { Textarea } from "../../../components/shadcn/textarea";
 import { useDraftScope } from "../../../context/DraftBoundary";
 import { useHookChoices, videoKeys } from "../viral-video-queries";
 import { VideoSelect } from "../VideoSelect";
+import { hookLanguages, readHookMetadata, speechModes } from "./hook-metadata";
 
 interface Props {
   onClose(): void;
@@ -27,7 +30,10 @@ async function readFields(data: FormData, hook: HookView | undefined, progress: 
   if (!intro || [...intro].length > 200) throw new Error("镜头手法须为 1 至 200 字");
   if (!sort || !Number.isInteger(sortOrder) || sortOrder < -2147483648 || sortOrder > 2147483647)
     throw new Error("排序须为 32 位整数");
-  const fields: Partial<HookFields> = { name, intro, sortOrder, categoryCode: data.get("category") as HookCategory };
+  const fields: Partial<HookFields> = {
+    name, intro, sortOrder, categoryCode: data.get("category") as HookCategory,
+    ...readHookMetadata(data, hook),
+  };
   if (data.get("source") === "external_url") {
     fields.videoSourceKind = "external_url";
     fields.externalVideoUrl = String(data.get("url"));
@@ -47,6 +53,9 @@ async function readFields(data: FormData, hook: HookView | undefined, progress: 
       Object.assign(fields, { videoSourceKind: "upload" }, uploaded);
     } else if (cover?.size || hook?.videoSourceKind !== "upload") throw new Error("请选择要上传的视频");
   }
+  const duration = fields.durationSeconds ?? hook?.durationSeconds;
+  if (fields.revealAtMs != null && duration != null && fields.revealAtMs / 1000 > duration)
+    throw new Error("揭晓时刻不能超过钩子视频时长");
   return fields;
 }
 
@@ -116,6 +125,7 @@ function HookFieldsEditor({ hook, disabled }: { hook?: HookView; disabled: boole
     <label>名称<Input name="name" required maxLength={40} defaultValue={hook?.name} /></label>
     <VideoSelect label="分类" name="category" value={category} disabled={disabled} onChange={setCategory} options={VIRAL_HOOK_CATEGORIES} />
     <label>镜头手法<Textarea name="intro" required maxLength={200} defaultValue={hook?.intro} /></label>
+    <HookMetadataEditor hook={hook} disabled={disabled} />
     <label>排序<Input type="number" name="sort" defaultValue={hook?.sortOrder ?? 0} /></label>
     <VideoSelect label="视频来源" name="source" value={source} disabled={disabled} onChange={setSource}
       options={{ upload: "本地上传视频（2–15s MP4/MOV）", external_url: "外部公网 HTTPS 链接" }} />
@@ -128,4 +138,46 @@ function HookFieldsEditor({ hook, disabled }: { hook?: HookView; disabled: boole
       <label>时长（秒）<Input type="number" name="duration" min={2} max={15} step="any" required defaultValue={hook?.durationSeconds} /></label>
     </>}
   </fieldset>;
+}
+
+const videoTypes = Object.fromEntries(
+  Object.entries({ ...VIRAL_TYPES, ...VIRAL_SHORT_DRAMA_TYPES }).map(([key, type]) => [key, type.name]),
+);
+
+function HookMetadataEditor({ hook, disabled }: { hook?: HookView; disabled: boolean }) {
+  const metadata = hook ?? defaultHookMetadata();
+  const [mode, setMode] = useState<string>(metadata.speechMode);
+  const [ratio, setRatio] = useState<string>(metadata.aspectRatio);
+  function choices(name: "languages" | "markets" | "compatibleTypes", label: string, options: Record<string, string>) {
+    const selected = metadata[name];
+    const values = new Set([...selected, ...Object.keys(options)]);
+    return <div role="group" aria-label={label} className="grid gap-1.5">
+      {label}
+      <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
+        {[...values].map(value => <label key={value} className="flex! items-center wrap-anywhere">
+          <Checkbox name={name} value={value} disabled={disabled} defaultChecked={selected.includes(value)} />
+          {options[value] ?? value}
+        </label>)}
+      </div>
+    </div>;
+  }
+  return <details className="rounded-md border border-solid border-border p-2.5">
+    <summary className="cursor-pointer">钩子标注（选填）</summary>
+    <div className="mt-3 grid gap-3">
+      <div className="grid grid-cols-2 gap-2">
+        <VideoSelect label="口播模式" name="speechMode" options={speechModes} value={mode} onChange={setMode} disabled={disabled} />
+        <VideoSelect label="画面比例" name="aspectRatio" options={{ "9:16": "9:16", "1:1": "1:1", "16:9": "16:9" }}
+          value={ratio} onChange={setRatio} disabled={disabled} />
+      </div>
+      <label>揭晓时刻（秒）<Input name="revealAt" type="number" min={0} max={15} step={0.001}
+        defaultValue={metadata.revealAtMs == null ? "" : metadata.revealAtMs / 1000} /></label>
+      <label>适用品类<Input name="productCategories" placeholder="如饮具、厨具" defaultValue={metadata.productCategories.join("、")} /></label>
+      <label>手法标签<Input name="techniques" placeholder="如推近、反转" defaultValue={metadata.techniques.join("、")} /></label>
+      <label>所需商品特征<Input name="requiredFeatures" placeholder="如透明、可折叠" defaultValue={metadata.requiredFeatures.join("、")} /></label>
+      <small className="text-muted-foreground">多项用顿号或逗号分隔，每组最多 32 项，每项限 64 字。</small>
+      {choices("languages", "钩子语言", hookLanguages)}
+      {choices("markets", "适用市场", VIRAL_MARKETS)}
+      {choices("compatibleTypes", "适用爆款类型", videoTypes)}
+    </div>
+  </details>;
 }
