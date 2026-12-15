@@ -14,6 +14,8 @@ export const stageLabel = (stage: ApiLibraryResource["stage"]) => ({
   plan: "计划生成",
   structure_plan: "结构规划",
   category_prompt: "类别提示词",
+  suite_domain_rule: "套图·品类视觉规则",
+  suite_ai_write: "套图·AI 帮写",
   task_image: "单卡创作",
   reverse_prompt: "爆品图反推",
   listing_copy: "上架文案",

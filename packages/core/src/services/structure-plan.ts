@@ -10,6 +10,7 @@ import {
   type SuiteCategoryGroups,
 } from "@picagent/shared/suite-categories";
 import { allocateSellingPointLayouts, resolveSellingPointLayouts } from "@picagent/shared/selling-point-layouts";
+import { normalizeDetectedDomain, normalizeStylePalette } from "./suite-domain-rules.js";
 import { createHash } from "node:crypto";
 import type { PromptTemplateRuntime } from "../prompt-library.js";
 import type {
@@ -239,10 +240,14 @@ export function normalizeStructureOutput(value: unknown): StructureOutput | null
   const categoryAllocations = rawAllocations?.map((item) => normalizeStructureAllocation(item)) ?? null;
   const globalStyleCard = source.globalStyleCard;
   const productTopology = normalizeProductTopology(source.productTopology);
+  const detectedDomain = normalizeDetectedDomain(source.detectedDomain);
+  const stylePalette = normalizeStylePalette(source.stylePalette);
   if (source.schemaVersion !== "suite-structure-plan-v2" || (status !== "READY_FOR_REVIEW" && status !== "NEEDS_HUMAN_INPUT") || !mainAllocation || !Number.isInteger(source.detailImageCount) || !categoryAllocations || categoryAllocations.some((item) => !item) || !globalStyleCard || typeof globalStyleCard !== "object" || Array.isArray(globalStyleCard) || typeof (globalStyleCard as Record<string, unknown>).promptPrefix !== "string") return null;
   return {
     schemaVersion: "suite-structure-plan-v2",
     ...(productTopology && { productTopology }),
+    ...(detectedDomain && { detectedDomain }),
+    ...(stylePalette && { stylePalette }),
     status,
     mainAllocation: { category: "main", count: mainAllocation.count, reason: mainAllocation.reason, sourceImageIds: mainAllocation.sourceImageIds, factRefs: mainAllocation.factRefs, missingFacts: mainAllocation.missingFacts },
     detailImageCount: Number(source.detailImageCount),
@@ -453,6 +458,12 @@ export function createPlanServices(deps: StudioDependencies, categoryPromptRepos
       ].join("\n");
       const rules = conditionalTopologyRules(categoryCode, evidence);
       if (rules) universalInput.conditional_topology_rules = rules;
+    }
+    if (allowed.has("domain_visual_rules") && snapshot.requestSummary.domainVisualRules) {
+      universalInput.domain_visual_rules = snapshot.requestSummary.domainVisualRules;
+    }
+    if (allowed.has("style_palette") && isStructurePlanV2(snapshot.structure) && snapshot.structure.stylePalette) {
+      universalInput.style_palette = JSON.stringify(snapshot.structure.stylePalette);
     }
     const visualStyle = snapshot.dynamicInput.visual_style ?? snapshot.requestSummary.visualStyle;
     if (allowed.has("visual_style") && typeof visualStyle === "string" && visualStyle.trim()) {

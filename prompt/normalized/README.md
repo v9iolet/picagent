@@ -26,6 +26,25 @@
 | `general.repair.factuality` | 信息真实性返修 | `repair` | `task_image` | `信息虚构返修` |
 | `general.repair.design` | 商业设计完成度返修 | `repair` | `task_image` | `设计普通返修` |
 
+## 商品套图
+
+迁移 `068` 首次发布下列 8 份模板，重放保留后续编辑与退役决定。
+
+| 文件 | Code | Stage | 用途 |
+|---|---|---|---|
+| `suite-domain-rule-electronics.md` | `suite.domain.electronics` | `suite_domain_rule` | 3C数码 |
+| `suite-domain-rule-beauty.md` | `suite.domain.beauty` | `suite_domain_rule` | 美妆个护 |
+| `suite-domain-rule-apparel.md` | `suite.domain.apparel` | `suite_domain_rule` | 服饰鞋包 |
+| `suite-domain-rule-food.md` | `suite.domain.food` | `suite_domain_rule` | 食品饮料 |
+| `suite-domain-rule-furniture.md` | `suite.domain.furniture` | `suite_domain_rule` | 家具家装 |
+| `suite-domain-rule-household.md` | `suite.domain.household` | `suite_domain_rule` | 百货杯壶 |
+| `suite-domain-rule-seafood.md` | `suite.domain.seafood` | `suite_domain_rule` | 生鲜海产 |
+| `suite-ai-write.md` | `suite.ai-write` | `suite_ai_write` | 根据原图和可选商品卡生成结构化简报 |
+
+结构规划优先采用手选品类，自动识别的置信度达到 0.7 时才使用对应规则。类别规划只接收命中品类的规则与本批色板。四种单卡返修预设提炼自 `general-repair-*.md`，沿用原图或当前图重绘时均可选择，旧模板保持退役。
+
+两阶段分组模板单独通过 `pnpm import-prompts --publish prompt/normalized/general-structure-plan-groups.md prompt/normalized/general-category-prompt-groups.md` 更新。发布前可将 `--publish` 换成 `--dry-run` 验证。
+
 ## A+详情
 
 | 文件 | Code | Stage | 用途 |

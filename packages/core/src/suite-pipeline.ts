@@ -10,7 +10,9 @@ import { requiresPureWhiteMainImage } from "@picagent/shared/platform-main-backg
 import { mergeProductCardFacts, readProductCardSnapshot } from "@picagent/shared/product-card";
 import { productNameFor } from "@picagent/shared/product-name";
 import { SUITE_CATEGORY_GROUPS, SMART_SUITE_STRUCTURE_PRESET } from "@picagent/shared/suite-categories";
-import { resolveSellingPointLayouts, resolveVisualStyle } from "@picagent/shared/selling-point-layouts";
+import { resolveSellingPointLayouts } from "@picagent/shared/selling-point-layouts";
+import { resolveVisualStyle } from "@picagent/shared/visual-styles";
+import { isSuiteDomain } from "@picagent/shared/suite-domains";
 import { resolveDeliverySlots, type DeliveryEditChildLike } from "@picagent/shared/workbench-delivery";
 import { errorMessages, fail } from "./api-errors.js";
 import { ok, asRecord, dataOf, now, type AppResponse } from "./api-response.js";
@@ -162,6 +164,7 @@ function normalizeVisualConfig(config: SuitePipelineRun["config"]): SuitePipelin
   return {
     ...config,
     visualStyle: resolveVisualStyle(config.visualStyle).id,
+    productDomain: isSuiteDomain(config.productDomain) ? config.productDomain : "auto",
     sellingPointLayouts: smart ? [] : resolveSellingPointLayouts(config.sellingPointLayouts, count).map(({ id }) => id),
   };
 }
@@ -302,6 +305,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
           emphasis_requirements: emphasisRequirements,
           aspect_ratio: config.aspectRatio ?? "1:1",
           visual_style: visualStyle,
+          product_domain: config.productDomain ?? "auto",
           ...(layouts.length > 0 && { selling_point_layouts: JSON.stringify(layouts) }),
           main_image_background: requiresPureWhiteMainImage(platform) ? "pure_white_required" : "flexible",
           main_image_count: smart ? SMART_SUITE_STRUCTURE_PRESET.main_image_count : groups.main.count,
@@ -314,7 +318,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
         const planResponse = await deps.planGeneration.structure({ suiteId }, `${executionKey}:structure`, {
             templateVersionId: structureTemplate.templateVersionId,
             dynamicInput: Object.fromEntries(Object.entries(dynamicInput).filter(([key]) => allowed.has(key))),
-            humanInput: {},
+            humanInput: { visualStyleId: style.id, ...(!allowed.has("product_domain") && { productDomain: config.productDomain }) },
             useOriginalImages: resumePhase !== "base_refining" && !refined,
         }, last);
         checkResponse(planResponse, "STRUCTURE_PLAN_FAILED");

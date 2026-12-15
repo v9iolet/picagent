@@ -1,3 +1,4 @@
+import { suiteVisualSnapshot } from "./services/suite-domain-rules.js";
 import { createHash } from "node:crypto";
 import { PURE_WHITE_MAIN_IMAGE_REQUIREMENTS } from "@picagent/shared/platform-main-background";
 import type { CategoryPromptItem, CategoryPromptRequest, PlanItem, PlanSnapshot, ProductTopology } from "./types.js";
@@ -231,6 +232,7 @@ export function materializeCategoryPlanItems(snapshot: PlanSnapshot, requests: C
   if (!expected.length) return null;
 
   const style = snapshot.structure.globalStyleCard;
+  const visuals = suiteVisualSnapshot(snapshot.structure);
   const platform = typeof snapshot.dynamicInput.platform_text_rule === "string"
     ? snapshot.dynamicInput.platform_text_rule
     : typeof snapshot.dynamicInput.text_strategy === "string" ? snapshot.dynamicInput.text_strategy : undefined;
@@ -287,7 +289,18 @@ export function materializeCategoryPlanItems(snapshot: PlanSnapshot, requests: C
       const platformConstraints = pureWhiteMain
         ? [PURE_WHITE_MAIN_IMAGE_REQUIREMENTS + "此要求优先于风格与场景要求。", platform].filter(Boolean).join(" ")
         : platform;
-      const prompt = composeSuiteTaskPrompt({ globalStyleCard: style, categoryPrompt, platformConstraints, factConstraints: factText || undefined });
+      const palette = visuals.stylePalette;
+      const styleSpec = visuals.styleSpec;
+      const styleDetails = palette && !(code === "main" && snapshot.dynamicInput.main_image_background === "pure_white_required")
+        ? [
+            `非商品区域主色 ${palette.primary}、辅色 ${palette.secondary}、底色 ${palette.background}`,
+            palette.accent && `强调色 ${palette.accent}`, styleSpec?.lightingDirection,
+            output.allowsTextOverlay !== "no" && palette.typographyTone,
+            output.allowsTextOverlay !== "no" && styleSpec && `图标采用${styleSpec.iconStroke}`,
+          ].filter(Boolean).join("，")
+        : "";
+      const globalStyleCard = styleDetails ? { promptPrefix: `${styleText(style)}。设计参考（色号不上图）：${styleDetails}` } : style;
+      const prompt = composeSuiteTaskPrompt({ globalStyleCard, categoryPrompt, platformConstraints, factConstraints: factText || undefined });
       items.push({
         id, ordinal: items.length + 1, imageType: code === "main" ? "main" : "detail", title: output.title, purpose: output.purpose,
         categoryTemplateVersionId: request.templateVersionId, categoryRequestId: request.id,
@@ -296,7 +309,7 @@ export function materializeCategoryPlanItems(snapshot: PlanSnapshot, requests: C
         // Plan items persist these values in suggested_params_json. Null leaves quality to the channel
         // instead of inheriting the legacy medium default from the task repositories.
         suggestedParams: {
-          quality: null, ...output.suggestedParams,
+          quality: null, ...output.suggestedParams, ...visuals,
           categoryTemplateVersionId: request.templateVersionId, categoryRequestId: request.id,
         },
         promptSha256: promptSha256(prompt),

@@ -1,3 +1,5 @@
+import type { PROMPT_STAGES } from "@picagent/shared/resource-schemas";
+import type { SuiteVisualSnapshot } from "@picagent/shared/suite-domains";
 import type { AplusImageVersionMetadata, AplusTaskMetadata, DetailSizePresets } from "@picagent/shared/aplus";
 import type { ListingRules } from "@picagent/shared/listing-config";
 import type { ModelChannelSnapshot } from "@picagent/shared/model-settings";
@@ -28,7 +30,7 @@ export interface ApiPromptInputField {
 }
 export interface ApiPromptTemplate {
   templateId: string; templateVersionId: string; versionNo: number; code: string; name: string;
-  kind: string; stage: "base_refine" | "plan" | "structure_plan" | "category_prompt" | "task_image" | "reverse_prompt" | "listing_copy" | "replica_prompt" | "product_onboarding" | "aplus_plan" | "aplus_module_rule" | "aplus_image" | "aplus_ai_write" | "viral_video_script" | "viral_video_type_rule" | "viral_video_ai_write" | "viral_video_creator_prompt"; executionTarget: "llm" | "image_model";
+  kind: string; stage: (typeof PROMPT_STAGES)[number]; executionTarget: "llm" | "image_model";
   inputSchema: ApiPromptInputField[]; applicability: Record<string, unknown>;
   usedBy?: string[]; status?: "draft" | "published" | "retired";
 }
@@ -45,7 +47,7 @@ export interface ApiRagChunk { id: string; version: string; title: string; summa
 export interface ApiPlanItem { id: string; ordinal: number; imageType: "main" | "detail"; title: string; purpose: string; prompt: string }
 export interface ApiStructureAllocation { category: string; requirement: "required" | "optional"; count: number; reason: string; sourceImageIds: string[]; factRefs: string[]; missingFacts: string[] }
 export interface ApiMainAllocation { category: "main"; count: number; reason: string; sourceImageIds: string[]; factRefs: string[]; missingFacts: string[] }
-export interface ApiStructurePlan {
+export interface ApiStructurePlan extends SuiteVisualSnapshot {
   schemaVersion?: "suite-structure-plan-v1" | "suite-structure-plan-v2";
   status?: "READY" | "READY_FOR_REVIEW" | "NEEDS_HUMAN_INPUT";
   mainAllocation?: ApiMainAllocation;

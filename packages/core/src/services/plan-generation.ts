@@ -5,6 +5,7 @@ import { isUuid } from "../http/validators.js";
 import { isStructurePlanV2 } from "../suite-views.js";
 import { fail, errorMessages } from "../api-errors.js";
 import { ok, asRecord } from "../api-response.js";
+import { freezeSuiteVisuals, suiteVisualSnapshot } from "./suite-domain-rules.js";
 import { validateDynamicInput } from "../prompt-library.js";
 import { materializeCategoryPlanItems } from "../suite-task-prompt.js";
 import { isTransientError } from "../queue/runtime.js";
@@ -128,8 +129,10 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
       if (validationError) { await deps.planRepository!.failAttempt(attempt.id, "STRUCTURE_PLAN_INVALID", errorMessages.STRUCTURE_PLAN_INVALID, summarizeOutput(raw, { validationError })); return; }
       const latest = await deps.planRepository!.getLatestSnapshot(suiteId);
       const { schemaVersion, ...draft } = output;
-      const structure = enforceHeroFirstAllocations(draft, attempt.inputImageIds);
-      const snapshot: PlanSnapshot = { id: randomUUID(), suiteId, revisionNumber: (latest?.revisionNumber ?? 0) + 1, revisionKind: "llm", parentSnapshotId: latest?.id ?? null, templateVersionId, dynamicInput, humanInput, chunks: chunks.map((chunk) => ({ sourceChunkId: chunk.id, sourceVersion: chunk.version, title: chunk.title, content: chunk.content, fieldValues: chunk.fieldValues, sourceKind: chunk.sourceKind, sourceAssetPaths: chunk.sourceAssetPaths, contentSha256: chunk.contentSha256 })), inputImageIds: attempt.inputImageIds, baseVersionIds: attempt.baseVersionIds, provider: attempt.provider, requestSummary: { phase: "structure_plan", templateVersionId, ...(useOriginalImages && { useOriginalImages }) }, rawOutputSummary: summarizeOutput(raw), schemaVersion, items: [], phase: "structure_plan", confirmationStatus: "draft", confirmationMode: "human", confirmedAt: null, structure, createdAt: new Date().toISOString() };
+      const { structure, domainVisualRules } = await freezeSuiteVisuals(
+        deps.promptRepository!, enforceHeroFirstAllocations(draft, attempt.inputImageIds), dynamicInput, humanInput,
+      );
+      const snapshot: PlanSnapshot = { id: randomUUID(), suiteId, revisionNumber: (latest?.revisionNumber ?? 0) + 1, revisionKind: "llm", parentSnapshotId: latest?.id ?? null, templateVersionId, dynamicInput, humanInput, chunks: chunks.map((chunk) => ({ sourceChunkId: chunk.id, sourceVersion: chunk.version, title: chunk.title, content: chunk.content, fieldValues: chunk.fieldValues, sourceKind: chunk.sourceKind, sourceAssetPaths: chunk.sourceAssetPaths, contentSha256: chunk.contentSha256 })), inputImageIds: attempt.inputImageIds, baseVersionIds: attempt.baseVersionIds, provider: attempt.provider, requestSummary: { phase: "structure_plan", templateVersionId, ...(domainVisualRules && { domainVisualRules }), ...(useOriginalImages && { useOriginalImages }) }, rawOutputSummary: summarizeOutput(raw), schemaVersion, items: [], phase: "structure_plan", confirmationStatus: "draft", confirmationMode: "human", confirmedAt: null, structure, createdAt: new Date().toISOString() };
       await deps.planRepository!.completeAttempt(attempt.id, snapshot);
     } catch (error) {
       if (!last && isTransientError(error)) throw error;
@@ -177,7 +180,7 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
       const request: CategoryPromptRequest = {
         id: requests.length ? randomUUID() : groupId, suiteId: suite.id, planSnapshotId: snapshot.id, categoryCode: entry.categoryCode, requestedCount: entry.requestedCount, status: "running", idempotencyKey: requestKey, retryOfRequestId: null,
         templateVersionId: template.templateVersionId, dynamicInput, humanInput, approvedFactRefs, inputImageIds: snapshot.inputImageIds, baseVersionIds: snapshot.baseVersionIds,
-        provider: llmSource(llmClient), requestSummary: { groupId, phase: "category_prompt", categoryCode: entry.categoryCode, requestedCount: entry.requestedCount, planSnapshotId: snapshot.id, templateVersionId: template.templateVersionId }, responseSummary: null, items: [], errorCode: null, errorMessage: null, createdAt: new Date().toISOString(), completedAt: null,
+        provider: llmSource(llmClient), requestSummary: { groupId, phase: "category_prompt", ...suiteVisualSnapshot(snapshot.structure), categoryCode: entry.categoryCode, requestedCount: entry.requestedCount, planSnapshotId: snapshot.id, templateVersionId: template.templateVersionId }, responseSummary: null, items: [], errorCode: null, errorMessage: null, createdAt: new Date().toISOString(), completedAt: null,
       };
       const reservation = await categoryPromptRepository.beginRequest(request);
       if (!reservation.duplicate || last !== undefined) requests.push(reservation.request);

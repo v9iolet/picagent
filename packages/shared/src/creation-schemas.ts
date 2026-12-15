@@ -1,4 +1,6 @@
 import * as z from "zod";
+import { SUITE_DOMAIN_OPTIONS } from "./suite-domains.js";
+import { REDRAW_MODES, SUITE_REPAIR_PRESETS } from "./suite-repair-presets.js";
 import { nonEmptyStringSchema, UUID_RE } from "./validation.js";
 import { ADDITIONAL_PROMPT_MAX_LENGTH } from "./workbench-delivery.js";
 import { VIRAL_CREATOR_ATTRIBUTES, VIRAL_HOOK_CATEGORIES, VIRAL_MARKETS } from "./viral-video.js";
@@ -13,6 +15,7 @@ export const suiteOriginSchema = z.enum(["suite_studio", "canvas", "replica", "a
 export const suiteNameSchema = z.object({ name: nonEmptyStringSchema });
 export const suiteCreateSchema = suiteNameSchema.extend({ origin: suiteOriginSchema.extract(["suite_studio", "canvas"]).optional() });
 export const suiteConfigSchema = z.looseObject({
+  productDomain: z.enum(SUITE_DOMAIN_OPTIONS.map(domain => domain.code)).optional(),
   platform: text.nullish(), targetMarket: text.nullish(), outputLanguage: text.nullish(), sellingPoints: text.nullish(),
   productCardId: text.nullish(), listingCopy: z.boolean().optional(), visualQc: z.boolean().optional(), excludedCategories: ids.optional(), mode: text.optional(), counts: fields.optional(),
   aspectRatio: text.optional(), size: text.optional(), visualStyle: text.optional(), refineBaseImages: z.boolean().optional(),
@@ -45,6 +48,8 @@ export const taskPatchSchema = z.looseObject({
 });
 export const customTaskSchema = taskPatchSchema.extend({ title: nonEmptyStringSchema, promptDraft: nonEmptyStringSchema });
 export const taskGenerationSchema = z.looseObject({
+  repairPreset: z.enum(SUITE_REPAIR_PRESETS.map(preset => preset.id)).optional(),
+  redrawMode: z.enum(REDRAW_MODES).optional(),
   promptDraft: text.optional(), additionalPrompt: text.max(ADDITIONAL_PROMPT_MAX_LENGTH).optional(), editSourceVersionId: text.nullish(),
 });
 export const batchGenerationSchema = z.looseObject({ taskIds: ids.optional() });

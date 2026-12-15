@@ -10,6 +10,8 @@ import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { isVisualQcEnabled } from "../config.js";
 import { isStructurePlanV2 } from "../suite-views.js";
+import { suiteVisualSnapshot } from "./suite-domain-rules.js";
+import type { RedrawMode, SuiteRepairPreset } from "@picagent/shared/suite-repair-presets";
 import { sanitizeProductTopology } from "./structure-plan.js";
 import { runVisualQcWithRepair } from "./visual-qc.js";
 import { processGeneratedImage } from "../image.js";
@@ -64,7 +66,20 @@ interface TaskGenerationServices {
 export function createTaskGeneration(deps: StudioDependencies, {
   jobs, resolveImage, resolveVision, clearReplicaCardFinalLocks, pipelineRepository, reverseRepository, replicaRepository,
 }: TaskGenerationServices) {
-  const createTaskBatch = async (suiteId: string, tasks: SuiteTask[], kind: "batch" | "single" | "retry", idempotencyKey: string, failedAttempt?: TaskGenerationAttempt, sourceVersionIds: Record<string, string> = {}, editSource?: { version: TaskImageVersion; versions: TaskImageVersion[]; promptSuffix: string }, singleTaskPrompt?: string) => {
+  const createTaskBatch = async (
+    suiteId: string, tasks: SuiteTask[], kind: "batch" | "single" | "retry", idempotencyKey: string,
+    options: {
+      failedAttempt?: TaskGenerationAttempt;
+      currentVersionId?: string;
+      editSource?: { version: TaskImageVersion; versions: TaskImageVersion[]; promptSuffix: string };
+      singleTaskPrompt?: string;
+      redrawMode?: RedrawMode;
+      repairPreset?: SuiteRepairPreset;
+    } = {},
+  ) => {
+    const { failedAttempt, editSource, singleTaskPrompt, redrawMode, repairPreset } = options;
+    const fromOriginal = redrawMode === "from_original";
+    const redraw = { ...(redrawMode && { redrawMode }), ...(repairPreset && { repairPreset }) };
     if (!deps.taskRepository) throw new Error("TASK_REPOSITORY_NOT_CONFIGURED");
     const existing = (await deps.taskRepository.listBatches(suiteId)).find((batch) => batch.idempotencyKey === idempotencyKey);
     if (existing) return { batch: existing, duplicate: true };
@@ -106,8 +121,8 @@ export function createTaskGeneration(deps: StudioDependencies, {
       }
       if (editSource?.version.taskId === task.id) {
         const { version, versions } = editSource;
-        const { visualQc: _previousQc, ...sourceContext } = version.contextSnapshot;
-        const { repairedProviderPrompt: _previousRepair, ...sourcePrompt } = version.promptSnapshot;
+        const { visualQc: _previousQc, redrawMode: _oldMode, repairPreset: _oldPreset, ...sourceContext } = version.contextSnapshot;
+        const { repairedProviderPrompt: _previousRepair, redrawMode: _mode, repairPreset: _preset, ...sourcePrompt } = version.promptSnapshot;
         const attachedInputs = taskVersionProductInputs(version, versions);
         const inputImages = [
           { objectKey: version.objectKey, role: "source", filename: `source.${extensionForImageMime(version.mimeType)}` },
@@ -127,10 +142,10 @@ export function createTaskGeneration(deps: StudioDependencies, {
             size: aplusRequestSize ?? resolveClosestImageSize(width, height, imageOptions), quality: imageOptions.quality ?? "high",
             ...aplusSizeFields,
           },
-          promptSnapshot: { ...sourcePrompt, finalPrompt, providerPrompt, inputImages },
+          promptSnapshot: { ...sourcePrompt, ...redraw, finalPrompt, providerPrompt, inputImages },
           promptSha256: createHash("sha256").update(finalPrompt).digest("hex"),
           contextSnapshot: {
-            ...sourceContext, visualQcEnabled: false, channel, model, suiteTaskId: task.id, sourceRevision: task.sourceRevision ?? 0,
+            ...sourceContext, ...redraw, visualQcEnabled: false, channel, model, suiteTaskId: task.id, sourceRevision: task.sourceRevision ?? 0,
             tool: "regenerate", sourceVersionId: version.id, inputImages, attachedInputs,
           },
           sourceKind: "original", sourceObjectKey: version.objectKey, sourceInputImageId: null,
@@ -142,11 +157,12 @@ export function createTaskGeneration(deps: StudioDependencies, {
       if (task.planSnapshotId && deps.planRepository && !taskPlans.has(task.planSnapshotId))
         taskPlans.set(task.planSnapshotId, await deps.planRepository.getSnapshot(task.planSnapshotId));
       const taskPlan = task.planSnapshotId ? taskPlans.get(task.planSnapshotId) : null;
-      const useOriginalImages = taskPlan?.requestSummary.useOriginalImages === true;
+      const useOriginalImages = fromOriginal || taskPlan?.requestSummary.useOriginalImages === true;
+      const visualSnapshot = task.originKind === "suite_plan" ? suiteVisualSnapshot(taskPlan?.structure) : {};
       let sourceKind: "base" | "original" | "library" = "original"; let sourceObjectKey = ""; let sourceBaseVersionId: string | null = null; let sourceInputImageId: string | null = null; let sourceLibraryReferenceId: string | null = null; let sourceResourceVersionId: string | null = null;
-      const materialRefs = Array.isArray(generationParams.productMaterialRefs) ? generationParams.productMaterialRefs.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object").slice(0, 3) : [];
+      const materialRefs = !fromOriginal && Array.isArray(generationParams.productMaterialRefs) ? generationParams.productMaterialRefs.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object").slice(0, 3) : [];
       const inputImages: Array<{ mimeType: string; filename: string; role: string; objectKey: string; resourceId?: string; resourceVersionId?: string; libraryReferenceId?: string }> = [];
-      const currentTaskVersionId = sourceVersionIds[task.id];
+      const currentTaskVersionId = options.currentVersionId;
       const suiteGeneration = task.originKind === "suite_plan" && suiteForStyle?.origin !== "canvas" && !currentTaskVersionId;
       const visualQcEnabled = suiteGeneration && checkSuiteImages && pipeline?.config.visualQc === true && generationParams.visualQc !== false;
       const referenceIds = new Set([task.sourceInputImageId, ...(task.referenceImageIds ?? [])]);
@@ -235,18 +251,19 @@ export function createTaskGeneration(deps: StudioDependencies, {
           sourceMimeType = current.mimeType;
           sourceBaseVersionId = null;
           sourceInputImageId = task.sourceInputImageId;
-        } else if (!inputImages.length && task.sourceLibraryReferenceId && deps.libraryRepository) {
+        } else if (!fromOriginal && !inputImages.length && task.sourceLibraryReferenceId && deps.libraryRepository) {
           const reference = (await deps.libraryRepository.listReferences(suiteId, "task", task.id)).find((item) => item.id === task.sourceLibraryReferenceId);
           const source = reference?.snapshot.source as Record<string, unknown> | undefined;
           if (!reference || !isStoredProductImageReference(reference) || typeof source?.objectKey !== "string") throw new Error("TASK_INVALID_SOURCE");
           sourceKind = "library"; sourceObjectKey = source.objectKey; sourceLibraryReferenceId = reference.id; sourceResourceVersionId = reference.resourceVersionId;
           sourceBaseVersionId = typeof reference.snapshot.baseVersionId === "string" ? reference.snapshot.baseVersionId : null;
         } else if (!inputImages.length) {
-          if (!task.sourceInputImageId) throw new Error("TASK_INVALID_SOURCE");
-          const multiImage = !task.sourceLibraryReferenceId && task.originKind !== "reverse_import" && provider?.supportsMultipleImages !== false;
+          const primaryId = task.sourceInputImageId ?? (fromOriginal ? task.referenceImageIds?.[0] : undefined);
+          if (!primaryId) throw new Error("TASK_INVALID_SOURCE");
+          const multiImage = (fromOriginal || !task.sourceLibraryReferenceId) && task.originKind !== "reverse_import" && provider?.supportsMultipleImages !== false;
           const ids = multiImage
-            ? [...new Set([task.sourceInputImageId, ...(task.referenceImageIds ?? [])])].slice(0, productLimit)
-            : [task.sourceInputImageId];
+            ? [...new Set([primaryId, ...(task.referenceImageIds ?? [])])].slice(0, productLimit)
+            : [primaryId];
           const products: Array<{ objectKey: string; mimeType: string }> = [];
           for (const [position, id] of ids.entries()) {
             const image = await deps.repository.getInputImage(suiteId, id);
@@ -403,6 +420,7 @@ export function createTaskGeneration(deps: StudioDependencies, {
           size, quality, ...aplusSizeFields,
         },
         promptSnapshot: {
+          ...visualSnapshot, ...redraw,
           prompt: task.promptDraft, promptRevision: task.promptRevision, planSnapshotId: task.planSnapshotId,
           planItemId: task.planItemId, templateVersionId: effectiveTemplateVersionId, ...categorySource,
           reversePromptVersionId: task.reversePromptVersionId ?? null, categoryCode: task.categoryCode ?? null,
@@ -418,6 +436,7 @@ export function createTaskGeneration(deps: StudioDependencies, {
           reverseReferenceId: task.reverseReferenceId ?? null, replicaReferenceId: task.replicaReferenceId ?? null,
           sourceRevision: task.sourceRevision ?? 0, imageType: task.imageType, categoryCode: task.categoryCode ?? null,
           globalStyleCard: effectiveGlobalStyleCard, styleOverride, visualQcEnabled,
+          ...visualSnapshot, ...redraw,
           ...(productTopology && { productTopology }),
           inputImages: inputImages.map(({ objectKey, mimeType, filename, role }) => ({ objectKey, mimeType, filename, role })),
         },
