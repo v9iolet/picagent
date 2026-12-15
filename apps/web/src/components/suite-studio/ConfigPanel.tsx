@@ -191,7 +191,12 @@ export function ConfigPanel({
             ))}
           </div>
           {c.mode === "smart" ? (
-            <p className="text-xs text-muted-foreground">根据商品原图与可用事实，智能规划主图及最多 6 张详情图。</p>
+            <>
+              <p className="text-xs text-muted-foreground">根据商品原图与可用事实，智能规划主图及最多 6 张详情图。</p>
+              <Button ref={layoutEntry} variant="outline" size="sm" type="button" aria-haspopup="dialog" onClick={() => setShowLayouts(true)}>
+                预览 / 指定卖点图版式
+              </Button>
+            </>
           ) : (
             (Object.keys(SUITE_CATEGORY_GROUPS) as SuiteCategoryGroupCode[]).map((key) => {
               const group = SUITE_CATEGORY_GROUPS[key],
@@ -245,6 +250,13 @@ export function ConfigPanel({
                       </Button>
                     </div>
                   </div>
+                  {key === "selling_points" && c.sellingPointLayouts.length > 0 && value <= c.sellingPointLayouts.length && (
+                    <p role="status" className="rounded-md bg-amber-50 p-2 text-xs text-amber-900">
+                      {value < c.sellingPointLayouts.length
+                        ? `已选版式超过当前张数，仅使用前 ${value} 个。可打开版式选择调整顺序。`
+                        : "再减少 1 张卖点图将移除最后一个已选版式。"}
+                    </p>
+                  )}
                   {key === "selling_points" && (
                     <Button variant="outline" size="sm"
                       type="button"
@@ -253,7 +265,7 @@ export function ConfigPanel({
                       aria-label="选择卖点图版式参考"
                       aria-describedby={c.sellingPointLayouts.length ? `${layoutsHelpId} ${layoutCountId}` : layoutsHelpId}
                       aria-haspopup="dialog"
-                      disabled={value === 0}
+                      disabled={value === 0 && !c.sellingPointLayouts.length}
                       onClick={() => setShowLayouts(true)}
                     >
                       <span className="mr-auto">
@@ -285,11 +297,20 @@ export function ConfigPanel({
       </fieldset>
       {showLayouts && (
         <SellingPointLayoutModal
-          selectedIds={c.sellingPointLayouts}
+          selectedIds={c.mode === "smart" ? [] : c.sellingPointLayouts}
+          smartCapacity={c.mode === "smart" ? Math.max(0, Math.min(
+            SUITE_IMAGE_LIMITS.detail.max, SUITE_IMAGE_LIMITS.total.max - c.counts.main,
+          ) - c.counts.lifestyle - c.counts.other) : undefined}
           maxCount={c.counts.selling_points}
           close={closeLayouts}
           apply={(sellingPointLayouts) => {
-            update({ sellingPointLayouts });
+            update({
+              sellingPointLayouts,
+              ...(c.mode === "smart" && sellingPointLayouts.length > 0 && {
+                mode: "custom",
+                counts: { ...c.counts, selling_points: Math.max(c.counts.selling_points, sellingPointLayouts.length) },
+              }),
+            });
             closeLayouts();
           }}
         />

@@ -122,7 +122,14 @@ export function registerPlanRoutes(app: FastifyInstance, {
     const allocation = previous.categoryCode === "main" && isStructurePlanV2(snapshot.structure)
       ? snapshot.structure.mainAllocation as unknown as Record<string, unknown>
       : snapshot.structure.categoryAllocations.map((item) => item as Record<string, unknown>).find((item) => String(item.category) === previous.categoryCode) ?? null;
-    const dynamicInput = categoryPlanInput(snapshot, previous.categoryCode, previous.requestedCount, allocation, template);
+    const dynamicInput: Record<string, unknown> = categoryPlanInput(snapshot, previous.categoryCode, previous.requestedCount, allocation, template);
+    const frozenLayouts = previous.dynamicInput.selling_point_layouts;
+    if (typeof frozenLayouts === "string") {
+      if (!template.inputSchema.some(field => field.key === "selling_point_layouts")) {
+        return fail("CATEGORY_TEMPLATE_LAYOUTS_UNSUPPORTED", 409);
+      }
+      dynamicInput.selling_point_layouts = frozenLayouts;
+    }
     const retryRequest: CategoryPromptRequest = { ...previous, id: randomUUID(), status: "running", idempotencyKey: `${idempotencyKey}:${snapshot.id}:${previous.categoryCode}:retry`, retryOfRequestId: previous.id, provider: llmSource(llmClient), templateVersionId: template.templateVersionId, dynamicInput, requestSummary: { ...previous.requestSummary, retryOfRequestId: previous.id }, responseSummary: null, items: [], errorCode: null, errorMessage: null, createdAt: new Date().toISOString(), completedAt: null };
     const reservation = await categoryPromptRepository.beginRequest(retryRequest);
     if (reservation.duplicate) return ok(categoryRequestView(reservation.request), reservation.request.status === "running" ? 202 : 200);

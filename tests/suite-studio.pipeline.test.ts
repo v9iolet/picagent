@@ -330,11 +330,18 @@ for (const legacyVisualInputs of [undefined, "both", "structure"] as const) {
       beforePlan: (input) => { planCalls.push(input); },
       beforeCategory: async (_call, input) => { categoryCalls.set(input.categoryCode, input); },
     });
-    const response = await start(app, suite.id, "visual-preferences", visualChoices);
+    if (legacyVisualInputs === "both") {
+      const rejected = await start(app, suite.id, "unsupported", visualChoices);
+      expectError(rejected, 409, "CATEGORY_TEMPLATE_LAYOUTS_UNSUPPORTED");
+      assert.equal(planCalls.length, 0);
+      assert.equal(categoryCalls.size, 0);
+    }
+    const config = legacyVisualInputs === "both" ? { ...visualChoices, sellingPointLayouts: [] } : visualChoices;
+    const response = await start(app, suite.id, "visual-preferences", config);
     assert.equal(response.status, 202);
     const pipeline = await waitPipeline(app, suite.id, ["completed"]);
     assert.equal(pipeline.config.visualStyle, "dark_tech");
-    assert.deepEqual(pipeline.config.sellingPointLayouts, expectedLayouts);
+    assert.deepEqual(pipeline.config.sellingPointLayouts, legacyVisualInputs === "both" ? [] : expectedLayouts);
     assert.equal(planCalls.length, 1);
     const [plan] = planCalls;
     const feature = categoryCalls.get("feature_benefit");
@@ -357,6 +364,41 @@ for (const legacyVisualInputs of [undefined, "both", "structure"] as const) {
     assert.deepEqual(layoutIds(material.dynamicInput.selling_point_layouts), expectCategoryInputs ? ["macro_callout_lines"] : undefined);
   });
 }
+
+test("卖点版式按类别逐卡冻结，未指定位置和主图不继承版式", async t => {
+  const f = await pipelineFixture({ materialCount: 1, imageCount: 2, multiReference: true });
+  t.after(() => f.app.dispose());
+  const ids = ["macro_callout_lines", "hero_color_block", "floating_data_cards"];
+  const started = await start(f.app, f.suite.id, "layouts", {
+    ...visualChoices, counts: { ...oneCard.counts, selling_points: 4 }, sellingPointLayouts: ids,
+  });
+  assert.equal(started.status, 202);
+  const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
+  const snapshot = (await f.planRepository.getLatestSnapshot(f.suite.id))!;
+  const requests = await f.categoryPromptRepository.listRequests(run.structureSnapshotId);
+  const state = await f.app.request("GET", `/api/suites/${f.suite.id}/studio-state`);
+  const cards = (state.body as any).data.cards;
+  assert.equal(cards.length, 5);
+  const tasks = await f.taskRepository.listTasks(f.suite.id);
+  for (const task of tasks) {
+    const code = task.categoryCode!;
+    const index = tasks.filter(t => t.categoryCode === code).findIndex(t => t.id === task.id);
+    const id = code === "material_detail" ? ids[0] : code === "feature_benefit" ? ids[index + 1] : undefined;
+    const request = requests.find(row => row.categoryCode === code)!;
+    const item = snapshot.items.find(i => i.id === task.planItemId)!;
+    const { attempts: [attempt], versions: [version] } = await f.taskRepository.listTaskVersions(task.id);
+    const card = cards.find((c: { parentTaskId: string }) => c.parentTaskId === task.id);
+    assert.ok(card);
+    for (const record of [request.items[index], snapshot.categoryOutputs?.[code].items[index], item, item.suggestedParams,
+      task.generationParams, attempt.promptSnapshot, attempt.contextSnapshot, version.promptSnapshot, version.contextSnapshot, card]) {
+      assert.ok(record);
+      assert.equal(record.sellingPointLayoutId, id);
+      assert.equal(record.sellingPointLayoutVersion, id ? 1 : undefined);
+    }
+    assert.equal(card.sellingPointLayoutName, id === ids[0] ? "微距材质标注" : id === ids[1] ? "居中撞色大标题" : id === ids[2] ? "悬浮数据卡" : undefined);
+    if (id === "hero_color_block") assert.equal(attempt.requestSummary.imageCount, 1);
+  }
+});
 
 test("custom 1/3/2/1 runs end to end and freezes ratio, size, auto confirmation, and listing copy", async () => {
   const repository = new MemorySuiteRepository();

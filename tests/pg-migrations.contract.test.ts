@@ -4329,7 +4329,7 @@ test("PG completeAttempt merges visual QC patches into both persisted snapshots"
   });
 });
 
-test("PG 读取计划项时恢复类别模板版本与请求 ID，旧计划不补造来源", { skip }, async () => {
+test("PG 读取计划项时恢复类别模板版本、请求 ID 与指定版式，旧计划不补造来源", { skip }, async () => {
   await withMigratedSchemas(async ({ pool }) => {
     const suite = await new PostgresSuiteRepository(pool).createSuite("计划项来源");
     const [template] = await new PostgresPromptRepository(pool).importRecords([parseNormalizedPromptMarkdown(
@@ -4337,18 +4337,23 @@ test("PG 读取计划项时恢复类别模板版本与请求 ID，旧计划不�
     )]);
     const plans = new PostgresPlanRepository(pool);
     const source = { categoryTemplateVersionId: randomUUID(), categoryRequestId: randomUUID() };
+    const layout = { sellingPointLayoutId: "macro_callout_lines", sellingPointLayoutVersion: 1 };
     const snapshot = await plans.appendRevision({
       id: randomUUID(), suiteId: suite.id, revisionNumber: 1, revisionKind: "llm", parentSnapshotId: null,
       templateVersionId: template.templateVersionId, dynamicInput: {}, humanInput: {}, chunks: [],
       inputImageIds: [], baseVersionIds: [], provider: { name: "test", model: "test", isFake: true },
       requestSummary: {}, rawOutputSummary: {}, schemaVersion: "suite-structure-plan-v2", createdAt: timestamp,
-      items: [{ ...source, size: "1K" }, { size: "1K" }].map((suggestedParams, index) => ({
-        id: randomUUID(), ordinal: index + 1, imageType: "main", title: "主图", purpose: "展示", prompt: "正面", suggestedParams,
+      items: [{ ...source, size: "1K" }, { size: "1K" }, { ...source, ...layout, size: "1K" }].map((suggestedParams, index) => ({
+        id: randomUUID(), ordinal: index + 1, imageType: index === 2 ? "detail" : "main", title: index === 2 ? "细节" : "主图", purpose: "展示", prompt: "正面", suggestedParams,
       })),
     });
     for (const result of [await plans.getSnapshot(snapshot.id), await plans.getLatestSnapshot(suite.id)]) {
       assert.ok(result);
-      const [item, legacy] = result.items;
+      const [item, legacy, detail] = result.items;
+      assert.equal(detail.sellingPointLayoutId, layout.sellingPointLayoutId);
+      assert.equal(detail.sellingPointLayoutVersion, layout.sellingPointLayoutVersion);
+      assert.equal(Object.hasOwn(legacy, "sellingPointLayoutId"), false);
+      assert.equal(Object.hasOwn(legacy, "sellingPointLayoutVersion"), false);
       assert.equal(item.categoryTemplateVersionId, source.categoryTemplateVersionId);
       assert.equal(item.categoryRequestId, source.categoryRequestId);
       assert.deepEqual(item.suggestedParams, { ...source, size: "1K" });

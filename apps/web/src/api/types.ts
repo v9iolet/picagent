@@ -42,7 +42,7 @@ export interface ApiPlatformProfile {
   detailSizePresets: DetailSizePresets;
 }
 export interface ApiRagChunk { id: string; version: string; title: string; summary: string; sourceKind: string; sourceAssetPaths: string[]; contentSha256: string; fieldValues?: Record<string, unknown> }
-export interface ApiPlanItem { id: string; ordinal: number; imageType: "main" | "detail"; title: string; purpose: string; prompt: string }
+export interface ApiPlanItem { sellingPointLayoutId?: string; sellingPointLayoutVersion?: number; id: string; ordinal: number; imageType: "main" | "detail"; title: string; purpose: string; prompt: string }
 export interface ApiStructureAllocation { category: string; requirement: "required" | "optional"; count: number; reason: string; sourceImageIds: string[]; factRefs: string[]; missingFacts: string[] }
 export interface ApiMainAllocation { category: "main"; count: number; reason: string; sourceImageIds: string[]; factRefs: string[]; missingFacts: string[] }
 export interface ApiStructurePlan {
@@ -55,7 +55,7 @@ export interface ApiStructurePlan {
   globalStyleCard: Record<string, unknown>;
   canProceed?: boolean;
 }
-export interface ApiCategoryPromptItem { stableId: string; category: string; title: string; purpose: string; referenceImageIds: string[]; factRefs: string[]; prompt: string; allowsTextOverlay: "platform_default" | "yes" | "no"; textContent: Array<{ text: string; source: string }>; aspectRatio: string; suggestedParams: Record<string, unknown> }
+export interface ApiCategoryPromptItem { sellingPointLayoutId?: string; sellingPointLayoutVersion?: number; stableId: string; category: string; title: string; purpose: string; referenceImageIds: string[]; factRefs: string[]; prompt: string; allowsTextOverlay: "platform_default" | "yes" | "no"; textContent: Array<{ text: string; source: string }>; aspectRatio: string; suggestedParams: Record<string, unknown> }
 export interface ApiCategoryPromptRequest { id: string; suiteId: string; planSnapshotId: string; categoryCode: string; requestedCount: number; status: "running" | "succeeded" | "failed"; idempotencyKey: string; retryOfRequestId: string | null; templateVersionId: string; provider: { name: string; model: string; isFake: boolean; channel?: ModelChannelSnapshot }; requestSummary: Record<string, unknown>; responseSummary: Record<string, unknown> | null; items: ApiCategoryPromptItem[]; errorCode: string | null; errorMessage: string | null; createdAt: string; completedAt: string | null }
 export interface ApiCategoryPromptState { planSnapshotId: string | null; status: "not_ready" | "pending" | "running" | "partial" | "succeeded"; expectedRequestCount?: number; requests: ApiCategoryPromptRequest[] }
 export interface ApiPlanSnapshot { id: string; revisionNumber: number; revisionKind: "llm" | "human"; templateVersionId: string; dynamicInput: Record<string, unknown>; humanInput: Record<string, unknown>; chunks: Array<{ sourceChunkId: string; sourceVersion: string; title: string; fieldValues: Record<string, unknown>; sourceKind: string }>; inputImageIds?: string[]; provider: { name: string; model: string; isFake: boolean; channel?: ModelChannelSnapshot }; items: ApiPlanItem[]; phase?: "legacy_plan" | "structure_plan"; confirmationStatus?: "draft" | "confirmed"; confirmationMode?: "auto" | "human"; confirmedAt?: string | null; structure?: ApiStructurePlan | null; categoryOutputs?: Record<string, { status: string; requestedCount: number; items: ApiCategoryPromptItem[]; errorCode?: string | null; errorMessage?: string | null }>; createdAt: string }

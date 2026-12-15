@@ -9,7 +9,7 @@ import {
   SUITE_IMAGE_LIMITS,
   type SuiteCategoryGroups,
 } from "@picagent/shared/suite-categories";
-import { allocateSellingPointLayouts, resolveSellingPointLayouts } from "@picagent/shared/selling-point-layouts";
+import { allocateSellingPointLayouts, resolveSellingPointLayouts, sellingPointLayoutInput } from "@picagent/shared/selling-point-layouts";
 import { createHash } from "node:crypto";
 import type { PromptTemplateRuntime } from "../prompt-library.js";
 import type {
@@ -36,7 +36,7 @@ export function platformForPlanning(profile: PlatformProfile | null, background:
   return profile;
 }
 
-function savedSellingPointLayoutIds(snapshot: PlanSnapshot): unknown {
+export function savedSellingPointLayoutIds(snapshot: PlanSnapshot): unknown {
   const input = snapshot.dynamicInput.selling_point_layouts;
   if (typeof input !== "string") return snapshot.requestSummary.sellingPointLayoutIds;
   try {
@@ -326,6 +326,10 @@ export function normalizeCategoryPromptOutput(value: unknown): { schemaVersion: 
       row.style ? `视觉风格：${String(row.style).trim()}` : "",
       Array.isArray(row.negative_constraints) && row.negative_constraints.length ? `负面约束：${row.negative_constraints.map(String).join("；")}` : "",
     ].filter(Boolean).join("\n")).trim();
+    // Layout bindings belong to the request, never to model-supplied parameters.
+    const suggestedParams = { ...asRecord(row.suggestedParams ?? row.suggested_params) };
+    delete suggestedParams.sellingPointLayoutId;
+    delete suggestedParams.sellingPointLayoutVersion;
     const item: CategoryPromptItem = {
       stableId: String(row.stableId ?? row.stable_id ?? row.item_id ?? "").trim(),
       category: String(row.category ?? row.category_code ?? category).trim(),
@@ -337,7 +341,7 @@ export function normalizeCategoryPromptOutput(value: unknown): { schemaVersion: 
       allowsTextOverlay,
       textContent,
       aspectRatio: String(row.aspectRatio ?? row.aspect_ratio ?? "1:1").trim(),
-      suggestedParams: row.suggestedParams && typeof row.suggestedParams === "object" && !Array.isArray(row.suggestedParams) ? row.suggestedParams as Record<string, unknown> : row.suggested_params && typeof row.suggested_params === "object" && !Array.isArray(row.suggested_params) ? row.suggested_params as Record<string, unknown> : {},
+      suggestedParams,
     };
     if (!item.stableId || !item.category || !item.title || !item.purpose || !item.prompt || !item.aspectRatio) return null;
     items.push(item);
@@ -465,7 +469,7 @@ export function createPlanServices(deps: StudioDependencies, categoryPromptRepos
       const materialCount = categories.find(({ category }) => category === "material_detail")?.count ?? 0;
       const layouts = resolveSellingPointLayouts(savedSellingPointLayoutIds(snapshot), featureCount + materialCount);
       const slice = allocateSellingPointLayouts(layouts, { feature_benefit: featureCount, material_detail: materialCount })[categoryCode];
-      if (slice.length) universalInput.selling_point_layouts = JSON.stringify(slice);
+      if (slice.length) universalInput.selling_point_layouts = sellingPointLayoutInput(slice);
     }
     const facts = designerFactsText(snapshot.dynamicInput);
     if (facts) universalInput.human_supplement = facts;

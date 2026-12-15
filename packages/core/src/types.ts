@@ -349,6 +349,8 @@ export interface LlmClient {
 }
 export type PlanAttemptStatus = "running" | "succeeded" | "failed";
 export interface PlanItem {
+  sellingPointLayoutId?: string;
+  sellingPointLayoutVersion?: number;
   id: string;
   ordinal: number;
   imageType: "main" | "detail";
@@ -466,6 +468,8 @@ export interface PlanRepository {
 
 export type CategoryPromptRequestStatus = "running" | "succeeded" | "failed";
 export interface CategoryPromptItem {
+  sellingPointLayoutId?: string;
+  sellingPointLayoutVersion?: number;
   stableId: string;
   category: string;
   title: string;

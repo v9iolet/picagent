@@ -362,6 +362,9 @@ export function createTaskGeneration(deps: StudioDependencies, {
       const categoryRequestId = planItem?.categoryRequestId ?? planItem?.suggestedParams?.categoryRequestId;
       const categorySource = typeof categoryTemplateVersionId === "string" && typeof categoryRequestId === "string"
         ? { categoryTemplateVersionId, categoryRequestId } : {};
+      const { sellingPointLayoutId, sellingPointLayoutVersion } = generationParams;
+      const layoutBinding = typeof sellingPointLayoutId === "string" && typeof sellingPointLayoutVersion === "number"
+        ? { sellingPointLayoutId, sellingPointLayoutVersion } : {};
       const effectiveTemplateVersionId =
         (typeof aplusPromptMeta?.templateVersionId === "string" ? aplusPromptMeta.templateVersionId : null) ??
         (typeof replicaPromptMeta?.templateVersionId === "string" ? replicaPromptMeta.templateVersionId : null) ??
@@ -404,7 +407,7 @@ export function createTaskGeneration(deps: StudioDependencies, {
         },
         promptSnapshot: {
           prompt: task.promptDraft, promptRevision: task.promptRevision, planSnapshotId: task.planSnapshotId,
-          planItemId: task.planItemId, templateVersionId: effectiveTemplateVersionId, ...categorySource,
+          planItemId: task.planItemId, templateVersionId: effectiveTemplateVersionId, ...categorySource, ...layoutBinding,
           reversePromptVersionId: task.reversePromptVersionId ?? null, categoryCode: task.categoryCode ?? null,
           referenceImageIds: task.referenceImageIds ?? [], factRefs: task.factRefs ?? [],
           globalStyleCard: effectiveGlobalStyleCard, styleOverride, ...replicaFrozenFields, ...aplusFrozenFields,
@@ -414,7 +417,7 @@ export function createTaskGeneration(deps: StudioDependencies, {
         promptSha256: effectivePromptSha256,
         contextSnapshot: {
           channel, model, suiteTaskId: task.id, planSnapshotId: task.planSnapshotId, planItemId: task.planItemId,
-          templateVersionId: effectiveTemplateVersionId, ...categorySource, reversePlanId: task.reversePlanId ?? null,
+          templateVersionId: effectiveTemplateVersionId, ...categorySource, ...layoutBinding, reversePlanId: task.reversePlanId ?? null,
           reverseReferenceId: task.reverseReferenceId ?? null, replicaReferenceId: task.replicaReferenceId ?? null,
           sourceRevision: task.sourceRevision ?? 0, imageType: task.imageType, categoryCode: task.categoryCode ?? null,
           globalStyleCard: effectiveGlobalStyleCard, styleOverride, visualQcEnabled,
