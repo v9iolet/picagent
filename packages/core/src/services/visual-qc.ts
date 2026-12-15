@@ -17,10 +17,13 @@ export function normalizeVisualQcOutput(raw: unknown) {
   const data = asRecord(raw);
   if ((data.schemaVersion !== undefined && data.schemaVersion !== "visual-qc-v1") || !Array.isArray(data.issues)) return null;
   const issues = readVisualQcIssues(data.issues);
+  if (data.issues.length && !issues.length) {
+    return { schemaVersion: "visual-qc-v1", verdict: "skipped", skippedReason: "invalid_issues", issues, repairDirective: "" } as const;
+  }
   const repairDirective = typeof data.repairDirective === "string" ? cleanVisualQcText(data.repairDirective, 500) : "";
   return {
     schemaVersion: "visual-qc-v1",
-    verdict: severeCount(issues) && repairDirective ? "repair" : "pass",
+    verdict: severeCount(issues) === 0 ? "pass" : repairDirective ? "repair" : "warning",
     issues, repairDirective,
   } as const;
 }
@@ -87,25 +90,35 @@ export async function runVisualQcWithRepair(input: VisualQcInput): Promise<Visua
       return output;
     };
     const initial = await inspect(input.generatedImage);
+    if (initial.verdict === "skipped") {
+      summary.skippedReason = initial.skippedReason;
+      return original;
+    }
     summary.initialIssues = summary.finalIssues = initial.issues;
     if (initial.verdict === "pass") {
       summary.status = "passed";
       return original;
     }
     summary.status = "warning";
+    if (initial.verdict === "warning") return original;
     summary.repairDirective = initial.repairDirective;
     // A single redraw, never feed the inspected image back to the image provider.
     const repairedProviderPrompt = buildVisualQcRepairPrompt(input.basePrompt, initial.issues, initial.repairDirective);
     const selected = await input.redraw(repairedProviderPrompt);
     if (!selected?.bytes?.length) throw new Error("INVALID_GENERATED_IMAGE");
-    let finalIssues: VisualQcIssue[] = [];
+    let finalIssues: VisualQcIssue[];
     try {
-      finalIssues = (await inspect(selected)).issues;
+      const recheck = await inspect(selected);
+      if (recheck.verdict === "skipped") {
+        summary.skippedReason = recheck.skippedReason;
+        return original;
+      }
+      finalIssues = recheck.issues;
     } catch {
-      // The redraw succeeded. A failed second inspection does not discard it.
       summary.skippedReason = "recheck_failed";
+      return original;
     }
-    if (severeCount(finalIssues) > severeCount(initial.issues)) return original;
+    if (severeCount(finalIssues) >= severeCount(initial.issues)) return original;
     summary.status = severeCount(finalIssues) ? "warning" : "repaired";
     summary.repaired = true;
     summary.finalIssues = finalIssues;

@@ -104,7 +104,7 @@ export function sanitizeSuiteConfig(raw: unknown): Config {
       mode === "smart"
         ? []
         : resolveSellingPointLayouts(data.sellingPointLayouts, counts.selling_points).map(({ id }) => id),
-    visualQc: data.visualQc !== false,
+    visualQc: data.visualQc === true,
     listingCopy: typeof data.listingCopy === "boolean" ? data.listingCopy : initialConfig.listingCopy,
     productCardId: rawCardId,
     productCardSummary,
@@ -122,7 +122,7 @@ export function isConfigDirty(config: Config, defaultPlatform = ""): boolean {
   if (config.mode !== initialConfig.mode) return true;
   if (config.visualStyle !== initialConfig.visualStyle) return true;
   if (config.sellingPointLayouts.length > 0) return true;
-  if (config.listingCopy !== initialConfig.listingCopy || config.visualQc === false) return true;
+  if (config.listingCopy !== initialConfig.listingCopy || config.visualQc !== initialConfig.visualQc) return true;
   if (config.productCardId) return true;
   for (const key of CATEGORY_KEYS) {
     if (config.counts[key] !== initialConfig.counts[key]) return true;

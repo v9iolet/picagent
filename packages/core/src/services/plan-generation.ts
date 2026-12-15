@@ -262,7 +262,18 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
       if (!items) return fail("CATEGORY_PROMPTS_NOT_READY", 409);
       if (!samePlanItems(snapshot.items, items)) {
         const sourceSnapshot = await resolveCategorySourceSnapshot(snapshot);
-        const next: PlanSnapshot = { ...snapshot, id: randomUUID(), revisionNumber: snapshot.revisionNumber + 1, revisionKind: "human", parentSnapshotId: snapshot.id, items, categoryOutputs: Object.fromEntries(requests.map((request) => [request.categoryCode, { status: request.status, requestedCount: request.requestedCount, items: request.items as unknown as Record<string, unknown>[], errorCode: request.errorCode, errorMessage: request.errorMessage }])), requestSummary: { ...snapshot.requestSummary, phase: "task_materialization", sourceSnapshotId: sourceSnapshot.id }, createdAt: new Date().toISOString() };
+        const next: PlanSnapshot = {
+          ...snapshot, id: randomUUID(), revisionNumber: snapshot.revisionNumber + 1,
+          revisionKind: "human", parentSnapshotId: snapshot.id, items,
+          categoryOutputs: Object.fromEntries(requests.map(request => [request.categoryCode, {
+            categoryTemplateVersionId: request.templateVersionId, categoryRequestId: request.id,
+            status: request.status, requestedCount: request.requestedCount,
+            items: request.items as unknown as Record<string, unknown>[],
+            errorCode: request.errorCode, errorMessage: request.errorMessage,
+          }])),
+          requestSummary: { ...snapshot.requestSummary, phase: "task_materialization", sourceSnapshotId: sourceSnapshot.id },
+          createdAt: new Date().toISOString(),
+        };
         snapshot = await appendMaterializedSnapshot(next, items);
       }
     }

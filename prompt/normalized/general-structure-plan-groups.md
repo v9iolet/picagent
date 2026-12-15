@@ -110,7 +110,7 @@ fields:
 ### 商品视角识别与物理拓扑锚点
 
 1. 先按输入原图顺序与标识核对全部 1–6 张附图。`index` 从 1 开始，对应附图顺序，`id` 是该图的 UUID。在 `productTopology.imageRoles` 中逐图写出 `imageId`（原样复制 id）、`view`（视角和可见部件）与布尔值 `isHeroCandidate`。干净、完整的正面或前侧主体图标为 true，纯背面图、纯包装盒图和纯局部微距图标为 false。
-2. 在 `productTopology.structuralAnchors` 中用 2–5 条简短客观句记录跨视角不变的可见结构。核对线材数量和精确出线部位、接口类型和位置，以及开关、夹具、挂孔、显示窗、折叠部件的位置和连接关系。只写原图可见的结构，看不清就略去，不推测隐藏连接，不编造参数。
+2. 在 `productTopology.structuralAnchors` 中记录 2–5 条可见结构，每条用 `text` 简述客观事实，`imageIds` 只列能直接看清该结构的附图 ID。核对线材数量和精确出线部位、接口类型和位置，以及开关、夹具、挂孔、显示窗、折叠部件的位置和连接关系。只写原图可见的结构，看不清就略去，不推测隐藏连接，不编造参数。
 3. 主展示类别（`main`、`lifestyle_use`、`compatibility_application`、`feature_benefit`、`size_scale`、`variant_bundle`）必须将 `isHeroCandidate` 为 true 的主展示图排在 `sourceImageIds[0]`，严禁单独以纯背面图或包装盒图作为主参考。要展示背面出线、侧面接口、夹具、挂孔等结构时，将能看清对应结构的辅助图依次放在 `sourceImageIds[1..2]`，合计 2–3 张，图片 ID 不重复。
 
 ### 分组数量规则
@@ -152,7 +152,7 @@ main_image_background 为 pure_white_required 时，主图必须是 RGB 255 纯�
   },
   "productTopology": {
     "imageRoles": [{ "imageId": "输入中已有的图片 ID", "view": "正面全貌", "isHeroCandidate": true }],
-    "structuralAnchors": ["原图可见的部件位置", "原图可见的部件连接关系"]
+    "structuralAnchors": [{ "text": "原图可见的部件位置", "imageIds": ["输入中已有的图片 ID"] }]
   },
   "detailImageCount": 1,
   "categoryAllocations": [
@@ -219,7 +219,19 @@ main_image_background 为 pure_white_required 时，主图必须是 RGB 255 纯�
             }
           }
         },
-        "structuralAnchors": { "type": "array", "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 200 } }
+        "structuralAnchors": {
+          "type": "array", "maxItems": 8, "uniqueItems": true,
+          "items": { "oneOf": [
+            { "type": "string", "minLength": 1, "maxLength": 200 },
+            {
+              "type": "object", "additionalProperties": false, "required": ["text"],
+              "properties": {
+                "text": { "type": "string", "minLength": 1, "maxLength": 200 },
+                "imageIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+              }
+            }
+          ] }
+        }
       }
     },
     "globalStyleCard": { "type": "object", "additionalProperties": false, "required": ["promptPrefix"], "properties": { "promptPrefix": { "type": "string" } } }

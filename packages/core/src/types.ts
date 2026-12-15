@@ -356,6 +356,8 @@ export interface PlanItem {
   purpose: string;
   prompt: string;
   categoryCode?: string;
+  categoryTemplateVersionId?: string;
+  categoryRequestId?: string;
   referenceImageIds?: string[];
   factRefs?: string[];
   allowsTextOverlay?: "platform_default" | "yes" | "no";
@@ -392,7 +394,7 @@ export interface ProductTopologyImageRole {
 }
 export interface ProductTopology {
   imageRoles: ProductTopologyImageRole[];
-  structuralAnchors: string[];
+  structuralAnchors: Array<string | { text: string; imageIds?: string[] }>;
 }
 export interface StructurePlanV2 {
   productTopology?: ProductTopology;
@@ -413,7 +415,7 @@ export interface PlanSnapshot {
   confirmationMode?: "auto" | "human";
   confirmedAt?: string | null;
   structure?: PlanStructure;
-  categoryOutputs?: Record<string, { status: "succeeded" | "failed" | "running"; requestedCount: number; items: Array<Record<string, unknown>>; errorCode?: string | null; errorMessage?: string | null }>;
+  categoryOutputs?: Record<string, { categoryTemplateVersionId?: string; categoryRequestId?: string; status: "succeeded" | "failed" | "running"; requestedCount: number; items: Array<Record<string, unknown>>; errorCode?: string | null; errorMessage?: string | null }>;
 }
 
 export type SuitePipelineStatus = "running" | "waiting_base_refine_decision" | "waiting_human_input" | "completed" | "partial_failed" | "failed";

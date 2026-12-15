@@ -36,8 +36,8 @@ test("empty initial snapshot and isConfigDirty detection", () => {
   assert.equal(snap.clone, false);
   assert.deepEqual(snap.config, initialConfig);
   assert.equal(isConfigDirty(snap.config), false);
-  assert.equal(snap.config.visualQc, true);
-  assert.equal(isConfigDirty({ ...initialConfig, visualQc: false }), true);
+  assert.equal(snap.config.visualQc, false);
+  assert.equal(isConfigDirty({ ...initialConfig, visualQc: true }), true);
 
   assert.equal(isConfigDirty({ ...initialConfig, sellingPoints: "核心卖点" }), true);
   assert.equal(isConfigDirty({ ...initialConfig, mode: "custom" }), true);
@@ -230,14 +230,23 @@ test("配额超限后套图仍保留本次切换的批次，其他入口写入�
   assert.equal(store.getSnapshot().activeSuiteId, "third");
 });
 
-test("旧草稿和历史批次默认开启视觉质检，显式关闭可恢复", () => {
+test("旧草稿和历史批次默认关闭视觉质检，仅恢复显式开启", () => {
   const storage = createMemoryStorage();
   createSuiteWorkspaceStore(storage).updateConfig({ ...initialConfig, visualQc: false }, { suiteId: null, markDirty: true });
   const legacy = JSON.parse(storage.getItem(SUITE_WORKSPACE_STORAGE_KEY)!);
   delete legacy.config.visualQc;
   storage.setItem(SUITE_WORKSPACE_STORAGE_KEY, JSON.stringify(legacy));
-  assert.equal(createSuiteWorkspaceStore(storage).getSnapshot().config.visualQc, true);
+  assert.equal(createSuiteWorkspaceStore(storage).getSnapshot().config.visualQc, false);
   const run = { status: "completed" as const, currentPhase: "done", config: {}, errorCode: null, errorMessage: null };
-  assert.equal(fromRun(run).visualQc, true);
+  assert.equal(fromRun(run).visualQc, false);
+  assert.equal(fromRun({ ...run, config: { visualQc: true } }).visualQc, true);
   assert.equal(fromRun({ ...run, config: { visualQc: false } }).visualQc, false);
+});
+
+test("历史批次的智能跳过类别不会带入下次生成表单", () => {
+  const config = { mode: "smart" as const, excludedCategories: ["feature_benefit", "material_detail"], sellingPoints: "旅行保温杯" };
+  const restored = fromRun({ status: "completed", currentPhase: "done", config, errorCode: null, errorMessage: null });
+  assert.equal(Object.hasOwn(restored, "excludedCategories"), false);
+  assert.equal(restored.sellingPoints, config.sellingPoints);
+  assert.deepEqual(config.excludedCategories, ["feature_benefit", "material_detail"]);
 });

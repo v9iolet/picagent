@@ -182,6 +182,22 @@ type Props = {
   onDelete: (id: string) => void;
 };
 
+type CardJob = { id: string; kind: "retry" | "edit" };
+
+function CardJobWatcher({ job, suiteId, refresh, finish, notify }: {
+  job: CardJob;
+  suiteId: string;
+  refresh: Props["refresh"];
+  finish: () => void;
+  notify: (text: string) => void;
+}) {
+  useResultJob(
+    job.id, job.kind === "retry" ? readRetryJobStatus : readImageEditJobStatus,
+    JOB_SUCCESS_STATUSES, suiteId, refresh, finish, notify, "图片生成失败，可在创作板查看详情。",
+  );
+  return null;
+}
+
 export function BatchResults({
   state: s,
   profiles,
@@ -236,9 +252,19 @@ export function BatchResults({
   const supplement = useStore(facts, draft => draft.text);
   const [preview, setPreview] = useState<{ url: string; title: string } | null>(null);
   const [editor, setEditor] = useState<ResultCardEditor | null>(null);
-  const [editJob, setEditJob] = useState("");
-  const [retryJob, setRetryJob] = useState("");
-  useHistoryOnCompletion("suite_studio", id, running || !!retryJob);
+  const [cardJobs, setCardJobs] = useState<Record<string, CardJob>>({});
+  function trackJob(taskId: string, kind: CardJob["kind"], jobId: string) {
+    setCardJobs(jobs => ({ ...jobs, [taskId]: { id: jobId, kind } }));
+  }
+  function finishJob(taskId: string, job: CardJob) {
+    setCardJobs(jobs => {
+      if (jobs[taskId] !== job) return jobs;
+      const next = { ...jobs };
+      delete next[taskId];
+      return next;
+    });
+  }
+  useHistoryOnCompletion("suite_studio", id, running || Object.values(cardJobs).some(job => job.kind === "retry"));
   const [showListingCopy, setShowListingCopy] = useState(false);
   const action = useMutation({
     mutationFn: (run: () => Promise<void>) => run(),
@@ -250,26 +276,6 @@ export function BatchResults({
     setNotice("");
     action.mutate(fn);
   }
-  useResultJob(
-    retryJob,
-    readRetryJobStatus,
-    JOB_SUCCESS_STATUSES,
-    id,
-    refresh,
-    setRetryJob,
-    setNotice,
-    "图片生成失败，可在创作板查看详情。",
-  );
-  useResultJob(
-    editJob,
-    readImageEditJobStatus,
-    JOB_SUCCESS_STATUSES,
-    id,
-    refresh,
-    setEditJob,
-    setNotice,
-    "图片生成失败，可在创作板查看详情。",
-  );
   const resume = (action: string, fields?: object) =>
     void act(async () => {
       await studioApi.resume(id, action, fields);
@@ -283,6 +289,10 @@ export function BatchResults({
   const productCardSnapshot = readProductCardSnapshot(run?.config?.productCardSnapshot);
   return (
     <section className="grid min-w-0 grid-cols-1 gap-4" role="region" aria-label="生成批次">
+      {Object.entries(cardJobs).map(([taskId, job]) => (
+        <CardJobWatcher key={job.id} job={job} suiteId={id} refresh={refresh}
+          finish={() => finishJob(taskId, job)} notify={setNotice} />
+      ))}
       <header className="flex flex-wrap items-center gap-2 rounded-xl border border-solid border-border bg-card p-3">
         <label>
           <input
@@ -338,7 +348,7 @@ export function BatchResults({
       {!running && (errorMessage || canRetry) && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
           {errorMessage && <span><ModelSettingsMessage message={errorMessage} code={run?.errorCode ?? undefined} /></span>}
-          {canRetry && <Button size="sm" type="button" disabled={busy || !!retryJob || !!editJob} onClick={() => resume("retry_failed")}>
+          {canRetry && <Button size="sm" type="button" disabled={busy || Object.keys(cardJobs).length > 0} onClick={() => resume("retry_failed")}>
             {pendingFailedCount ? `一键重试未完成图片（${pendingFailedCount} 张）` : "从失败阶段重试"}
           </Button>}
         </div>
@@ -380,18 +390,15 @@ export function BatchResults({
           >
             提交补录并继续
           </Button>
-          {[
-            ["selling_points", "卖点图", ["feature_benefit", "material_detail"]],
-            ["lifestyle", "场景图", ["lifestyle_use"]],
-          ].map(
-            ([key, label, codes]) =>
-              missing.some((a) => (codes as string[]).includes(a.category)) && (
+          {(["selling_points", "lifestyle"] as const).map(
+            key =>
+              missing.some(a => SUITE_CATEGORY_GROUPS[key].categories.some(code => code === a.category)) && (
                 <Button size="sm" variant="outline"
-                  key={String(key)}
+                  key={key}
                   disabled={busy}
-                  onClick={() => resume("submit_missing_facts", { counts: { [String(key)]: 0 } })}
+                  onClick={() => resume("submit_missing_facts", { counts: { [key]: 0 }, ...(c.mode === "smart" && { removedCategories: SUITE_CATEGORY_GROUPS[key].categories }) })}
                 >
-                  将{label}改为 0 张并继续
+                  将{SUITE_CATEGORY_GROUPS[key].name}改为 0 张并继续
                 </Button>
               ),
           )}
@@ -482,12 +489,12 @@ export function BatchResults({
               )}
               <ResultCardActions
                 card={card}
-                disabled={busy || running || card.taskStatus === "generating" || card.taskStatus === "refining" || Boolean(retryJob || editJob)}
-                onDownload={card.previewUrl ? () => void act(() => download(card.previewUrl!, card.exportFilename ?? `${card.title}.png`)) : undefined}
+                disabled={busy || running || card.taskStatus === "generating" || card.taskStatus === "refining" || !!cardJobs[card.parentTaskId]}
+                onDownload={card.previewUrl ? () => void download(card.previewUrl!, card.exportFilename ?? `${card.title}.png`).catch(error => setNotice(message(error))) : undefined}
                 onEdit={setEditor}
                 resolution={{ suiteId: id, sizes }}
                 submitGeneration={submitGeneration}
-                onRedrawStarted={(batchId) => { setRetryJob(batchId); setNotice("已提交单张生成。"); }}
+                onRedrawStarted={(batchId) => { trackJob(card.parentTaskId, "retry", batchId); setNotice("已提交单张生成。"); }}
                 onArchived={() => refresh(id)}
               />
             </article>
@@ -517,8 +524,8 @@ export function BatchResults({
         card={editor?.card ?? null}
         initialTool={editor?.initialTool}
         onClose={() => setEditor(null)}
-        onEditJobStarted={setEditJob}
-        onRetryJobStarted={setRetryJob}
+        onEditJobStarted={(jobId, taskId) => trackJob(taskId, "edit", jobId)}
+        onRetryJobStarted={(jobId, taskId) => trackJob(taskId, "retry", jobId)}
         onNotify={setNotice}
       />
       {preview && (

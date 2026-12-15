@@ -1,5 +1,5 @@
 import { planSnapshotView, isStructurePlanV2 } from "../suite-views.js";
-import { MAX_SUITE_REFERENCE_IMAGES } from "../suite-task-prompt.js";
+import { CABLE_PATTERN, MAX_SUITE_REFERENCE_IMAGES, MULTI_DEVICE_PATTERN } from "../suite-task-prompt.js";
 import { asRecord } from "../api-response.js";
 import { PURE_WHITE_MAIN_IMAGE_REQUIREMENTS } from "@picagent/shared/platform-main-background";
 import {
@@ -135,19 +135,62 @@ function normalizeProductTopology(value: unknown): ProductTopology | undefined {
     seen.add(imageId.trim());
     imageRoles.push({ imageId: imageId.trim(), view: view.trim(), isHeroCandidate });
   }
-  const anchors = new Set<string>();
+  const anchors = new Map<string, ProductTopology["structuralAnchors"][number]>();
   for (const item of Array.isArray(raw.structuralAnchors) ? raw.structuralAnchors : []) {
-    if (typeof item === "string" && item.trim()) anchors.add(item.trim().slice(0, 200));
+    const row = asRecord(item);
+    const value = typeof item === "string" ? item : row.text;
+    if (typeof value !== "string" || !value.trim()) continue;
+    const text = value.trim().slice(0, 200);
+    if (row.imageIds === undefined) {
+      anchors.set(text, text);
+    } else if (Array.isArray(row.imageIds)) {
+      const ids = row.imageIds.flatMap(id => typeof id === "string" && id.trim() ? [id.trim()] : []);
+      const previous = anchors.get(text);
+      if (ids.length && typeof previous !== "string") {
+        anchors.set(text, { text, imageIds: [...new Set([...(previous?.imageIds ?? []), ...ids])] });
+      }
+    }
     if (anchors.size === 8) break;
   }
-  return imageRoles.length || anchors.size ? { imageRoles, structuralAnchors: [...anchors] } : undefined;
+  return imageRoles.length || anchors.size ? { imageRoles, structuralAnchors: [...anchors.values()] } : undefined;
 }
 
 export function sanitizeProductTopology(value: unknown, validImageIds: string[]): ProductTopology | undefined {
   const topology = normalizeProductTopology(value);
   if (!topology) return undefined;
   const imageRoles = topology.imageRoles.filter(({ imageId }) => validImageIds.includes(imageId));
-  return imageRoles.length || topology.structuralAnchors.length ? { ...topology, imageRoles } : undefined;
+  const structuralAnchors: ProductTopology["structuralAnchors"] = [];
+  for (const anchor of topology.structuralAnchors) {
+    if (typeof anchor === "string" || !anchor.imageIds) {
+      structuralAnchors.push(anchor);
+      continue;
+    }
+    const imageIds = anchor.imageIds.filter(id => validImageIds.includes(id));
+    if (imageIds.length) structuralAnchors.push({ text: anchor.text, imageIds });
+  }
+  return imageRoles.length || structuralAnchors.length ? { imageRoles, structuralAnchors } : undefined;
+}
+
+export function conditionalTopologyRules(category: string, evidence: string): string {
+  const rules: string[] = [];
+  const storage = /(?:自带|内置)(?:充电|数据|连接)?线|挂绳环|收纳线|线槽|built.in cable/i.test(evidence);
+  const connected = MULTI_DEVICE_PATTERN.test(evidence);
+  const cable = storage || connected || CABLE_PATTERN.test(evidence);
+  if (cable) {
+    rules.push("单根完整物理路径：按真实数量逐根从原出线口沿单段连续自然弧线接至真实接口，避免悬空断头、穿过屏幕或多出第二段线。");
+    rules.push("禁止绘制指向小插头、细线或毫米级接口的细引线，改用侧栏或局部特写放大窗。");
+  }
+  if (connected || (cable && (category === "lifestyle_use" || category === "compatibility_application"))) {
+    rules.push("跨设备连线时让出线口与受电口同端紧邻、短距直连，两端清晰可见。禁止两台设备同向并排竖放导致线材绕过机身或在背后断开。");
+  }
+  if (storage) rules.push("自带线的收纳态与展开态互斥，拔出后原收纳位保持空槽、不再保留挂绳环。");
+  if (/夹具|夹持|背夹|挂孔|夹子|clamp|hanging hole/i.test(evidence)) {
+    rules.push("夹具、挂孔保持原附着面和开合方向，不把背面挂孔移至正面，不推演未展示的夹持角度。");
+  }
+  if (/侧[面边]?屏|窄边|侧[面边].{0,8}(?:按键|显示|屏幕|接口)|背[面壳].{0,6}接口|跨面|side display/i.test(evidence)) {
+    rules.push("禁止异位拼贴，屏幕、按键和接口与原窄边或背壳齐平，避免跨面拼贴到机身顶部、增加方头或复制第二块屏幕。");
+  }
+  return rules.join("\n");
 }
 
 const HERO_FIRST_CATEGORIES = new Set([
@@ -222,6 +265,12 @@ export function validateStructureOutput(output: StructureOutput, input: Record<s
   const requirementsValue = groupCategories ? Object.fromEntries(groupCategories.map((code) => [code, "optional"])) : input.category_requirements && typeof input.category_requirements === "object" ? input.category_requirements : JSON.parse(String(input.category_requirements ?? "{}"));
   const selected = new Set((Array.isArray(selectedValue) ? selectedValue : []).map(String));
   const requirements = new Map<string, "required" | "optional">(Object.entries(requirementsValue as Record<string, unknown>).map(([key, value]) => [key, value === "required" ? "required" : "optional"]));
+  if (!groups && Array.isArray(input.excludedCategories)) {
+    for (const code of input.excludedCategories) {
+      selected.delete(code);
+      requirements.delete(code);
+    }
+  }
   const seen = new Set<string>(); let total = 0;
   for (const row of output.categoryAllocations) {
     if (!DETAIL_CATEGORY_CODES.has(row.category) || !selected.has(row.category) || seen.has(row.category)) return row.category || "category";
@@ -391,12 +440,19 @@ export function createPlanServices(deps: StudioDependencies, categoryPromptRepos
       if (snapshot.dynamicInput[key] !== undefined) universalInput[key] = snapshot.dynamicInput[key];
     }
     const allowed = new Set(template.inputSchema.map(({ key }) => key));
-    if (allowed.has("product_topology") && isStructurePlanV2(snapshot.structure)) {
-      const topology = sanitizeProductTopology(
-        snapshot.structure.productTopology,
-        snapshot.inputImageIds,
-      );
-      if (topology) universalInput.product_topology = JSON.stringify(topology);
+    const topology = isStructurePlanV2(snapshot.structure)
+      ? sanitizeProductTopology(snapshot.structure.productTopology, sourceImageIds.filter(id => snapshot.inputImageIds.includes(id)))
+      : undefined;
+    if (allowed.has("product_topology") && topology) universalInput.product_topology = JSON.stringify(topology);
+    if (allowed.has("conditional_topology_rules")) {
+      const evidence = [
+        snapshot.dynamicInput.product_name, snapshot.dynamicInput.product_category, designerFactsText(snapshot.dynamicInput),
+        allocation?.reason, ...snapshot.chunks.filter(chunk => factRefs.includes(chunk.sourceChunkId)).map(chunk => chunk.content),
+        ...(topology?.imageRoles.map(role => role.view) ?? []),
+        ...(topology?.structuralAnchors.map(anchor => typeof anchor === "string" ? anchor : anchor.text) ?? []),
+      ].join("\n");
+      const rules = conditionalTopologyRules(categoryCode, evidence);
+      if (rules) universalInput.conditional_topology_rules = rules;
     }
     const visualStyle = snapshot.dynamicInput.visual_style ?? snapshot.requestSummary.visualStyle;
     if (allowed.has("visual_style") && typeof visualStyle === "string" && visualStyle.trim()) {

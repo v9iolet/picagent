@@ -58,7 +58,7 @@ export const initialConfig: Config = {
   visualStyle: "auto",
   sellingPointLayouts: [],
   listingCopy: false,
-  visualQc: true,
+  visualQc: false,
   productCardId: null,
   productCardSummary: null,
   productCardSnapshot: null,
@@ -84,7 +84,7 @@ export interface Pipeline {
     | "waiting_base_refine_decision"
     | "waiting_human_input";
   currentPhase: string;
-  config: Partial<Config> & { refineBaseImages?: boolean };
+  config: Partial<Config> & { refineBaseImages?: boolean; excludedCategories?: string[] };
   errorCode: string | null;
   errorMessage: string | null;
 }
@@ -149,6 +149,7 @@ export const studioApi = {
 export function fromRun(run: Pipeline | null): Config {
   const {
     refineBaseImages,
+    excludedCategories: _excludedCategories,
     productCardSummary: _ignoredSummary,
     productCardSnapshot: rawSnapshot,
     productCardId: rawProductCardId,
@@ -166,7 +167,7 @@ export function fromRun(run: Pipeline | null): Config {
   return {
     ...initialConfig,
     ...config,
-    visualQc: config.visualQc !== false,
+    visualQc: config.visualQc === true,
     counts,
     visualStyle: resolveVisualStyle(config.visualStyle).id,
     sellingPointLayouts: config.mode === "smart"
