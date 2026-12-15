@@ -27,6 +27,7 @@ export const suitePlanErrorMessages = {
   STRUCTURE_PLAN_NEEDS_INPUT: "必生类别缺少已确认商品事实",
   STRUCTURE_PLAN_NOT_CONFIRMED: "图片结构计划尚未确认",
   CATEGORY_PROMPT_REPOSITORY_NOT_CONFIGURED: "类别提示词仓储未配置",
+  CATEGORY_TEMPLATE_LAYOUTS_UNSUPPORTED: "当前类别提示词模板不支持指定卖点图版式，请在模板库发布支持 selling_point_layouts 的新版类别模板后重试。",
   CATEGORY_PROMPT_TEMPLATE_NOT_FOUND: "类别提示词模板未发布或阶段不匹配",
   CATEGORY_PROMPT_NOT_CONFIRMED: "图片结构计划尚未确认，不能生成类别提示词",
   INVALID_CATEGORY_PROMPT_REQUEST: "类别提示词请求不存在",

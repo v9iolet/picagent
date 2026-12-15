@@ -144,17 +144,22 @@ const facts = "产品名称：折叠插脚充电器\n核心卖点：插脚可折
 async function createBatch(page, url, platform, generateCopy) {
   await page.goto(url + "create/suite");
   await page.locator('input[type="file"]').setInputFiles(photo);
-  await page.getByLabel("平台", { exact: true }).selectOption(platform);
+  await page.getByRole("combobox", { name: "平台", exact: true }).click();
+  await page.getByRole("option", { name: { amazon: "Amazon", taobao: "淘宝", etsy: "Etsy" }[platform], exact: true }).click();
   await page.getByLabel("商品卖点与生成要求").fill(facts);
-  if (platform === "taobao") await page.getByLabel("目标市场", { exact: true }).selectOption("中国");
+  if (platform === "taobao") {
+    await page.getByRole("button", { name: "高级设置" }).click();
+    assert.equal(await page.getByRole("combobox", { name: "目标市场" }).textContent(), "中国");
+  }
   await page.getByRole("button", { name: "自定义配置", exact: true }).click();
-  for (const [group, n] of [["卖点图", 3], ["场景图", 2], ["其他", 1]]) {
+  if (platform === "taobao") await page.getByRole("button", { name: "增加主图" }).click();
+  for (const [group, n] of [["卖点图", 3], ["场景图", 2], ["其他", platform === "taobao" ? 2 : 1]]) {
     for (let i = 0; i < n; i++) await page.getByRole("button", { name: new RegExp(`^减少${group}`) }).click();
   }
   const toggle = page.getByLabel("商品上架文案生成");
   assert.equal(await toggle.isChecked(), false);
   if (generateCopy) await toggle.check();
-  const name = generateCopy ? "一键生成套图与商品上架文案（1张）" : "一键生成套图（1张）";
+  const name = generateCopy ? "一键生成套图与商品上架文案（1 张）" : "一键生成套图（1 张）";
   await page.getByRole("button", { name, exact: true }).click();
   const batch = page.getByRole("region", { name: "生成批次" });
   await batch.locator('[data-status="completed"]').waitFor({ timeout: 25000 });

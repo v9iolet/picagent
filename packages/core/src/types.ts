@@ -9,6 +9,7 @@ import type {
   ProductCardSummary,
   ProductCardSupplierImage,
 } from "@picagent/shared/product-card";
+import type { SuiteVisualSnapshot } from "@picagent/shared/suite-domains";
 import type { PromptStage } from "./prompt-library.js";
 
 export type SuiteStatus = "draft" | "in_progress";
@@ -245,7 +246,7 @@ export interface VideoProvider {
   downloadVideo(request: VideoDownloadRequest): Promise<VideoDownloadResult>;
 }
 
-export interface ImageProvider { supportsMultipleImages?: boolean; edit(request: ImageEditRequest): Promise<ImageEditResult> }
+export interface ImageProvider { supportsMultipleImages?: boolean; maxReferenceImages?: number; edit(request: ImageEditRequest): Promise<ImageEditResult> }
 
 export interface RagChunkRef { id: string; version: string }
 export interface RagChunkSummary { id: string; version: string; title: string; summary: string; fieldValues: Record<string, unknown>; sourceKind: string; sourceAssetPaths: string[]; contentSha256: string }
@@ -256,7 +257,7 @@ export interface RagClient {
 }
 export interface PlanLlmInput {
   requestId?: string; templateVersionId: string; templateBody: string; userPromptTemplate?: string; dynamicInput: Record<string, unknown>; humanInput: Record<string, unknown>;
-  chunks: RagChunk[]; inputImageIds: string[]; baseVersionIds: string[]; visionImages?: PlanVisionImage[]; platformProfile?: PlatformProfile; flow?: "plan" | "category-prompt" | "listing-copy" | "aplus-plan" | "viral-video-creator" | "viral-video-script";
+  chunks: RagChunk[]; inputImageIds: string[]; baseVersionIds: string[]; visionImages?: PlanVisionImage[]; platformProfile?: PlatformProfile; flow?: "plan" | "suite-ai-write" | "category-prompt" | "listing-copy" | "aplus-plan" | "viral-video-creator" | "viral-video-script";
   userPrompt?: string;
 }
 export type AplusAiWriteLlmInput = AiWriteLlmInput;
@@ -349,6 +350,8 @@ export interface LlmClient {
 }
 export type PlanAttemptStatus = "running" | "succeeded" | "failed";
 export interface PlanItem {
+  sellingPointLayoutId?: string;
+  sellingPointLayoutVersion?: number;
   id: string;
   ordinal: number;
   imageType: "main" | "detail";
@@ -356,6 +359,8 @@ export interface PlanItem {
   purpose: string;
   prompt: string;
   categoryCode?: string;
+  categoryTemplateVersionId?: string;
+  categoryRequestId?: string;
   referenceImageIds?: string[];
   factRefs?: string[];
   allowsTextOverlay?: "platform_default" | "yes" | "no";
@@ -392,9 +397,9 @@ export interface ProductTopologyImageRole {
 }
 export interface ProductTopology {
   imageRoles: ProductTopologyImageRole[];
-  structuralAnchors: string[];
+  structuralAnchors: Array<string | { text: string; imageIds?: string[] }>;
 }
-export interface StructurePlanV2 {
+export interface StructurePlanV2 extends SuiteVisualSnapshot {
   productTopology?: ProductTopology;
   status: "READY_FOR_REVIEW" | "NEEDS_HUMAN_INPUT";
   mainAllocation: MainStructureAllocation;
@@ -413,7 +418,7 @@ export interface PlanSnapshot {
   confirmationMode?: "auto" | "human";
   confirmedAt?: string | null;
   structure?: PlanStructure;
-  categoryOutputs?: Record<string, { status: "succeeded" | "failed" | "running"; requestedCount: number; items: Array<Record<string, unknown>>; errorCode?: string | null; errorMessage?: string | null }>;
+  categoryOutputs?: Record<string, { categoryTemplateVersionId?: string; categoryRequestId?: string; status: "succeeded" | "failed" | "running"; requestedCount: number; items: Array<Record<string, unknown>>; errorCode?: string | null; errorMessage?: string | null }>;
 }
 
 export type SuitePipelineStatus = "running" | "waiting_base_refine_decision" | "waiting_human_input" | "completed" | "partial_failed" | "failed";
@@ -464,6 +469,8 @@ export interface PlanRepository {
 
 export type CategoryPromptRequestStatus = "running" | "succeeded" | "failed";
 export interface CategoryPromptItem {
+  sellingPointLayoutId?: string;
+  sellingPointLayoutVersion?: number;
   stableId: string;
   category: string;
   title: string;
@@ -501,6 +508,7 @@ export interface CategoryPromptRequest {
   completedAt: string | null;
 }
 export interface CategoryPromptRepository {
+  setRequestActive(id: string, active: boolean): Promise<void>;
   beginRequest(request: CategoryPromptRequest): Promise<{ request: CategoryPromptRequest; duplicate: boolean }>;
   completeRequest(id: string, items: CategoryPromptItem[], responseSummary: Record<string, unknown>): Promise<CategoryPromptRequest>;
   failRequest(id: string, errorCode: string, errorMessage: string, responseSummary?: Record<string, unknown>): Promise<CategoryPromptRequest>;
@@ -552,6 +560,7 @@ export interface TaskGenerationAttempt {
   errorCode: string | null; errorMessage: string | null; externalRequestId: string | null;
   startedAt: string; finishedAt: string | null;
 }
+export interface VisualAuditPending { id: string; expiresAt: number }
 export interface TaskImageVersion extends AplusImageVersionMetadata {
   id: string; taskId: string; slotId: string; attemptId: string; versionNumber: number; objectKey: string;
   processObjectKeys: string[]; sha256: string; width: number; height: number; mimeType: string;
@@ -587,6 +596,7 @@ export interface CanvasLayoutNode { nodeId: string; x: number; y: number; width?
 export interface CanvasLayoutGroup { groupKey: string; x: number; y: number; width: number; height: number; collapsed?: boolean }
 export interface CanvasLayout { id: string; suiteId: string; layoutVersion: number; viewport: { x: number; y: number; zoom: number }; nodes: CanvasLayoutNode[]; groups: CanvasLayoutGroup[]; updatedAt: string }
 export interface TaskRepository {
+  updateVisualAudit(version: TaskImageVersion, pending: VisualAuditPending | null, result?: import("@picagent/shared/visual-qc").VisualQcSummary): Promise<boolean>;
   createAplusTasks(tasks: SuiteTask[]): Promise<void>;
   reorderAplusModules(suiteId: string, modules: AplusModuleCode[]): Promise<boolean>;
   createTasksFromSnapshot(suiteId: string, snapshot: PlanSnapshot, inputImages: InputImage[]): Promise<{ tasks: SuiteTask[]; created: SuiteTask[] }>;
@@ -608,7 +618,7 @@ export interface TaskRepository {
   getTask(taskId: string): Promise<SuiteTask | null>;
   listTasks(suiteId: string): Promise<SuiteTask[]>;
   updateTask(taskId: string, patch: Partial<Pick<SuiteTask, "title" | "purpose" | "promptDraft" | "sourceInputImageId" | "generationParams" | "status" | "sourceLibraryReferenceId" | "sourceResourceVersionId" | "sourceRevision">>): Promise<SuiteTask | null>;
-  beginBatch(input: { batch: TaskGenerationBatch; slots: TaskResultSlot[]; attempts: TaskGenerationAttempt[] }, singleTaskPrompt?: string): Promise<{ batch: TaskGenerationBatch; slots: TaskResultSlot[]; attempts: TaskGenerationAttempt[]; duplicate: boolean }>;
+  beginBatch(input: { batch: TaskGenerationBatch; slots: TaskResultSlot[]; attempts: TaskGenerationAttempt[]; singleTaskParams?: SuiteTask["generationParams"] }, singleTaskPrompt?: string): Promise<{ batch: TaskGenerationBatch; slots: TaskResultSlot[]; attempts: TaskGenerationAttempt[]; duplicate: boolean }>;
   getBatch(batchId: string): Promise<TaskGenerationBatch | null>;
   listBatches(suiteId: string): Promise<TaskGenerationBatch[]>;
   getSlot(slotId: string): Promise<TaskResultSlot | null>;

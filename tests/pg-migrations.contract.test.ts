@@ -7,6 +7,7 @@ import { runWithRequestActor, runWithOwnerUserId } from "@picagent/core/auth/req
 import { createModelChannelNetwork } from "@picagent/core/providers/model-channel-network";
 import { exerciseAdminUsers } from "./admin-users-contract.js";
 import { exerciseWorkspaceIsolation } from "./workspace-isolation-fixture.js";
+import { SUITE_DOMAINS } from "@picagent/shared/suite-domains";
 import { VIRAL_TYPES, VIRAL_SHORT_DRAMA_TYPES, isViralLeafType } from "@picagent/shared/viral-video";
 import { exerciseViralBatch } from "./viral-video-repository.js";
 import { PostgresViralVideoRepository } from "@picagent/core/repositories/postgres-viral-video-repository";
@@ -33,6 +34,7 @@ import { PostgresImageEditorRepository } from "@picagent/core/repositories/postg
 import { PostgresLibraryRepository } from "@picagent/core/repositories/postgres-library-repository";
 import { PostgresTaskRepository } from "@picagent/core/repositories/postgres-task-repository";
 import { PostgresListingRepository } from "@picagent/core/repositories/postgres-listing-copy-repository";
+import { PostgresPlanRepository } from "@picagent/core/repositories/postgres-plan-repository";
 import { PostgresPipelineRepository } from "@picagent/core/repositories/postgres-pipeline-repository";
 import { PostgresReplicaRepository } from "@picagent/core/repositories/postgres-replica-repository";
 import { PostgresPromptRepository } from "@picagent/core/repositories/postgres-prompt-repository";
@@ -2156,6 +2158,7 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
     const aplusCodes = ["aplus.ai-write", "aplus.image", "aplus.plan", ...APLUS_MODULES.map(({ code }) => `aplus.module.${code}`)].sort();
     const editorCodes = ["image-editor.add_text", "image-editor.change_text", "image-editor.erase", "image-editor.outpaint", "image-editor.re_edit", "image-editor.redraw", "image-editor.restore_product"];
 
+    const suiteCodes = ["suite.ai-write", ...SUITE_DOMAINS.map(({ code }) => "suite.domain." + code)].sort();
     const viralCodes = [
       "viral-video.ai-write", "viral-video.creator-prompt", "viral-video.script-plan",
       ...Object.keys({ ...VIRAL_TYPES, ...VIRAL_SHORT_DRAMA_TYPES }).filter(isViralLeafType).map(type => "viral-video.rule." + type),
@@ -2165,7 +2168,7 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
     const initialPublished = await prompts.listPublished();
     assert.deepEqual(
       initialPublished.map((item) => item.code).sort(),
-      [...aplusCodes, ...editorCodes, "product.onboarding", "replica.compose", "replica.high", ...viralCodes],
+      [...aplusCodes, ...editorCodes, "product.onboarding", "replica.compose", "replica.high", ...suiteCodes, ...viralCodes],
     );
     assert.equal(initialPublished.find((i) => i.code === "replica.compose")?.versionNo, 2);
     assert.equal(initialPublished.find((i) => i.code === "replica.high")?.versionNo, 2);
@@ -2218,18 +2221,19 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
         "product.onboarding",
         "replica.compose",
         "replica.high",
+        ...suiteCodes,
         ...viralCodes,
       ],
     );
 
     // Library repository filters published vs retired vs all accurately with usedBy
     const libPublished = await library.listResources({ resourceType: "prompt_template", status: "published", pageSize: 100 });
-    assert.equal(libPublished.items.length, 7 + aplusCodes.length + editorCodes.length + viralCodes.length);
+    assert.equal(libPublished.items.length, 7 + aplusCodes.length + editorCodes.length + suiteCodes.length + viralCodes.length);
     assert.ok(libPublished.items.every((item) => (item.usedBy?.length ?? 0) > 0));
     const libRetired = await library.listResources({ resourceType: "prompt_template", status: "retired", pageSize: 100 });
     assert.equal(libRetired.items.length, 13); // 10 reverse + 2 plan + 1 repair
     const libAll = await library.listResources({ resourceType: "prompt_template", pageSize: 100 });
-    assert.equal(libAll.items.length, 20 + aplusCodes.length + editorCodes.length + viralCodes.length);
+    assert.equal(libAll.items.length, 20 + aplusCodes.length + editorCodes.length + suiteCodes.length + viralCodes.length);
 
     // 3. Active template copy -> edit draft -> draft filtering -> publish flow works end-to-end in PG
     const baseRefine = activeAfterImport.find((i) => i.code === "general.base_refine")!;
@@ -2299,6 +2303,7 @@ test("035 idempotently retires unused templates, preserves read-by-id & library 
         "product.onboarding",
         "replica.compose",
         "replica.high",
+        ...suiteCodes,
         ...viralCodes,
       ],
     );
@@ -3954,6 +3959,38 @@ test("056 publishes the 16 normalized viral video templates byte-for-byte and pr
   });
 });
 
+test("068 publishes eight exact suite templates and preserves edits and retirements across replay", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const prompts = new PostgresPromptRepository(pool);
+    const records = [];
+    assert.equal((await prompts.listPublished("suite_domain_rule")).length, 7);
+    assert.equal((await prompts.listPublished("suite_ai_write")).length, 1);
+    for (const name of ["suite-ai-write", ...SUITE_DOMAINS.map(({ code }) => "suite-domain-rule-" + code)]) {
+      const path = "prompt/normalized/" + name + ".md";
+      const record = parseNormalizedPromptMarkdown(await readFile(workspacePath(path), "utf8"), path);
+      const usedBy = record.stage === "suite_ai_write" ? ["套图·AI 帮写"] : ["套图·品类视觉规则"];
+      assert.deepEqual(await prompts.getPublishedVersion(record.templateVersionId, record.stage),
+        { ...record, versionNo: 1, status: "published", usedBy });
+      records.push(record);
+    }
+    const [writer, rule] = records;
+    const draft = await prompts.copyVersion(rule.templateVersionId);
+    assert.ok(draft);
+    const body = rule.body + "\n保留这条自定义视觉要求。";
+    await prompts.updateDraft(draft.templateVersionId, { body });
+    await prompts.publishVersion(draft.templateVersionId);
+    await prompts.retireVersion(writer.templateVersionId);
+    await pool.query(await readFile(workspacePath("db/migrations/068_suite_modular_templates.sql"), "utf8"));
+    await runMigrations(pool);
+    assert.equal((await prompts.getPublishedVersion(draft.templateVersionId, rule.stage))?.body, body);
+    assert.deepEqual(await prompts.listPublished(writer.stage), []);
+    assert.equal((await prompts.getVersion(writer.templateVersionId))?.status, "retired");
+    for (const record of records) {
+      assert.equal((await prompts.listVersions(record.templateId)).length, record === rule ? 2 : 1);
+    }
+  });
+});
+
 test("057 seeds match memory and replay preserves edits and soft deletion", { skip }, async () => {
   await withMigratedSchemas(async ({pool}) => {
     const { builtinHooks } = await import("@picagent/core/viral-video/hook-seeds");
@@ -4294,6 +4331,67 @@ test("BullMQ checks the exact script and submit jobs before settling stale video
   });
 });
 
+test("PG 换版时原子更新版式与提示词，改字只追加本地派生版本，保留原终版", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const repository = new PostgresSuiteRepository(pool), taskRepository = new PostgresTaskRepository(pool);
+    const suite = await repository.createSuite("版式合成");
+    const bytes = await sharp({ create: { width: 640, height: 640, channels: 3, background: "white" } }).png().toBuffer();
+    let calls = 0;
+    const app = createSuiteStudioApp({ repository, taskRepository, storage: new MemoryStorage(), provider: {
+      supportsMultipleImages: true, async edit() { calls++; return { bytes, mimeType: "image/png" }; },
+    } });
+    try {
+      const upload = await app.upload(suite.id, { bytes, mimeType: "image/png", filename: "product.png" });
+      assert.equal(upload.status, 201);
+      const { task } = await taskRepository.createCustomTask({
+        suiteId: suite.id, planSnapshotId: null, imageType: "detail", title: "卖点", purpose: "展示", promptDraft: "原版式",
+        sourceInputImageId: upload.body.data.id, generationParams: { ratio: "1:1", textContent: ["随身携带", "轻便", "收纳", "防水"] },
+      });
+      const path = "/api/tasks/" + task.id;
+      const layoutId = "ambient_three_icons";
+      const receipt = await app.request("POST", path + "/relayout", {
+        headers: { "idempotency-key": "layout" }, body: { layoutId, renderMode: "layered_composite" },
+      });
+      assert.equal(receipt.status, 202, JSON.stringify(receipt.body));
+      await until(async () => (await taskRepository.getBatch(receipt.body.data.batchId))?.status !== "running");
+      const stored = await taskRepository.getTask(task.id);
+      assert.equal(stored?.generationParams.sellingPointLayoutId, layoutId);
+      assert.match(stored!.promptDraft, /随身携带/);
+      const [source] = (await taskRepository.listTaskVersions(task.id)).versions;
+      assert.equal(source.promptSnapshot.promptRevision, stored?.promptRevision);
+      const pending = { id: randomUUID(), expiresAt: Date.now() + 60_000 };
+      assert.ok(await taskRepository.updateVisualAudit(source, pending));
+      assert.equal(await taskRepository.updateVisualAudit(source, null), false, "同版旧任务也不能覆盖正在核对的快照");
+      const [reserved] = (await taskRepository.listTaskVersions(task.id)).versions;
+      await taskRepository.selectVersion(task.id, source.id, "final");
+      assert.equal(await taskRepository.updateVisualAudit(reserved, null), false, "不覆盖人工终版");
+      const edit = await app.request("POST", path + "/recomposite-text", { body: { headline: "轻松出行" } });
+      assert.equal(edit.status, 200, JSON.stringify(edit.body));
+      const { versions: [current, previous], attempts } = await taskRepository.listTaskVersions(task.id);
+      assert.equal(current.contextSnapshot.sourceVersionId, previous.id);
+      const result = { enabled: true, status: "passed" as const, attemptsChecked: 1, repaired: false, initialIssues: [], finalIssues: [] };
+      assert.equal(await taskRepository.updateVisualAudit(reserved, null, result), false);
+      assert.equal(current.contextSnapshot.visualAuditPending, undefined);
+      assert.ok(await taskRepository.updateVisualAudit(current, pending));
+      const [inFlight] = (await taskRepository.listTaskVersions(task.id)).versions;
+      await taskRepository.selectVersion(task.id, previous.id, "current");
+      const restored = await taskRepository.selectVersion(task.id, current.id, "current");
+      assert.equal(restored?.contextSnapshot.visualAuditPending, undefined);
+      assert.equal(await taskRepository.updateVisualAudit(inFlight, null, result), false, "切回同一版本也丢弃过期核对");
+      assert.ok(await taskRepository.updateVisualAudit(current, null, result));
+      const [audited, untouched] = (await taskRepository.listTaskVersions(task.id)).versions;
+      assert.deepEqual(audited.contextSnapshot.visualQc, result);
+      assert.equal(untouched.contextSnapshot.visualQc, undefined);
+      assert.equal(current.contextSnapshot.layeredDesign.baseBackgroundSha256, previous.contextSnapshot.layeredDesign.baseBackgroundSha256);
+      assert.equal(current.isCurrent, true);
+      assert.equal(previous.isFinal, true);
+      assert.equal(previous.isCurrent, false);
+      assert.equal(attempts.find(attempt => attempt.id === current.attemptId)?.provider, "local");
+      assert.equal(calls, 1);
+    } finally { await app.dispose(); }
+  });
+});
+
 test("PG completeAttempt merges visual QC patches into both persisted snapshots", { skip }, async () => {
   await withMigratedSchemas(async ({ pool }) => {
     const tasks = new PostgresTaskRepository(pool);
@@ -4324,6 +4422,40 @@ test("PG completeAttempt merges visual QC patches into both persisted snapshots"
     for (const item of [attempt, version]) {
       assert.deepEqual(item.contextSnapshot, { visualQcEnabled: true, visualQc });
       assert.deepEqual(item.promptSnapshot, { providerPrompt: "原提示词", repairedProviderPrompt: "纠偏提示词" });
+    }
+  });
+});
+
+test("PG 读取计划项时恢复类别模板版本、请求 ID 与指定版式，旧计划不补造来源", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const suite = await new PostgresSuiteRepository(pool).createSuite("计划项来源");
+    const [template] = await new PostgresPromptRepository(pool).importRecords([parseNormalizedPromptMarkdown(
+      await readFile(workspacePath("prompt/normalized/general-structure-plan-groups.md"), "utf8"), "structure.md",
+    )]);
+    const plans = new PostgresPlanRepository(pool);
+    const source = { categoryTemplateVersionId: randomUUID(), categoryRequestId: randomUUID() };
+    const layout = { sellingPointLayoutId: "macro_callout_lines", sellingPointLayoutVersion: 1 };
+    const snapshot = await plans.appendRevision({
+      id: randomUUID(), suiteId: suite.id, revisionNumber: 1, revisionKind: "llm", parentSnapshotId: null,
+      templateVersionId: template.templateVersionId, dynamicInput: {}, humanInput: {}, chunks: [],
+      inputImageIds: [], baseVersionIds: [], provider: { name: "test", model: "test", isFake: true },
+      requestSummary: {}, rawOutputSummary: {}, schemaVersion: "suite-structure-plan-v2", createdAt: timestamp,
+      items: [{ ...source, size: "1K" }, { size: "1K" }, { ...source, ...layout, size: "1K" }].map((suggestedParams, index) => ({
+        id: randomUUID(), ordinal: index + 1, imageType: index === 2 ? "detail" : "main", title: index === 2 ? "细节" : "主图", purpose: "展示", prompt: "正面", suggestedParams,
+      })),
+    });
+    for (const result of [await plans.getSnapshot(snapshot.id), await plans.getLatestSnapshot(suite.id)]) {
+      assert.ok(result);
+      const [item, legacy, detail] = result.items;
+      assert.equal(detail.sellingPointLayoutId, layout.sellingPointLayoutId);
+      assert.equal(detail.sellingPointLayoutVersion, layout.sellingPointLayoutVersion);
+      assert.equal(Object.hasOwn(legacy, "sellingPointLayoutId"), false);
+      assert.equal(Object.hasOwn(legacy, "sellingPointLayoutVersion"), false);
+      assert.equal(item.categoryTemplateVersionId, source.categoryTemplateVersionId);
+      assert.equal(item.categoryRequestId, source.categoryRequestId);
+      assert.deepEqual(item.suggestedParams, { ...source, size: "1K" });
+      assert.equal(Object.hasOwn(legacy, "categoryTemplateVersionId"), false);
+      assert.equal(Object.hasOwn(legacy, "categoryRequestId"), false);
     }
   });
 });

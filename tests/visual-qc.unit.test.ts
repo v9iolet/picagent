@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import sharp from "sharp";
 import {
-  MAX_VISUAL_QC_REPAIRS, buildVisualQcRepairPrompt, normalizeVisualQcOutput, prepareVisualQcImage, runVisualQcWithRepair,
+  isHighRiskVisualAuditTarget, MAX_VISUAL_QC_REPAIRS, buildVisualQcRepairPrompt, normalizeVisualQcOutput, prepareVisualQcImage, runVisualQcWithRepair,
 } from "@picagent/core/services/visual-qc";
 import type { VisualQcLlmInput } from "@picagent/core/types";
 import { readVisualQcSummary, type VisualQcIssue } from "@picagent/shared/visual-qc";
@@ -19,7 +19,7 @@ test("只接受已知缺陷，严重问题必须有明确指令才能重绘", ()
   const raw = { ...output(extra), issues: [null, { ...extra, kind: "opinion" }, { ...extra, severity: "critical" }, extra] };
   const parsed = normalizeVisualQcOutput("```json\n" + JSON.stringify(raw) + "\n```");
   assert.deepEqual(parsed, output(extra));
-  assert.equal(normalizeVisualQcOutput({ ...raw, repairDirective: " " })?.verdict, "pass");
+  assert.equal(normalizeVisualQcOutput({ ...raw, repairDirective: " " })?.verdict, "warning");
   assert.equal(normalizeVisualQcOutput(output(minor))?.verdict, "pass");
   assert.equal(normalizeVisualQcOutput({ ...raw, schemaVersion: "unknown" }), null);
   assert.equal(normalizeVisualQcOutput("invalid JSON"), null);
@@ -104,9 +104,9 @@ test("复检没有严重问题时保留重绘图", async () => {
   assert.match(prompts[0], /【拓扑纠偏修正】/);
 });
 
-test("复检仍有严重问题时按数量择优，持平采纳重绘图，告警描述对应实际选图", async () => {
+test("复检仍有严重问题时按数量择优，持平保留首图，告警描述对应实际选图", async () => {
   for (const [before, after, chosen] of [
-    [[extra, port], [port], second], [[extra], [port], second], [[extra], [extra, port], first],
+    [[extra, port], [port], second], [[extra], [port], first], [[extra], [extra, port], first],
   ] as const) {
     const { selected, visualQc, prompts } = await run([output(...before), output(...after)]);
     assert.equal(selected, chosen);
@@ -126,16 +126,18 @@ test("重绘异常保留首图和原始警告", async () => {
   assert.equal(prompts.length, 1);
 });
 
-test("初检异常、超时或非法输出直接跳过，复检异常仍保留重绘图", async () => {
+test("初检异常、超时或非法输出直接跳过，复检异常保留首图并告警", async () => {
   for (const error of [new Error("LLM_TIMEOUT"), new Error("LLM_FAILED"), "{", {}, null]) {
     const initial = await run([error]);
     assert.equal(initial.selected, first);
     assert.equal(initial.visualQc.status, "skipped");
     assert.equal(initial.prompts.length, 0);
     const recheck = await run([output(extra), error]);
-    assert.equal(recheck.selected, second);
-    assert.equal(recheck.visualQc.status, "repaired");
-    assert.deepEqual(recheck.visualQc.finalIssues, []);
+    assert.equal(recheck.selected, first);
+    assert.equal(recheck.visualQc.status, "warning");
+    assert.equal(recheck.visualQc.skippedReason, "recheck_failed");
+    assert.equal(recheck.visualQc.repaired, false);
+    assert.deepEqual(recheck.visualQc.finalIssues, [extra]);
   }
 });
 
@@ -148,5 +150,35 @@ test("未配置视觉模型或解析渠道失败时安全跳过", async () => {
     assert.equal(result.selected, first);
     assert.equal(result.visualQc.status, "skipped");
     assert.equal(result.visualQc.attemptsChecked, 0);
+  }
+});
+
+test("严重问题无纠偏指令时告警，非空但全部无效的缺陷不能算通过", async () => {
+  const warning = await run([{ ...output(extra), repairDirective: " " }]);
+  assert.equal(warning.visualQc.status, "warning");
+  assert.deepEqual(warning.visualQc.finalIssues, [extra]);
+  assert.equal(warning.prompts.length, 0);
+  const invalid = { ...output(), issues: [null, { ...extra, kind: "unknown" }] };
+  const skipped = await run([invalid]);
+  assert.equal(skipped.visualQc.status, "skipped");
+  assert.equal(skipped.visualQc.skippedReason, "invalid_issues");
+  assert.equal(skipped.prompts.length, 0);
+  const recheck = await run([output(extra), invalid]);
+  assert.equal(recheck.visualQc.status, "warning");
+  assert.equal(recheck.visualQc.skippedReason, "invalid_issues");
+  assert.deepEqual(recheck.visualQc.finalIssues, [extra]);
+  assert.equal(recheck.selected, first);
+});
+
+test("仅高风险镜头或适配图进入自动核对候选池", () => {
+  for (const promptDraft of ["双设备接线", "双设备连线", "正面和背面的端口", "将收纳态插脚展开", "跨面接口", "手持遮挡侧面", "前后两侧端口"]) {
+    assert.ok(isHighRiskVisualAuditTarget({ categoryCode: "lifestyle_use", promptDraft }), promptDraft);
+  }
+  assert.ok(isHighRiskVisualAuditTarget({ categoryCode: "compatibility_application" }));
+  assert.ok(isHighRiskVisualAuditTarget({ categoryCode: "material_detail" }, {
+    imageRoles: [], structuralAnchors: [{ text: "充电线连接手机" }],
+  }));
+  for (const promptDraft of ["接口在背面", "白底展示折叠收纳结构", "单根电源线", "卧室特写"]) {
+    assert.equal(isHighRiskVisualAuditTarget({ categoryCode: "feature_benefit", promptDraft }), false);
   }
 });

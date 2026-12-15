@@ -96,7 +96,21 @@ V1.1 的套图生产流程：第一阶段生成并确认图片结构计划，第
 
 ### 一键生成流水线
 
-从结构规划到结果批次的自动编排。结构计划通过事实门禁后自动确认，随后按类别串行生成提示词、建立任务卡并逐张生图。国际站白底主图在 `main` 类别按主图配置张数生成，详情图直接以实拍原图作为外观参考。主图组及所有张数大于 0 的类别无缺失事实、结构计划为 `READY_FOR_REVIEW` 时可自动确认。“其他”零张类别的未生成原因不阻止确认。必要事实缺失和服务中断有相应的暂停与恢复路径，历史精修暂停批次仍可恢复。一个批次就是一个方案，再次生成新建方案并复制原图对象。
+从结构规划到结果批次的自动编排。结构计划通过事实门禁后自动确认，随后每批最多同时编写两类提示词、建立任务卡并逐张生图。类别进度按当前结构计划统计完成数、失败数和正在执行的类别。运行中的失败卡可单独重试。国际站白底主图在 `main` 类别按主图配置张数生成，详情图直接以实拍原图作为外观参考。主图组及所有张数大于 0 的类别无缺失事实、结构计划为 `READY_FOR_REVIEW` 时可自动确认。“其他”零张类别的未生成原因不阻止确认。必要事实缺失和服务中断有相应的暂停与恢复路径，历史精修暂停批次仍可恢复。一个批次就是一个方案，再次生成新建方案并复制原图对象。
+
+### 版式协议与分层排版
+
+卖点图包括功能卖点（`feature_benefit`）和材质细节（`material_detail`）。每张卡按版式 ID 和版本绑定构图。15 张自有样图只供选版预览。生图时可以附加去商品化的几何引导图（`layout_reference`），只表示分区与留白，商品外观仍以实拍原图为准。换版式会用原图和当前卖点重新生图。
+
+支持分层排版的版本在无营销字底图上用程序合成标题、卖点、图标和局部放大窗。`layeredDesign` 冻结底图、图层和色板。秒改文案复用底图追加新版本，不调用模型。修改商品包装上的字仍用 AI 改字。
+
+### 品类视觉规则与批次色板
+
+结构规划按人工指定或自动识别的商品品类选择一份已发布规则，低置信度使用通用规则。批次冻结品类规则版本、主色、辅色、底色以及字体气质、图标线宽和主光方向。品类描述和风格约束均不能补充未经证实的商品事实。
+
+### 异步商品核对
+
+首图先入库展示。默认由用户在单卡发起「核对商品」。仅当批次明确设置 `visualAuditMode = "high_risk"` 和正整数 `maxAuditCount` 时，系统才在预算内自动核对高风险镜头。核对只对送审的当前版本给出差异提示，人工确认的终版受保护。点击「对照原图修复」才会发起可能收费的单卡重绘。详见 [ADR 0016](docs/adr/0016-suite-studio-quality-and-layout-engine.md)。
 
 ### 方案来源
 
@@ -403,4 +417,4 @@ A+ 结果卡使用图片编辑器的「商品还原」和「编辑文字」，�
 - 前端 `@picagent/web` 采用 React 19、Vite 8、Tailwind CSS v4（已开启 Preflight）、shadcn/ui 与 TanStack Router、Query、Table。Zustand v5 管理工作台草稿，React Hook Form 与 Zod v4 处理表单，画布和图片编辑器分别使用 XYFlow 和 Konva。登录认领与账号隔离规则沿用 [ADR 0014](docs/adr/0014-multi-user-workspace-and-guest-preview.md)。
 - 商品套图、爆款视频可通过 `/create/suite/:suiteId`、`/create/viral-video/:suiteId` 打开记录，也支持 `?suite=`。复刻和 A+详情使用 `/create/replica?suite=`、`/create/aplus?suite=`。四者都可用 `productCardId` 预选商品信息卡。画布成品交付地址为 `/create/canvas/:suiteId?view=gallery`。
 - 生产由 Web 的 Nginx 提供页面，同域转发 `/api/*` 到 Fastify v5 服务 `@picagent/api`。API 与独立的 `@picagent/worker` 共用 `@picagent/core` 中的业务服务、PostgreSQL 仓储和 MinIO 存储。浏览器与服务端共用 `@picagent/shared` 中的契约。
-- 异步生成由 Worker 消费 BullMQ / Redis 四个队列。`llm-plan` 处理规划、反推、文案与编剧，`image-gen` 处理生图与编辑，`video-submit` 提交视频，`video-poll` 按次查询并保存成片。任务按提交账号恢复工作区，Redis 只传递标识与追踪信息。详见 [ADR 0015](docs/adr/0015-platform-architecture-modernization.md)。
+- 异步生成由 Worker 消费 BullMQ / Redis 四个队列。`llm-plan` 处理规划、反推、文案、编剧与商品核对，`image-gen` 处理生图与编辑，`video-submit` 提交视频，`video-poll` 按次查询并保存成片。任务按提交账号恢复工作区，Redis 只传递标识与追踪信息。详见 [ADR 0015](docs/adr/0015-platform-architecture-modernization.md)。

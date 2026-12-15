@@ -3,6 +3,7 @@ import { enforceWorkspaceContext } from "@picagent/core/auth/request-actor";
 import { loadServerConfig } from "@picagent/core/config";
 import { initializeObservability, shutdownObservability } from "@picagent/core/observability";
 import { BullMQQueueAdapter } from "@picagent/core/queue/bullmq";
+import { visualAuditJobName } from "@picagent/core/queue/studio-jobs";
 import { queueNames } from "@picagent/core/queue/runtime";
 import { VibeApiVideoProvider } from "@picagent/core/providers/vibeapi-video-provider";
 import { createPublicMediaClient, MinioEndpointClient, MinioStorage } from "@picagent/core/storage/minio-storage";
@@ -24,6 +25,7 @@ try {
     ...createPostgresStudio(pool, storage), queue, videoProvider: new VibeApiVideoProvider(),
     videoPollIntervalMs: config.videoPollIntervalMs, videoTaskTimeoutMs: config.videoTaskTimeoutMs,
   }, "worker");
+  queue.assertRegistered("llm-plan", visualAuditJobName);
   await viral.resumeInFlightViralVideoTasks();
   await queue.startWorkers();
   const stop = new Promise<void>(resolve => {

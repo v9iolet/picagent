@@ -72,8 +72,13 @@ export function registerPlanRoutes(app: FastifyInstance, {
     const supplementRef = designerFactsText(latest.dynamicInput) ? ["human_supplement"] : [];
     const validationError = validateStructureOutput(candidate, { ...latest.dynamicInput, selected_detail_categories: selectedCategories, category_requirements: categoryRequirements }, latest.inputImageIds, [...latest.chunks.map((chunk) => chunk.sourceChunkId), ...supplementRef]);
     if (validationError) return fail("STRUCTURE_PLAN_INVALID", 409);
-    if (candidate.status !== "READY_FOR_REVIEW" || candidate.mainAllocation.missingFacts.length > 0 || candidate.categoryAllocations.some((row) => row.count > 0 && row.missingFacts.length > 0)) return fail("STRUCTURE_PLAN_NEEDS_INPUT", 409);
+    if (candidate.status !== "READY_FOR_REVIEW" ||
+      (candidate.mainAllocation.count > 0 && candidate.mainAllocation.missingFacts.length > 0) ||
+      candidate.categoryAllocations.some((row) => row.count > 0 && row.missingFacts.length > 0)) return fail("STRUCTURE_PLAN_NEEDS_INPUT", 409);
+    // A review may change allocations and the style prefix, never the resolved rule or batch palette.
     const { schemaVersion: _schemaVersion, ...confirmedStructure } = candidate;
+    const { detectedDomain, domainCode, domainRuleVersionId, styleSpec, stylePalette } = latest.structure;
+    Object.assign(confirmedStructure, { detectedDomain, domainCode, domainRuleVersionId, styleSpec, stylePalette });
     const next: PlanSnapshot = { ...latest, id: randomUUID(), revisionNumber: latest.revisionNumber + 1, revisionKind: "human", parentSnapshotId: latest.id, confirmationStatus: "confirmed", confirmationMode: "human", confirmedAt: new Date().toISOString(), structure: confirmedStructure, createdAt: new Date().toISOString() };
     return ok(planSnapshotView(await appendConfirmedSnapshot(next)));
   }));
@@ -122,7 +127,14 @@ export function registerPlanRoutes(app: FastifyInstance, {
     const allocation = previous.categoryCode === "main" && isStructurePlanV2(snapshot.structure)
       ? snapshot.structure.mainAllocation as unknown as Record<string, unknown>
       : snapshot.structure.categoryAllocations.map((item) => item as Record<string, unknown>).find((item) => String(item.category) === previous.categoryCode) ?? null;
-    const dynamicInput = categoryPlanInput(snapshot, previous.categoryCode, previous.requestedCount, allocation, template);
+    const dynamicInput: Record<string, unknown> = categoryPlanInput(snapshot, previous.categoryCode, previous.requestedCount, allocation, template);
+    const frozenLayouts = previous.dynamicInput.selling_point_layouts;
+    if (typeof frozenLayouts === "string") {
+      if (!template.inputSchema.some(field => field.key === "selling_point_layouts")) {
+        return fail("CATEGORY_TEMPLATE_LAYOUTS_UNSUPPORTED", 409);
+      }
+      dynamicInput.selling_point_layouts = frozenLayouts;
+    }
     const retryRequest: CategoryPromptRequest = { ...previous, id: randomUUID(), status: "running", idempotencyKey: `${idempotencyKey}:${snapshot.id}:${previous.categoryCode}:retry`, retryOfRequestId: previous.id, provider: llmSource(llmClient), templateVersionId: template.templateVersionId, dynamicInput, requestSummary: { ...previous.requestSummary, retryOfRequestId: previous.id }, responseSummary: null, items: [], errorCode: null, errorMessage: null, createdAt: new Date().toISOString(), completedAt: null };
     const reservation = await categoryPromptRepository.beginRequest(retryRequest);
     if (reservation.duplicate) return ok(categoryRequestView(reservation.request), reservation.request.status === "running" ? 202 : 200);

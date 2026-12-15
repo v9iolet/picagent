@@ -29,6 +29,8 @@ export const taskGenerationErrorMessages = {
   TASK_INVALID_SOURCE: "套图任务没有可用输入图",
   TASK_INVALID_GENERATED_IMAGE: "套图图片生成结果无效",
   TASK_STORAGE_WRITE_FAILED: "套图图片保存失败",
+  TASK_VERSION_NOT_LAYERED: "这个版本没有可编辑的排版图层",
+  TASK_LAYERED_TEXT_INVALID: "文案无法安全排入当前版式，请缩短文案后重试",
   INVALID_TASK_VERSION: "图片版本不存在",
   LAYOUT_VERSION_CONFLICT: "画布布局已被其他操作更新，请刷新后重试",
 };

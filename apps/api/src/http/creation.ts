@@ -74,7 +74,7 @@ export function installWorkspaceGuard(app: FastifyInstance, deps: StudioDependen
     if (params.suiteId && (!suiteParamsSchema.safeParse(params).success || !await deps.repository.getSuite(params.suiteId))) {
       return sendResult(reply, fail("INVALID_SUITE_ID", 404));
     }
-    if (request.routeOptions.url?.startsWith("/api/suite-tasks/")) {
+    if (request.routeOptions.url?.startsWith("/api/suite-tasks/") || request.routeOptions.url?.startsWith("/api/tasks/:taskId/")) {
       if (!taskParamsSchema.safeParse(params).success) return sendResult(reply, fail("INVALID_SUITE_TASK", 404));
       const task = await deps.taskRepository?.getTask(params.taskId);
       if (!task || !await deps.repository.getSuite(task.suiteId)) return sendResult(reply, fail("INVALID_SUITE_TASK", 404));

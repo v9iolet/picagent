@@ -48,7 +48,7 @@ async function fixture(outputFor: (category: string, count: number) => unknown, 
   let calls = 0;
   const inputs: Array<Parameters<NonNullable<import("@picagent/core/types").LlmClient["generateCategoryPrompt"]>>[0]> = [];
   const app = createSuiteStudioApp({ repository, storage, promptRepository: prompts, planRepository: plans, categoryPromptRepository: categoryRequests, llmClient: { provider: "fake", model: "qwen-test", isFake: true, async generatePlan() { return {}; }, async generateCategoryPrompt(input) { calls += 1; inputs.push(input); return outputFor(input.categoryCode, input.requestedCount); } } });
-  return { app, suite, snapshot, template: published, categoryRequests, inputs, get calls() { return calls; } };
+  return { app, suite, snapshot, template: published, prompts, categoryRequests, inputs, get calls() { return calls; } };
 }
 
 function output(category: string, count: number, override: Partial<Record<string, unknown>> = {}) {
@@ -119,6 +119,50 @@ test("wrong count fails only that category and retry does not rebuild successes"
   assert.deepEqual(recovered.requests.filter((item: any) => successfulIds.includes(item.id)).map((item: any) => item.id), successfulIds);
   assert.equal(recovered.requests.filter((item: any) => item.categoryCode === "material_detail").at(-1).status, "succeeded");
   assert.equal(recovered.status, "succeeded");
+});
+
+test("类别重试拒绝吞掉已选版式的旧模板，并沿用原请求的版式分配", async t => {
+  let failMaterial = true;
+  const f = await fixture((category, count) => {
+    if (category === "material_detail" && failMaterial) return output(category, 0);
+    const result = output(category, count);
+    result.items[0].suggestedParams = { sellingPointLayoutId: "floating_data_cards", sellingPointLayoutVersion: 99 };
+    return result;
+  }, {
+    templatePath: "prompt/normalized/general-category-prompt-groups.md",
+    dynamicInput: { selling_point_layouts: JSON.stringify([{ id: "macro_callout_lines" }]) },
+  });
+  t.after(() => f.app.dispose());
+  const path = `/api/suites/${f.suite.id}/category-prompts`;
+  const post = (url: string, key: string, templateVersionId: string) =>
+    f.app.request("POST", url, { headers: { "idempotency-key": key }, body: { templateVersionId } });
+  assert.equal((await post(path, "start", f.template.templateVersionId)).status, 202);
+  await waitForStatus(f.app, f.suite.id, "failed");
+  const legacyPath = "prompt/normalized/general-category-prompt.md";
+  const legacy = parseNormalizedPromptMarkdown(await (await import("node:fs/promises")).readFile(legacyPath, "utf8"), legacyPath);
+  const [version] = await f.prompts.importRecords([legacy]);
+  await f.prompts.publishVersion(version.templateVersionId);
+  const retry = path + "/material_detail/retry";
+  const rejected = await post(retry, "old", version.templateVersionId);
+  assert.equal(rejected.status, 409);
+  assert.ok("error" in rejected.body);
+  assert.equal(rejected.body.error.code, "CATEGORY_TEMPLATE_LAYOUTS_UNSUPPORTED");
+  assert.equal(f.calls, 3);
+  await f.prompts.publishVersion(f.template.templateVersionId);
+  failMaterial = false;
+  assert.equal((await post(retry, "new", f.template.templateVersionId)).status, 202);
+  await waitForStatus(f.app, f.suite.id, "succeeded");
+  const requests = await f.categoryRequests.listRequests(f.snapshot.id);
+  const [first, second] = requests.filter(request => request.categoryCode === "material_detail");
+  assert.equal(second.dynamicInput.selling_point_layouts, first.dynamicInput.selling_point_layouts);
+  assert.equal(second.items[0].sellingPointLayoutId, "macro_callout_lines");
+  assert.equal(second.items[0].sellingPointLayoutVersion, 1);
+  for (const request of requests) {
+    for (const item of request.items) {
+      assert.equal(item.suggestedParams.sellingPointLayoutId, undefined);
+      assert.equal(item.suggestedParams.sellingPointLayoutVersion, undefined);
+    }
+  }
 });
 
 test("same category batch idempotency key does not duplicate model calls", async () => {
@@ -223,4 +267,60 @@ test("第二阶段修正倒序主图，场景图不引入未分配的正面图�
   assert.equal(response.status, 202);
   const { requests } = await waitForStatus(app, suite.id, "succeeded");
   assert.deepEqual(requests.map(request => request.items[0].referenceImageIds), [["img-2", "img-1"], ["img-1"], ["img-1"]]);
+});
+
+test("类别只收到当前证据图的视角、锚点和防错规则，非相关类别不注入长规则", async t => {
+  const templatePath = "prompt/normalized/general-category-prompt-groups.md";
+  const topology = {
+    imageRoles: [
+      { imageId: "img-1", view: "正面", isHeroCandidate: true },
+      { imageId: "img-2", view: "背面", isHeroCandidate: false },
+    ],
+    structuralAnchors: ["整体圆形", { text: "背夹位于挂孔下方，侧边屏齐平", imageIds: ["img-2"] }],
+  };
+  const { app, suite, snapshot, inputs } = await fixture(output, {
+    topology, templatePath, dynamicInput: { human_supplement: "保温杯，不锈钢内胆" },
+  });
+  t.after(() => app.dispose());
+  await app.request("POST", `/api/suites/${suite.id}/category-prompts`, {
+    headers: { "idempotency-key": "subset" }, body: { planSnapshotId: snapshot.id },
+  });
+  await waitForStatus(app, suite.id, "succeeded");
+  const main = inputs.find(input => input.categoryCode === "main")!;
+  assert.deepEqual(JSON.parse(String(main.dynamicInput.product_topology)), topology);
+  assert.match(String(main.dynamicInput.conditional_topology_rules), /挂孔.*夹持/s);
+  assert.match(String(main.dynamicInput.conditional_topology_rules), /跨面拼贴/);
+  assert.doesNotMatch(String(main.dynamicInput.conditional_topology_rules), /出线|线材|接线/);
+  assert.doesNotMatch(main.templateBody, /机头|电源线|挂绳环|同端紧邻/);
+  for (const input of inputs.filter(input => input.categoryCode !== "main")) {
+    assert.deepEqual(JSON.parse(String(input.dynamicInput.product_topology)), {
+      imageRoles: [topology.imageRoles[0]], structuralAnchors: ["整体圆形"],
+    });
+    assert.equal("conditional_topology_rules" in input.dynamicInput, false);
+  }
+});
+
+test("按卖点和类别区分充电线、跨设备和收纳规则，并兼容旧模板", async t => {
+  for (const [description, grouped] of [["内含数据线", true], ["自带线连接手机", true], ["自带线连接手机", false]] as const) {
+    const { app, suite, snapshot, inputs } = await fixture(output, {
+      templatePath: `prompt/normalized/general-category-prompt${grouped ? "-groups" : ""}.md`,
+      dynamicInput: { human_supplement: description },
+    });
+    t.after(() => app.dispose());
+    await app.request("POST", `/api/suites/${suite.id}/category-prompts`, {
+      headers: { "idempotency-key": "rules" }, body: { planSnapshotId: snapshot.id },
+    });
+    await waitForStatus(app, suite.id, "succeeded");
+    for (const input of inputs) {
+      const rules = input.dynamicInput.conditional_topology_rules;
+      if (!grouped) {
+        assert.equal(rules, undefined);
+        continue;
+      }
+      assert.match(String(rules), /单段连续/);
+      assert.equal(String(rules).includes("同端紧邻"), description.includes("连接手机") || input.categoryCode === "lifestyle_use");
+      assert.equal(String(rules).includes("收纳态"), description.includes("自带线"));
+      assert.doesNotMatch(String(rules), /挂孔|跨面拼贴/);
+    }
+  }
 });

@@ -151,7 +151,7 @@ export class DashScopeLlmClient implements LlmClient {
         "仅检查以下客观缺陷：extra_cable 多余线材或收纳环与展开线并存，broken_cable 断线或悬空插头，wrong_port 出线口或连接位置错误，",
         "grafted_part 部件异位拼贴，surface_mix 正背面混合，product_deformation 商品结构变形，garbled_text 显著乱码或严重错字。",
         "忽略极小铭牌、背景虚化、主观审美和无法确认的差异。仅明显影响商品真实性或主要文字可读性的缺陷标为 severe，其余为 minor。",
-        "只输出 JSON 对象，schemaVersion 为 visual-qc-v1，issues 为数组（每项含 kind、severity、简短中文 description），无问题时为空数组。",
+        "只输出 JSON 对象，schemaVersion 为 visual-qc-v1，issues 为数组（每项含 kind、severity、简短中文 description），描述需指出待检图中的具体位置和与原图的差异，无问题时为空数组。",
         "有 severe 时 verdict 为 repair，repairDirective 给出基于原图的简短正向中文修正指令。否则 verdict 为 pass，repairDirective 为 null。",
       ].join("\n"),
       userPrompt: [

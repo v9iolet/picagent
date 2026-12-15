@@ -269,9 +269,13 @@ test("默认生图模型：套图配置、新建任务与检查器可选七种�
 
   await page.goto(url + "create/suite");
   const config = page.getByRole("combobox", { name: "比例", exact: true });
-  await assertRatioOptions(config, "1:1");
-  await config.selectOption("16:9");
-  assert.equal(await config.inputValue(), "16:9");
+  await page.getByRole("button", { name: "高级设置", exact: true }).click();
+  assert.equal(await config.textContent(), "1:1");
+  await config.click();
+  await page.getByRole("option", { name: "9:16", exact: true }).waitFor();
+  assert.deepEqual(await page.getByRole("option", { disabled: false }).allTextContents(), ratios);
+  await page.getByRole("option", { name: "16:9", exact: true }).click();
+  assert.equal(await config.textContent(), "16:9");
 
   await page.getByRole("link", { name: "生图画布", exact: true }).click();
   await page.getByRole("button", { name: "新建空白画布" }).click();

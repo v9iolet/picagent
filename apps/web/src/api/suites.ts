@@ -1,3 +1,4 @@
+import type { RedrawMode, SuiteRepairPreset } from "@picagent/shared/suite-repair-presets";
 import { getJson, postJson, patchJson, deleteJson, postGeneration, uploadWithProgress } from "./http.js";
 import type {
   ApiImage,
@@ -27,8 +28,8 @@ import { libraryApi } from "./library.js";
 import { imageEditorApi } from "./image-editor.js";
 
 export const suiteApi = {
-  create(name: string, origin?: "suite_studio" | "canvas") {
-    return postJson<ApiSuite>("/api/suites", { name, origin }, { idempotent: true });
+  create(name: string, origin?: "suite_studio" | "canvas", cloneFrom?: { suiteId: string; imageIds: string[] }) {
+    return postJson<ApiSuite>("/api/suites", { name, origin, cloneFrom }, { idempotent: true });
   },
   rename(id: string, name: string) {
     return patchJson<ApiSuite>(`/api/suites/${encodeURIComponent(id)}`, { name }, { idempotent: true });
@@ -129,7 +130,16 @@ export const suiteApi = {
   generateBatch(suiteId: string, taskIds?: string[], idempotencyKey?: string) {
     return postGeneration<{ batchId: string; status: string; requestedCount?: number }>(`/api/suites/${encodeURIComponent(suiteId)}/generation`, taskIds ? { taskIds } : {}, idempotencyKey);
   },
-  generateTask(taskId: string, options?: string | { promptDraft?: string; additionalPrompt?: string }, idempotencyKey?: string) {
+  relayoutTask(taskId: string, body: import("@picagent/shared/creation-schemas").TaskRelayout, key: string) {
+    return postGeneration<{ batchId: string; taskId: string }>(`/api/tasks/${encodeURIComponent(taskId)}/relayout`, body, key);
+  },
+  recompositeText(taskId: string, body: import("@picagent/shared/creation-schemas").TaskRecompositeText) {
+    return postJson<{ version: ApiTaskVersion }>(`/api/tasks/${encodeURIComponent(taskId)}/recomposite-text`, body);
+  },
+  visualAudit(taskId: string, versionId: string) {
+    return postJson<{ taskId: string; versionId: string; status: "pending" }>(`/api/tasks/${encodeURIComponent(taskId)}/visual-audit`, { versionId });
+  },
+  generateTask(taskId: string, options?: string | { promptDraft?: string; additionalPrompt?: string; repairPreset?: SuiteRepairPreset; redrawMode?: RedrawMode }, idempotencyKey?: string) {
     const body = typeof options === "string" ? { promptDraft: options } : options ?? {};
     return postGeneration<{ batchId: string; status: string }>(`/api/suite-tasks/${encodeURIComponent(taskId)}/generation`, body, idempotencyKey);
   },

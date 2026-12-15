@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isSuiteDomain } from "@picagent/shared/suite-domains";
 import { isViralLeafType } from "@picagent/shared/viral-video";
 import { APLUS_MODULES } from "@picagent/shared/aplus";
 import { PROMPT_STAGES } from "@picagent/shared/resource-schemas";
@@ -20,6 +21,8 @@ export const IN_USE_PROMPT_STAGES: readonly PromptStage[] = [
   "base_refine",
   "structure_plan",
   "category_prompt",
+  "suite_domain_rule",
+  "suite_ai_write",
   "task_image",
   "listing_copy",
   "replica_prompt",
@@ -54,6 +57,8 @@ export function resolvePromptTemplateUsedBy(template: {
       return ["套图·结构规划"];
     case "category_prompt":
       return ["套图·品类提示词"];
+    case "suite_domain_rule": return ["套图·品类视觉规则"];
+    case "suite_ai_write": return ["套图·AI 帮写"];
     case "base_refine":
       return ["套图·白底精修"];
     case "listing_copy":
@@ -182,6 +187,34 @@ export function validatePromptTemplateContract(
     applicability?: Record<string, unknown>;
   },
 ): void {
+  if (record.stage === "suite_domain_rule" || record.stage === "suite_ai_write") {
+    if (record.kind !== "planner" || record.executionTarget !== "llm" || !record.body.trim()) {
+      throw new PromptContractError("套图模板须包含规则正文并使用 planner 类型及 llm 执行目标");
+    }
+    if (record.stage === "suite_domain_rule") {
+      const code = record.applicability?.domainCode;
+      if (!isSuiteDomain(code) || record.code !== `suite.domain.${code}`) {
+        throw new PromptContractError("品类视觉规则须指定有效的 domainCode 并与模板编码一致");
+      }
+    } else {
+      if (record.code !== "suite.ai-write") throw new PromptContractError("套图 AI 帮写模板编码错误");
+      for (const key of ["inputImageIds", "productCardFacts", "platform", "language", "draftText"]) {
+        if (!record.inputSchema.some(field => field.key === key && field.required === (key === "inputImageIds")) ||
+            !record.userPromptTemplate?.includes(`{{${key}}}`)) throw new PromptContractError(`套图 AI 帮写输入无效 ${key}`);
+      }
+      const { type, properties, required } = record.outputSchema;
+      if (type !== "object" || !Array.isArray(required)) throw new PromptContractError("套图 AI 帮写须输出结构化对象");
+      for (const key of ["productName", "sellingPoints", "targetAudience", "desiredScenes", "visibleParameters"]) {
+        const field = (properties as Record<string, { type?: string; items?: { type?: string } }> | undefined)?.[key];
+        const list = key !== "productName" && key !== "targetAudience";
+        if (!required.includes(key) ||
+            (list ? field?.type !== "array" || field.items?.type !== "string" : field?.type !== "string")) {
+          throw new PromptContractError(`套图 AI 帮写输出无效 ${key}`);
+        }
+      }
+    }
+    return;
+  }
   if (record.stage === "viral_video_type_rule" || viralStageCodes[record.stage] !== undefined) {
     if (record.kind !== "planner" || record.executionTarget !== "llm") {
       throw new ViralPromptContractError("爆款视频模板须使用 planner 类型及 llm 执行目标");

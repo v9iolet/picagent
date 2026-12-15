@@ -159,7 +159,7 @@ export class PostgresTaskRepository implements TaskRepository {
       patch.sourceInputImageId !== undefined, patch.sourceLibraryReferenceId !== undefined, patch.sourceResourceVersionId !== undefined]);
     return r.rows[0] ?? null;
   }
-  async beginBatch(input: { batch: TaskGenerationBatch; slots: TaskResultSlot[]; attempts: TaskGenerationAttempt[] }, singleTaskPrompt?: string) {
+  async beginBatch(input: { batch: TaskGenerationBatch; slots: TaskResultSlot[]; attempts: TaskGenerationAttempt[]; singleTaskParams?: SuiteTask["generationParams"] }, singleTaskPrompt?: string) {
     const c = await this.pool.connect();
     try {
       await c.query("BEGIN");
@@ -178,9 +178,11 @@ export class PostgresTaskRepository implements TaskRepository {
       if (running.rowCount) throw new Error("TASK_GENERATION_IN_PROGRESS");
       if (singleTaskPrompt !== undefined) {
         const updated = await c.query<{ revision: number }>(`UPDATE suite_workbench.suite_tasks SET prompt_draft=$2,
-          prompt_sha256=$3, prompt_revision=prompt_revision + (prompt_draft <> $2)::int
+          prompt_sha256=$3, prompt_revision=prompt_revision + (prompt_draft <> $2)::int,
+          generation_params_json=COALESCE($4::jsonb,generation_params_json)
           WHERE id=$1 RETURNING prompt_revision AS revision`,
-        [input.batch.taskIds[0], singleTaskPrompt, createHash("sha256").update(singleTaskPrompt).digest("hex")]);
+        [input.batch.taskIds[0], singleTaskPrompt, createHash("sha256").update(singleTaskPrompt).digest("hex"),
+          input.singleTaskParams ? JSON.stringify(input.singleTaskParams) : null]);
         input.attempts[0].promptSnapshot.promptRevision = updated.rows[0].revision;
       }
       await c.query("INSERT INTO suite_workbench.task_generation_batches (id,suite_id,kind,requested_count,task_ids_json,status,idempotency_key,created_at,started_at) VALUES ($1,$2,$3,$4,$5,'running',$6,$7,$7)", [input.batch.id,input.batch.suiteId,input.batch.kind,input.batch.requestedCount,JSON.stringify(input.batch.taskIds),input.batch.idempotencyKey,input.batch.createdAt]);
@@ -216,7 +218,7 @@ export class PostgresTaskRepository implements TaskRepository {
         "SELECT COALESCE(MAX(version_number),0)+1 AS n FROM suite_workbench.task_image_versions WHERE task_id=$1",
         [input.taskId],
       );
-      await client.query("UPDATE suite_workbench.task_image_versions SET is_current=false WHERE task_id=$1", [input.taskId]);
+      await client.query("UPDATE suite_workbench.task_image_versions SET is_current=false, context_snapshot_json=context_snapshot_json - 'visualAuditPending' WHERE task_id=$1 AND is_current", [input.taskId]);
       const { rows: [version] } = await client.query<TaskImageVersion>(
         `INSERT INTO suite_workbench.task_image_versions
            (id,task_id,slot_id,attempt_id,version_number,object_key,process_object_keys_json,sha256,
@@ -280,7 +282,49 @@ export class PostgresTaskRepository implements TaskRepository {
       c.release();
     }
   }
-  async selectVersion(taskId: string, versionId: string, selection: "current" | "final") { const found = await this.pool.query("SELECT 1 FROM suite_workbench.task_image_versions WHERE id=$1 AND task_id=$2", [versionId,taskId]); if (!found.rowCount) return null; await this.pool.query("UPDATE suite_workbench.task_image_versions SET " + (selection === "current" ? "is_current" : "is_final") + "=false WHERE task_id=$1", [taskId]); const r = await this.pool.query<TaskImageVersion>("UPDATE suite_workbench.task_image_versions SET " + (selection === "current" ? "is_current" : "is_final") + "=true WHERE id=$1 RETURNING " + versionCols + ", '/api/suite-tasks/' || task_id || '/versions/' || id || '/preview' AS \"previewUrl\"", [versionId]); return r.rows[0] ?? null; }
+  async updateVisualAudit(...[version, pending, result]: Parameters<TaskRepository["updateVisualAudit"]>) {
+    // Compare the original JSON as well as the version so a manual decision
+    // or a newer inspection on this same image wins over a late response.
+    const patch = { ...(pending && { visualAuditPending: pending }), ...(result && { visualQc: result }) };
+    const update = await this.pool.query(
+      `UPDATE suite_workbench.task_image_versions v
+          SET context_snapshot_json=(v.context_snapshot_json - 'visualAuditPending') || $4::jsonb
+         FROM suite_workbench.suite_tasks t JOIN suite_workbench.suites s ON s.id=t.suite_id
+        WHERE v.id=$1 AND v.task_id=$2 AND v.is_current AND NOT v.is_final
+          AND v.context_snapshot_json=$3::jsonb AND t.id=v.task_id AND t.status<>'archived'
+          AND s.deleted_at IS NULL AND s.owner_user_id IS NOT DISTINCT FROM $5::uuid`,
+      [version.id, version.taskId, version.contextSnapshot, patch, workspaceOwnerId()],
+    );
+    return update.rowCount === 1;
+  }
+
+  async selectVersion(taskId: string, versionId: string, selection: "current" | "final") {
+    const client = await this.pool.connect();
+    const flag = selection === "current" ? "is_current" : "is_final";
+    try {
+      await client.query("BEGIN");
+      const found = await client.query("SELECT id FROM suite_workbench.task_image_versions WHERE task_id=$1 ORDER BY id FOR UPDATE", [taskId]);
+      if (!found.rows.some(row => row.id === versionId)) {
+        await client.query("ROLLBACK");
+        return null;
+      }
+      // Cancel work on the outgoing current version even if the user later returns to it.
+      const cancel = selection === "current" ? ", context_snapshot_json=context_snapshot_json - 'visualAuditPending'" : "";
+      await client.query(`UPDATE suite_workbench.task_image_versions SET ${flag}=false${cancel} WHERE task_id=$1 AND ${flag}`, [taskId]);
+      const selected = await client.query<TaskImageVersion>(
+        `UPDATE suite_workbench.task_image_versions SET ${flag}=true, context_snapshot_json=context_snapshot_json - 'visualAuditPending'
+          WHERE id=$1 AND task_id=$2 RETURNING ${versionCols}, '/api/suite-tasks/' || task_id || '/versions/' || id || '/preview' AS "previewUrl"`,
+        [versionId, taskId],
+      );
+      await client.query("COMMIT");
+      return selected.rows[0] ?? null;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
   async clearFinalVersion(taskId: string) { await this.pool.query("UPDATE suite_workbench.task_image_versions SET is_final=false WHERE task_id=$1 AND is_final=true", [taskId]); }
   async listTaskVersions(taskId: string) { const [v,a] = await Promise.all([this.pool.query<TaskImageVersion>("SELECT " + versionCols + ", '/api/suite-tasks/' || task_id || '/versions/' || id || '/preview' AS \"previewUrl\" FROM suite_workbench.task_image_versions WHERE task_id=$1 ORDER BY version_number DESC", [taskId]), this.pool.query<TaskGenerationAttempt>("SELECT " + attemptColsJoined + " FROM suite_workbench.task_generation_attempts a JOIN suite_workbench.task_result_slots s ON s.id=a.slot_id WHERE s.task_id=$1 ORDER BY a.started_at ASC", [taskId])]); return { versions: v.rows, attempts: a.rows }; }
   async listPreviewVersionsByTaskIds(taskIds: string[]) {

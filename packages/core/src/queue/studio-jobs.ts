@@ -18,6 +18,13 @@ export function studioJob(queue: QueueName, name: string, jobId: string, suiteId
   };
 }
 
+export const visualAuditJobName = "task-visual-audit";
+export function visualAuditJob(taskId: string, suiteId: string, versionId: string, auditId: string) {
+  const job = studioJob("llm-plan", visualAuditJobName, taskId, suiteId, versionId);
+  job.data.idempotencyKey += ":" + auditId;
+  return job;
+}
+
 export function pipelineJob(name: string, run: SuitePipelineRun) {
   return studioJob("llm-plan", name, run.id, run.suiteId, String(run.resumeCount ?? 0));
 }
@@ -29,7 +36,7 @@ export function submit(queue: QueueRuntime, job: QueueJob) {
 // The upstream may already have billed a timed-out image. Leave ambiguous
 // outcomes to the explicit retry operation with its frozen input snapshot.
 export function retryImageRequest(error: unknown, last: boolean) {
-  return !last && isTransientError(error) && !(error instanceof Error && error.message === "IMAGE_PROVIDER_TIMEOUT");
+  return !last && isTransientError(error) && !(error instanceof Error && ["IMAGE_PROVIDER_TIMEOUT", "IMAGE_TIMEOUT"].includes(error.message));
 }
 
 export function createStudioJobs(queue: QueueRuntime, suites: SuiteRepository, runs: PipelineRepository, worker = false) {

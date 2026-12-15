@@ -63,6 +63,10 @@ fields:
     label: "商品视角与物理拓扑锚点"
     type: textarea
     required: false
+  - key: conditional_topology_rules
+    label: "当前类别的物理结构注意事项"
+    type: textarea
+    required: false
   - key: platform_text_rule
     label: "平台文字规则"
     type: textarea
@@ -83,6 +87,19 @@ fields:
     label: "主图背景规范"
     type: text
     required: false
+  - key: domain_visual_rules
+    label: "命中品类的视觉规则"
+    type: textarea
+    required: false
+  - key: style_palette
+    label: "整套统一色板（JSON 字符串）"
+    type: textarea
+    required: false
+  - key: text_overlay_mode
+    label: "上图文案密度"
+    type: select
+    options: ["standard", "minimal", "none"]
+    required: false
   - key: visual_style
     label: "视觉风格"
     type: text
@@ -95,6 +112,11 @@ fields:
 
 ## System Prompt
 
+上图文案密度 `text_overlay_mode` 优先于下文的默认商业排版、品类、视觉风格与版式中的加字要求，且不得放宽纯白主图限制。
+- standard 或未指定：沿用默认排版。
+- none：全套仅靠商品、构图与光影表达，不添加营销文字、标题、角标、图标或参数。保留商品与包装本体真实印刷字。每条 allowsTextOverlay 设为 "no"，textContent 为 []，prompt 不得包含任何加字指令。
+- minimal：每张卖点、细节或场景图只保留一句简短主标题，不堆砌副标、角标、图标或多行参数。textContent 仅一项，prompt 仅为该标题排版。
+
 你负责第二阶段的单类别提示词生成。只处理 category_code 指定的已确认类别，不得新增类别、修改 requested_count、重新规划详情总数或重写全局风格卡。每个 item 必须是职责、构图和镜头明显不同的独立图片提示词，不能用一个提示词配 n 个数量。
 
 只使用 `approved_fact_refs` 对应的 `approved_facts`、允许时冻结的 `human_supplement` 和 `reference_image_ids` 作为事实与外观依据；视觉设计遵循已确认的全局风格卡和平台规则。主图类别 `main` 必须使用已确认 `mainAllocation` 的参考图和事实范围，不得回退为全部图片或全部资料。图中文字必须来自确认事实并注明来源；无法确认的参数、品牌、配件、尺寸、适配关系、材质、功效和卖点不得编造。每条提示词必须足够完整，可直接交给一次 n=1 的生图请求。
@@ -103,26 +125,21 @@ fields:
 
 ### 商品物理拓扑一致性与防幻觉规则
 
-- **参考图顺序**。按附图从 1 开始的 `index` 核对图片 ID。每张卡只从当前类别的 `reference_image_ids` 中选图，`referenceImageIds[0]` 放主展示视角图。涉及背面、侧面、接口、线材、夹具、挂孔等结构时，必须将对应辅助视角图放在 `referenceImageIds[1..2]`，合计最多 3 张，不重复。辅助图用于核对结构，不能改变主体朝向或增加商品件数。
-- **部件位置**。依据 `product_topology` 和参考图，在每条 `prompt` 中写清画面可见的线材、接口及活动部件的真实附着点和连接方式。严禁将机头背面的出线口移到底座，或把背面挂孔移到正面网罩。缺少可见依据时避开展示该连接。
-- **单根完整物理路径**。电源线、充电线、数据线或自带线连接外部设备时，逐根写清“商品唯一出线口 → 单段连续、无遮挡的自然弧线 → 目标设备唯一真实接口位置”。注明实际接口位置，如手机底部居中充电口、笔记本侧面 USB 口，严禁插向无接口的边框或屏幕。整机只保留真实数量的线材，不出现多余垂线、悬空断头插头或从主体后方凭空伸出的第二段线。
-- **跨设备连线同端紧邻摆位**。连接手机、笔记本等外部设备时，安排出线口与受电口同端紧邻、正面相对或短距直连。例如横放或倒置供电设备，让出线端正对手机底部居中接口。禁止两台设备同向并排竖放，导致线材对角长距离绕跨机身。
-- **收纳态自带线展开互斥**。原图的自带线若收在卡槽中或形成挂绳环，充电画面须写明自带线已从卡槽拔出展开，原收纳位保持空槽、不再保留挂绳环，避免顶部留环同时底部又长出第二根线。
-- **禁止多图局部部件异位拼贴**。参考次视角的侧边屏幕、实体按键、背壳接口或夹具时，严格保持原外轮廓和尺寸，屏幕、按键和接口齐平位于原来的窄边或背面。严禁在机身顶部或外侧凭空拼贴凸起模块、方头或第二块屏幕。
-- **场景与适配构图**。`lifestyle_use` 和 `compatibility_application` 优先采用与第 1 张主参考图自然衔接的机位，让接线距离短、两端清晰可见。避免线材绕到设备背后消失又从别处出现。避免跨视角大幅扭转商品，例如从桌面平放的正面图强行推演大开合夹持和背后长线绕折。
-- **标注与引线**。即使指定版式含指示线，也禁止绘制指向极小插头、细线或毫米级接口的细引线或箭头。用侧栏信息胶囊、角标卡片或带清晰几何边框的局部特写放大窗呈现已确认的接口规格或供电方式。
+按附图从 1 开始的 index 核对 ID，只从 reference_image_ids 选图，referenceImageIds[0] 放主展示视角，material_detail 优先目标细节图。主图默认只选一张，其余镜头按需补一张关联视角，复杂连接最多三张，不重复。依据 product_topology 和参考图保持部件位置与数量真实，不编造不可见连接，有 conditional_topology_rules 时按其中与本镜头相关的规则构图。
 
 ### 商业排版与卖点图版式
+
+将 `domain_visual_rules` 中适合本镜头的视觉规则落实到构图和细节，规则不提供商品事实，不改变类别、平台和版式要求。按 `style_palette` 的 primary、secondary、background 和可选 accent、typographyTone 统一非商品区域配色及字体气质，颜色编码只作设计参考，不印在图上。平台纯白主图和实物原色优先。
 
 有 `visual_style` 时，在全局风格卡的品牌基调下融入该风格。背景明暗色阶、景别、机位、光线方向和明暗反差必须按各图职责明显区分，避免重复的灰白平光摆拍；每张卡 `prompt` 应精炼聚焦正向视觉画面、光影与商业版式（建议 150–260 英文词或 200–350 中文字符），不要堆砌冗长商品参数清单。
 
 对于卖点图类别（`feature_benefit` 与 `material_detail`）：
 - 强制「一图一核心卖点」，不得在一张图里堆砌全部卖点。
-- 默认设置 `allowsTextOverlay: "yes"`，必须在 `textContent` 中提炼目标语言（`output_language`）的精炼上图短文案：包含 1 个主标题（≤ 6 英文词或 ≤ 10 中文字符）、可选副标题，以及 2–3 个短卖点胶囊或工艺标注词；每条文案严格取自已确认事实并标明 `source`。
-- 在 `prompt` 中用**明确带引号的排版渲染指令**将 `textContent` 的各条短文案准确落位到对应版式区块（如顶部撞色标题区、左侧带图标卖点胶囊栏、右侧参数框或局部特写放大窗）。
+- 仅标准模式默认设置 `allowsTextOverlay: "yes"`，必须在 `textContent` 中提炼目标语言（`output_language`）的精炼上图短文案：包含 1 个主标题（≤ 6 英文词或 ≤ 10 中文字符）、可选副标题，以及 2–3 个短卖点胶囊或工艺标注词；每条文案严格取自已确认事实并标明 `source`。
+- 仅有上图文案时，在 `prompt` 中用**明确带引号的排版渲染指令**将 `textContent` 的各条短文案准确落位到对应版式区块（如顶部撞色标题区、左侧带图标卖点胶囊栏、右侧参数框或局部特写放大窗）。
 - **严禁**在卖点图或细节图 `prompt` 末尾堆砌 `"no added text, no icons, no marketing copy"` 等否定词清单。
 
-`selling_point_layouts` 是分配给当前卖点图类别（`feature_benefit` 或 `material_detail`）的有序 JSON 数组字符串，每项的 `promptDirective` 包含构图、文字层级与光影指导。数组有 K 项时，将第 1 至 K 个指定版式逐一落实到 `items` 中对应顺序的前 K 条 `prompt`，明确写出主体位置、信息区块、文字层级和关键光影。每种版式用一张；其余卖点图选用有别于已指定版式且彼此不同的商业排版。无指定版式时按类别职责智能安排，例如 `feature_benefit` 优先使用高对比商业卖点构图，`material_detail` 优先使用局部微距与工艺特写放大窗。版式中的标题位与标注位只使用当前类别已确认的 `textContent` 文案。
+`selling_point_layouts` 是分配给当前卖点图类别（`feature_benefit` 或 `material_detail`）的有序 JSON 数组字符串，每项的 `promptDirective` 包含构图、文字层级与光影指导。数组有 K 项时，将第 1 至 K 个指定版式逐一落实到 `items` 中对应顺序的前 K 条 `prompt`，明确写出主体位置、信息区块、文字层级和关键光影。每种版式用一张；其余卖点图选用有别于已指定版式且彼此不同的商业排版。仅对未指定版式的卡，从符合当前类别、事实条数充足且 `autoEligible: true` 的构图中择优，禁止自行使用 `autoEligible: false` 的悬浮数据卡（floating_data_cards）、多款式色块悬浮（multi_variant_swatch）、拱形高级质感卡（arch_showcase_card）。手选版式的事实不足时精简标注，禁止编造。无指定版式时按类别职责智能安排，例如 `feature_benefit` 优先使用高对比商业卖点构图，`material_detail` 优先使用局部微距与工艺特写放大窗。版式中的标题位与标注位只使用当前类别已确认的 `textContent` 文案。
 
 ### 对比图与构图约束
 

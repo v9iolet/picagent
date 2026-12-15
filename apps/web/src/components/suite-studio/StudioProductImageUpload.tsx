@@ -8,14 +8,15 @@ const maxProductImages = 6;
 interface Props<T extends OriginalPreview> {
   images: T[];
   busy: boolean;
-  canUpload: boolean;
+  historical?: boolean;
+  canUpload?: boolean;
   upload: (files: File[]) => void;
   onUploadError: (message: string) => void;
   reorder?: (from: string, to: string) => void;
   remove: (image: T) => void;
 }
 
-export function StudioProductImageUpload<T extends OriginalPreview>({ images, busy, canUpload, upload, onUploadError, remove, reorder }: Props<T>) {
+export function StudioProductImageUpload<T extends OriginalPreview>({ images, busy, historical, canUpload = true, upload, onUploadError, remove, reorder }: Props<T>) {
   const [drag, setDrag] = useState(false);
   const { prepareFiles } = useImageUpload({
     existingCount: images.length,
@@ -32,7 +33,7 @@ export function StudioProductImageUpload<T extends OriginalPreview>({ images, bu
   }
   return (
     <section>
-      <div className="mb-2 flex items-center justify-between gap-2 [&_h2]:m-0!">
+      <div className="flex items-center justify-between gap-2 [&_h2]:m-0!">
         <div className="inline-flex min-w-0 items-center gap-1">
           <h2>商品原图</h2>
           <ProductImageGuideTip label="商品原图上传说明" />
@@ -83,8 +84,8 @@ export function StudioProductImageUpload<T extends OriginalPreview>({ images, bu
           </label>
         )}
       </div>
-      {!canUpload && (
-        <small>当前为历史批次原图；可移除后按所选原图生成新批次。</small>
+      {historical && (
+        <small>补充或移除原图仅用于下一批生成，历史批次保持不变。</small>
       )}
     </section>
   );

@@ -1,3 +1,4 @@
+import { isProductImageRole } from "./product-image-role.js";
 import { isUuid } from "./http/validators.js";
 import { IMAGE_MAX_BYTES } from "./image.js";
 import type { QueueRuntime } from "./queue/runtime.js";
@@ -133,14 +134,13 @@ export interface ImageEditCommand {
 
 export interface ImageEditAttachedInput { objectKey: string; role: string }
 
-const PRODUCT_INPUT_ROLES = new Set(["product", "product_primary", "product_detail"]);
 const IMAGE_EDIT_INPUT_ROLES = "第 1 张为待编辑图，其余为商品外观依据，不得复制其背景与文字。下文提到的输入图顺序以此处声明为准。";
 const RESTORE_INPUT_FORMATS = new Map([["image/png", "png"], ["image/jpeg", "jpeg"], ["image/webp", "webp"]]);
 
 export function imageEditProductInputs(inputImages: unknown): ImageEditAttachedInput[] {
   const productKeys = new Set<string>();
   for (const image of Array.isArray(inputImages) ? inputImages : []) {
-    if (typeof image?.objectKey === "string" && image.objectKey.trim() && PRODUCT_INPUT_ROLES.has(image.role)) {
+    if (typeof image?.objectKey === "string" && image.objectKey.trim() && isProductImageRole(image.role)) {
       productKeys.add(image.objectKey);
     }
   }

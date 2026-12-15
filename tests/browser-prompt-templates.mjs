@@ -152,7 +152,7 @@ test("PromptTemplatesPage shows only active templates with usedBy tags by defaul
   await page.waitForSelector('[data-testid="template-card"]');
 
   // 1. Default filter is "在用" and shows the original templates plus A+ planning, image, AI writing and module rules.
-  const expectedActiveCount = 7 + 3 + APLUS_MODULES.length + 16;
+  const expectedActiveCount = 7 + 3 + APLUS_MODULES.length + 16 + 7 + 1;
   const expectedRetiredCount = 20;
   const activeCount = await page.locator('[data-testid="template-card"]').count();
   assert.equal(activeCount, expectedActiveCount, "Expected only active templates by default");
@@ -162,6 +162,8 @@ test("PromptTemplatesPage shows only active templates with usedBy tags by defaul
     "套图·结构规划",
     "套图·品类提示词",
     "套图·白底精修",
+    "套图·品类视觉规则",
+    "套图·AI 帮写",
     "上架文案",
     "爆品图复刻·参考风格",
     "爆品图复刻·高度复刻",
@@ -255,6 +257,7 @@ test("PromptTemplatesPage shows only active templates with usedBy tags by defaul
   assert.ok(inspectorScroll.scrollTop > 0, "Inspector body must be scrollable");
 
   for (const [stage, count] of [
+    ["套图·品类视觉规则", 7], ["套图·AI 帮写", 1],
     ["A+ 方案规划", 1], ["A+ 模块规则", APLUS_MODULES.length],
     ["A+ 图像包装", 1], ["A+ AI 帮写", 1],
     ["爆款视频编剧", 1], ["爆款视频类型规则", 13],

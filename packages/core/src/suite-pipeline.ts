@@ -6,16 +6,20 @@ import type { createBaseGeneration } from "./services/base-generation.js";
 import type { CategoryPromptRepository } from "./types.js";
 import type { ViralVideoRepository, ViralFeedSummary } from "./repositories/viral-video-repository.js";
 import { randomUUID } from "node:crypto";
-import { requiresPureWhiteMainImage } from "@picagent/shared/platform-main-background";
+import { requiresPureWhiteMainImage, suitePlatformDefaults } from "@picagent/shared/platform-main-background";
 import { mergeProductCardFacts, readProductCardSnapshot } from "@picagent/shared/product-card";
 import { productNameFor } from "@picagent/shared/product-name";
-import { SUITE_CATEGORY_GROUPS, SMART_SUITE_STRUCTURE_PRESET } from "@picagent/shared/suite-categories";
-import { resolveSellingPointLayouts, resolveVisualStyle } from "@picagent/shared/selling-point-layouts";
+import { SUITE_CATEGORY_GROUPS, SMART_SUITE_STRUCTURE_PRESET, validSuiteCounts, textOverlayMode } from "@picagent/shared/suite-categories";
+import { resolveSellingPointLayouts, sellingPointLayoutInput, SELLING_POINT_LAYOUTS } from "@picagent/shared/selling-point-layouts";
+import { resolveVisualStyle } from "@picagent/shared/visual-styles";
+import { isSuiteDomain } from "@picagent/shared/suite-domains";
 import { resolveDeliverySlots, type DeliveryEditChildLike } from "@picagent/shared/workbench-delivery";
 import { errorMessages, fail } from "./api-errors.js";
 import { ok, asRecord, dataOf, now, type AppResponse } from "./api-response.js";
 import type { ListingRepository } from "./listing-copy.js";
 import { aplusPlanningView, publicAplusRun, readAplusRunConfig } from "./aplus/aplus-plan.js";
+import type { LayeredDesign } from "./services/suite-layered-compositor.js";
+import { pendingVisualAudit } from "./services/visual-qc.js";
 import { readVisualQcSummary } from "@picagent/shared/visual-qc";
 import { resolvePublishedProductCardSnapshot } from "./product-cards-api.js";
 import { buildReplicaReferencePreviewUrl } from "./replica/replica-pipeline.js";
@@ -99,7 +103,8 @@ function checkResponse(response: AppResponse, fallback: string) {
 const buildCategoryGroups = (config: SuitePipelineRun["config"]) => {
   const raw = asRecord(config.counts);
   const value = (key: string, fallback: number) =>
-    Number.isInteger(Number(raw[key])) ? Math.max(0, Number(raw[key])) : fallback;
+    raw[key] === undefined ? fallback : typeof raw[key] === "number" || typeof raw[key] === "string"
+      ? Number(raw[key]) : NaN;
   const { main, selling_points, lifestyle, other } = SUITE_CATEGORY_GROUPS;
   const sellingPointCount =
     raw.selling_points !== undefined
@@ -143,12 +148,27 @@ function isDefaultSuitePlaceholderName(suiteName: string, firstImageFilename?: s
   return false;
 }
 
+function smartExclusions(config: SuitePipelineRun["config"], changes: Record<string, unknown> = {}) {
+  const removed = [
+    ...(Array.isArray(config.excludedCategories) ? config.excludedCategories : []),
+    ...(Array.isArray(changes.removedCategories) ? changes.removedCategories : []),
+    ...Object.entries(asRecord(changes.counts)).filter(([, count]) => count === 0).map(([key]) => key),
+  ];
+  const excluded = new Set(removed);
+  for (const [key, group] of Object.entries(SUITE_CATEGORY_GROUPS)) {
+    if (excluded.has(key)) group.categories.forEach(category => excluded.add(category));
+  }
+  return SMART_SUITE_STRUCTURE_PRESET.selected_detail_categories.filter(code => excluded.has(code));
+}
+
 function normalizeVisualConfig(config: SuitePipelineRun["config"]): SuitePipelineRun["config"] {
   const { count } = buildCategoryGroups(config).selling_points;
   const smart = config.mode === "smart";
   return {
     ...config,
     visualStyle: resolveVisualStyle(config.visualStyle).id,
+    textOverlayMode: textOverlayMode(config.textOverlayMode),
+    productDomain: isSuiteDomain(config.productDomain) ? config.productDomain : "auto",
     sellingPointLayouts: smart ? [] : resolveSellingPointLayouts(config.sellingPointLayouts, count).map(({ id }) => id),
   };
 }
@@ -278,6 +298,8 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
         const emphasisRequirements = productCardSnapshot
           ? trimmedSellingPoints
           : rawSellingPoints;
+        const excluded = new Set(smart ? smartExclusions(config) : []);
+        const categories = SMART_SUITE_STRUCTURE_PRESET.selected_detail_categories.filter(code => !excluded.has(code));
         const dynamicInput: Record<string, unknown> = {
           platform: config.platform ?? "",
           target_market_country: config.targetMarket ?? "",
@@ -287,19 +309,25 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
           emphasis_requirements: emphasisRequirements,
           aspect_ratio: config.aspectRatio ?? "1:1",
           visual_style: visualStyle,
-          ...(layouts.length > 0 && { selling_point_layouts: JSON.stringify(layouts) }),
+          text_overlay_mode: config.textOverlayMode,
+          product_domain: config.productDomain ?? "auto",
+          ...(layouts.length > 0 && { selling_point_layouts: sellingPointLayoutInput(layouts) }),
           main_image_background: requiresPureWhiteMainImage(platform) ? "pure_white_required" : "flexible",
           main_image_count: smart ? SMART_SUITE_STRUCTURE_PRESET.main_image_count : groups.main.count,
-          detail_image_count_min: 0,
+          detail_image_count_min: !smart && groups.main.count === 0 ? 1 : 0,
           detail_image_count_max: smart ? SMART_SUITE_STRUCTURE_PRESET.detail_image_count_max : details,
           ...(!smart && { category_groups: JSON.stringify(groups) }),
-          selected_detail_categories: JSON.stringify(SMART_SUITE_STRUCTURE_PRESET.selected_detail_categories),
-          category_requirements: JSON.stringify(SMART_SUITE_STRUCTURE_PRESET.category_requirements),
+          selected_detail_categories: JSON.stringify(categories),
+          category_requirements: JSON.stringify(Object.fromEntries(categories.map(code => [code, SMART_SUITE_STRUCTURE_PRESET.category_requirements[code]]))),
         };
         const planResponse = await deps.planGeneration.structure({ suiteId }, `${executionKey}:structure`, {
             templateVersionId: structureTemplate.templateVersionId,
             dynamicInput: Object.fromEntries(Object.entries(dynamicInput).filter(([key]) => allowed.has(key))),
-            humanInput: {},
+            humanInput: {
+              visualStyleId: style.id,
+              ...(!allowed.has("text_overlay_mode") && { textOverlayMode: config.textOverlayMode }),
+              ...(!allowed.has("product_domain") && { productDomain: config.productDomain }),
+            },
             useOriginalImages: resumePhase !== "base_refining" && !refined,
         }, last);
         checkResponse(planResponse, "STRUCTURE_PLAN_FAILED");
@@ -315,7 +343,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
           const missing = Boolean(
             structure &&
               (structure.status !== "READY_FOR_REVIEW" ||
-                structure.mainAllocation.missingFacts.length ||
+                (Number(dynamicInput.main_image_count) > 0 && structure.mainAllocation.missingFacts.length) ||
                 structure.categoryAllocations.some((item) => item.count > 0 && item.missingFacts.length)),
           );
           if (missing) {
@@ -393,6 +421,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
             await deps.taskRepository.updateTask(task.id, {
               generationParams: {
                 ...task.generationParams,
+                ...(typeof config.layoutRenderMode === "string" && { layoutRenderMode: config.layoutRenderMode }),
                 ratio: config.aspectRatio ?? task.generationParams.ratio ?? (task.imageType === "main" ? "1:1" : "3:4"),
                 size: config.size ?? task.generationParams.size ?? "1K",
               },
@@ -421,8 +450,8 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
     }
   };
 
-  const cloneSuiteInputs = async (images: InputImage[], targetSuiteId: string) => {
-    for (const image of images) {
+  const cloneSuiteInputs = async (images: InputImage[], targetSuiteId: string, copiedKeys?: string[]) => {
+    for (const [index, image] of images.entries()) {
       const id = randomUUID();
       const originalKey = `suites/${targetSuiteId}/inputs/${id}/original`;
       const thumbnailKey = `suites/${targetSuiteId}/inputs/${id}/thumbnail`;
@@ -433,6 +462,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
         deps.storage.get(image.originalObjectKey.replace(/\/original$/, "/generation-input.jpg")),
       ]);
       if (!original || !thumbnail) throw new Error("INPUT_OBJECT_NOT_FOUND");
+      copiedKeys?.push(originalKey, thumbnailKey, generationKey);
       await deps.storage.put({ key: originalKey, bytes: original.bytes, contentType: original.contentType });
       await deps.storage.put({ key: thumbnailKey, bytes: thumbnail.bytes, contentType: thumbnail.contentType });
       if (generation)
@@ -440,7 +470,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
       await deps.repository.createInputImage({
         id,
         suiteId: targetSuiteId,
-        ordinal: image.ordinal,
+        ordinal: index + 1,
         originalObjectKey: originalKey,
         thumbnailObjectKey: thumbnailKey,
         sha256: image.sha256,
@@ -453,6 +483,47 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
       });
     }
   };
+
+  // A new draft accepts multipart uploads before the first run is submitted.
+  async function cloneDraft(name: string, sourceId: string, imageIds: string[], key?: string) {
+    const source = await deps.repository.getSuite(sourceId);
+    if (!source || source.origin !== "suite_studio") return fail("INVALID_SUITE_ID", 404);
+    const selected = (await deps.repository.getInputImages(source.id)).filter(image => imageIds.includes(image.id));
+    if (selected.length !== imageIds.length) return fail("INVALID_INPUT_IMAGE", 404);
+    // Only the request that created this draft may populate it or roll it back.
+    const draftId = randomUUID();
+    const draft = await deps.repository.createSuite(name, key && `clone-draft:${key}`, "suite_studio", draftId);
+    if (draft.id !== draftId) {
+      const existing = await deps.repository.getInputImages(draft.id);
+      if (existing.length !== selected.length || selected.some((image, index) => existing[index]?.sha256 !== image.sha256)) {
+        return fail("INVALID_INPUT_IMAGE", 409, "该请求对应的草稿原图已变化，请重新提交。");
+      }
+      return ok(draft, 201);
+    }
+    const copiedKeys: string[] = [];
+    try {
+      await cloneSuiteInputs(selected, draft.id, copiedKeys);
+    } catch (error) {
+      const removed = await deps.repository.deleteSuite?.(draft.id).catch(() => null);
+      if (removed) await Promise.allSettled(copiedKeys.map(key => deps.storage.delete(key)));
+      if (error instanceof Error && error.message === "INPUT_OBJECT_NOT_FOUND") return fail("PLAN_INPUT_IMAGE_NOT_FOUND", 409);
+      return fail("STORAGE_WRITE_FAILED", 500, "复制历史原图失败，请稍后重试。");
+    }
+    return ok(draft, 201);
+  }
+
+  async function validateCounts(config: SuitePipelineRun["config"]) {
+    if (config.mode === "smart") return;
+    const { main, selling_points, lifestyle, other } = buildCategoryGroups(config);
+    const code = String(config.platform ?? "");
+    const profile = code && deps.platformRepository ? await deps.platformRepository.find(code) : null;
+    const white = profile ? requiresPureWhiteMainImage(profile) : suitePlatformDefaults(code)?.defaultCounts.main === 1;
+    if ([selling_points, lifestyle, other].some(group => !Number.isInteger(group.count) || group.count < 0) || other.count > other.categories.length ||
+        !validSuiteCounts(main.count, selling_points.count + lifestyle.count + other.count, white)) {
+      return fail("PROMPT_INPUT_INVALID", 400, white && main.count < 1
+        ? "该平台须至少生成一张白底主图。" : "分组数量配置无效，套图总数须为 1–12 张。");
+    }
+  }
 
   async function startRun(idempotencyKey: string | undefined, payload: unknown) {
     if (!idempotencyKey) return fail("MISSING_IDEMPOTENCY_KEY");
@@ -495,6 +566,15 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
       );
       if (existing) {
         return ok({ suiteId: suite.id, pipeline: existing }, existing.status === "running" ? 202 : 200);
+      }
+    }
+    const invalidCounts = await validateCounts(config);
+    if (invalidCounts) return invalidCounts;
+    if (Array.isArray(config.sellingPointLayouts) && config.sellingPointLayouts.length) {
+      const [template] = await deps.promptRepository?.listPublished("category_prompt") ?? [];
+      if (!template) return fail("CATEGORY_PROMPT_TEMPLATE_NOT_FOUND", 404);
+      if (!template.inputSchema.some(field => field.key === "selling_point_layouts")) {
+        return fail("CATEGORY_TEMPLATE_LAYOUTS_UNSUPPORTED", 409);
       }
     }
     const missing = await deps.missingCreationModel?.();
@@ -621,12 +701,16 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
           : [previousSellingPoints, supplement].filter(Boolean).join("\n");
       const previousCounts = asRecord(config.counts);
       const nextCounts = { ...previousCounts, ...asRecord(body.counts) };
-      if (Array.isArray(body.removedCategories))
+      if (config.mode === "smart") {
+        config = { ...config, excludedCategories: smartExclusions(config, body) };
+      } else if (Array.isArray(body.removedCategories))
         for (const category of body.removedCategories.filter((value): value is string => typeof value === "string")) {
           if (category === "feature_benefit" || category === "material_detail") nextCounts.selling_points = 0;
           else if (category === "lifestyle_use") nextCounts.lifestyle = 0;
         }
       config = normalizeVisualConfig({ ...config, sellingPoints: mergedSellingPoints, counts: nextCounts });
+      const invalidCounts = await validateCounts(config);
+      if (invalidCounts) return invalidCounts;
     }
     const updated = await pipelineRepository.resumeRun(current, idempotencyKey, phase, config);
     if (!updated) {
@@ -742,9 +826,20 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
             const latest = task.attempts.at(-1);
             const version = suite.origin === "suite_studio" && !card.isEditedDerived
               ? task.versions.find(version => version.id === card.versionId) : undefined;
+            const design = version?.isCurrent ? version.contextSnapshot.layeredDesign as LayeredDesign | undefined : undefined;
+            const { sellingPointLayoutId, sellingPointLayoutVersion } = version?.promptSnapshot ?? task.generationParams;
+            const layout = SELLING_POINT_LAYOUTS.find(entry => entry.id === sellingPointLayoutId);
             return {
-              ...card, taskStatus: task.status,
+              ...card, taskStatus: task.status, originKind: task.originKind,
+              ...(layout && typeof sellingPointLayoutVersion === "number" && {
+                sellingPointLayoutId: layout.id, sellingPointLayoutName: layout.name, sellingPointLayoutVersion,
+              }),
+              categoryCode: task.categoryCode,
+              layeredDesign: design ? { headline: design.headline, subheadline: design.subheadline, items: design.items } : null,
+              canAudit: !!version?.isCurrent && !version.isFinal && task.originKind === "suite_plan",
+              visualAuditPending: !!version && !!pendingVisualAudit(version),
               visualQc: readVisualQcSummary(version?.contextSnapshot.visualQc),
+              failedAttemptId: latest?.status === "failed" && latest.provider !== "local" ? latest.id : null,
               errorCode: latest?.status === "failed" ? latest.errorCode : null,
               errorMessage: latest?.status === "failed" ? latest.errorMessage : null,
             };
@@ -790,6 +885,23 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
             .filter((item) => otherCodes.has(item.category) && item.count > 0)
             .reduce((sum, item) => sum + item.count, 0)
         : 0;
+    // Materialized plans already contain the frozen category results. Avoid
+    // loading every prompt and reference again while the images are polling.
+    const frozen = snapshot?.categoryOutputs && Object.keys(snapshot.categoryOutputs).length
+      ? Object.values(snapshot.categoryOutputs) : undefined;
+    const sourceId = snapshot?.requestSummary.sourceSnapshotId ?? snapshot?.id;
+    const live = suite.origin === "suite_studio" && !frozen && typeof sourceId === "string"
+      ? await deps.categoryPromptRepository.listRequests(sourceId) : [];
+    const latest = new Map(live.filter(request => request.suiteId === suite.id)
+      .map(request => [request.categoryCode, request]));
+    const rows = frozen ?? [...latest.values()];
+    const categoryProgress = {
+      total: snapshot?.structure && isStructurePlanV2(snapshot.structure)
+        ? [snapshot.structure.mainAllocation, ...snapshot.structure.categoryAllocations].filter(item => item.count > 0).length : 0,
+      completed: rows.filter(row => row.status === "succeeded").length,
+      failed: rows.filter(row => row.status === "failed").length,
+      activeCategories: [...latest.values()].filter(row => row.status === "running" && row.responseSummary?.active).map(row => row.categoryCode),
+    };
     const planning =
       snapshot?.structure && isStructurePlanV2(snapshot.structure)
         ? {
@@ -811,7 +923,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
       pipeline: isAplus ? publicAplusRun(pipeline) : pipeline,
       listingCopy,
       inputImages,
-      planning,
+      planning: suite.origin === "suite_studio" ? { ...planning, categoryProgress } : planning,
       cards,
       progress: { total, completed: done, percent: total ? Math.round((done / total) * 100) : 0 },
       batches,
@@ -938,5 +1050,5 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
     return ok({ items, total: eligible.length, limit, offset });
   }
 
-  return { startRun, resumeRun, getStudioState, getFeed };
+  return { startRun, cloneDraft, resumeRun, getStudioState, getFeed };
 }

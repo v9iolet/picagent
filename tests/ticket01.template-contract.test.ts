@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { parseNormalizedPromptMarkdown, validatePromptTemplateContract } from "@picagent/core/prompt-library";
+import { conditionalTopologyRules } from "@picagent/core/services/structure-plan";
 import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
 
 test("V1.1 normalized templates expose the V2 structure contract and isolated category stage", async () => {
@@ -67,15 +68,26 @@ test("grouped planning versions publish through the existing lifecycle and prese
       assert.ok("productTopology" in (newRecord.outputSchema.properties as object));
       assert.match(newRecord.userPromptTemplate ?? "", /{{visual_references}}/);
       assert.match(newRecord.body, /商品视角识别与物理拓扑锚点/);
+      assert.match(newRecord.body, /structuralAnchors.*imageIds/);
+      const anchors = (newRecord.outputSchema.properties as Record<string, any>).productTopology.properties.structuralAnchors;
+      assert.deepEqual(anchors.items.oneOf.map((item: { type: string }) => item.type), ["string", "object"]);
+      assert.equal(anchors.items.oneOf[1].properties.imageIds.items.type, "string");
     } else {
       const field = newRecord.inputSchema.find(({ key }) => key === "product_topology");
       assert.equal(field?.required, false);
       assert.equal(field?.type, "textarea");
-      assert.match(newRecord.body, /单根完整物理路径/);
-      assert.match(newRecord.body, /出线口与受电口同端紧邻.*禁止.*同向并排竖放/);
-      assert.match(newRecord.body, /原收纳位保持空槽、不再保留挂绳环/);
-      assert.match(newRecord.body, /异位拼贴.*齐平.*机身顶部.*方头/);
-      assert.match(newRecord.body, /禁止绘制.*细引线/);
+      const conditional = newRecord.inputSchema.find(({ key }) => key === "conditional_topology_rules");
+      assert.equal(conditional?.required, false);
+      assert.equal(conditional?.type, "textarea");
+      assert.match(newRecord.body, /conditional_topology_rules/);
+      assert.doesNotMatch(newRecord.body, /单根完整物理路径|同端紧邻|挂绳环|异位拼贴|细引线/);
+      assert.equal(conditionalTopologyRules("main", "不锈钢保温杯"), "");
+      const rules = conditionalTopologyRules("compatibility_application", "侧边屏，自带线连接手机");
+      assert.match(rules, /单根完整物理路径/);
+      assert.match(rules, /出线口与受电口同端紧邻.*禁止.*同向并排竖放/);
+      assert.match(rules, /原收纳位保持空槽、不再保留挂绳环/);
+      assert.match(rules, /异位拼贴.*齐平.*机身顶部.*方头/);
+      assert.match(rules, /禁止绘制.*细引线/);
     }
     assert.equal(newRecord.code, oldRecord.code);
     assert.notEqual(newRecord.templateVersionId, oldRecord.templateVersionId);

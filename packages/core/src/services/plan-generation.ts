@@ -1,19 +1,21 @@
 import { randomUUID } from "node:crypto";
-import { SUITE_IMAGE_LIMITS } from "@picagent/shared/suite-categories";
+import { requiresPureWhiteMainImage } from "@picagent/shared/platform-main-background";
+import { SUITE_IMAGE_LIMITS, textOverlayMode } from "@picagent/shared/suite-categories";
 import { workspaceOwnerId } from "../auth/request-actor.js";
 import { isUuid } from "../http/validators.js";
 import { isStructurePlanV2 } from "../suite-views.js";
 import { fail, errorMessages } from "../api-errors.js";
 import { ok, asRecord } from "../api-response.js";
+import { freezeSuiteVisuals, suiteVisualSnapshot } from "./suite-domain-rules.js";
 import { validateDynamicInput } from "../prompt-library.js";
-import { materializeCategoryPlanItems } from "../suite-task-prompt.js";
+import { applyTextOverlay, materializeCategoryPlanItems } from "../suite-task-prompt.js";
 import { isTransientError } from "../queue/runtime.js";
 import { studioJob, submit, type StudioJobs } from "../queue/studio-jobs.js";
 import type { StudioDependencies } from "../app-dependencies.js";
 import type { CategoryPromptLlmInput, CategoryPromptRequest, CategoryPromptRepository, PlanAttempt, PlanVisionImage, PlanSnapshot, LlmClient } from "../types.js";
 import {
   createPlanServices, summarizeOutput, designerFactsText, normalizeStructureOutput, validateStructureOutput, enforceHeroFirstAllocations,
-  prioritizeHeroFirstReferenceIds, sanitizeProductTopology,
+  prioritizeHeroFirstReferenceIds, sanitizeProductTopology, savedSellingPointLayoutIds,
   parseCategoryGroups, normalizeCategoryPromptOutput, llmSource, platformForPlanning, samePlanItems,
 } from "./structure-plan.js";
 
@@ -54,6 +56,10 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
     const platformValue = typeof validated.value.platform === "string" ? validated.value.platform.trim() : "";
     const platformProfile = platformValue && deps.platformRepository ? await deps.platformRepository.find(platformValue) : null;
     if (platformValue && deps.platformRepository && !platformProfile) return fail("PLATFORM_NOT_FOUND");
+    if (Number(validated.value.main_image_count) === 0 &&
+        (requiresPureWhiteMainImage(platformProfile) || validated.value.main_image_background === "pure_white_required")) {
+      return fail("PROMPT_INPUT_INVALID", 400, "该平台须至少生成一张白底主图。");
+    }
     const humanInput = asRecord(body.humanInput);
     const refs = Array.isArray(body.selectedChunks) ? body.selectedChunks.flatMap((item) => item && typeof item === "object" && typeof (item as Record<string, unknown>).id === "string" && typeof (item as Record<string, unknown>).version === "string" ? [{ id: (item as { id: string }).id, version: (item as { version: string }).version }] : []) : [];
     const chunks = refs.length ? await deps.ragClient?.getByIds(refs) : [];
@@ -128,8 +134,10 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
       if (validationError) { await deps.planRepository!.failAttempt(attempt.id, "STRUCTURE_PLAN_INVALID", errorMessages.STRUCTURE_PLAN_INVALID, summarizeOutput(raw, { validationError })); return; }
       const latest = await deps.planRepository!.getLatestSnapshot(suiteId);
       const { schemaVersion, ...draft } = output;
-      const structure = enforceHeroFirstAllocations(draft, attempt.inputImageIds);
-      const snapshot: PlanSnapshot = { id: randomUUID(), suiteId, revisionNumber: (latest?.revisionNumber ?? 0) + 1, revisionKind: "llm", parentSnapshotId: latest?.id ?? null, templateVersionId, dynamicInput, humanInput, chunks: chunks.map((chunk) => ({ sourceChunkId: chunk.id, sourceVersion: chunk.version, title: chunk.title, content: chunk.content, fieldValues: chunk.fieldValues, sourceKind: chunk.sourceKind, sourceAssetPaths: chunk.sourceAssetPaths, contentSha256: chunk.contentSha256 })), inputImageIds: attempt.inputImageIds, baseVersionIds: attempt.baseVersionIds, provider: attempt.provider, requestSummary: { phase: "structure_plan", templateVersionId, ...(useOriginalImages && { useOriginalImages }) }, rawOutputSummary: summarizeOutput(raw), schemaVersion, items: [], phase: "structure_plan", confirmationStatus: "draft", confirmationMode: "human", confirmedAt: null, structure, createdAt: new Date().toISOString() };
+      const { structure, domainVisualRules } = await freezeSuiteVisuals(
+        deps.promptRepository!, enforceHeroFirstAllocations(draft, attempt.inputImageIds), dynamicInput, humanInput,
+      );
+      const snapshot: PlanSnapshot = { id: randomUUID(), suiteId, revisionNumber: (latest?.revisionNumber ?? 0) + 1, revisionKind: "llm", parentSnapshotId: latest?.id ?? null, templateVersionId, dynamicInput, humanInput, chunks: chunks.map((chunk) => ({ sourceChunkId: chunk.id, sourceVersion: chunk.version, title: chunk.title, content: chunk.content, fieldValues: chunk.fieldValues, sourceKind: chunk.sourceKind, sourceAssetPaths: chunk.sourceAssetPaths, contentSha256: chunk.contentSha256 })), inputImageIds: attempt.inputImageIds, baseVersionIds: attempt.baseVersionIds, provider: attempt.provider, requestSummary: { phase: "structure_plan", templateVersionId, ...(domainVisualRules && { domainVisualRules }), ...(useOriginalImages && { useOriginalImages }) }, rawOutputSummary: summarizeOutput(raw), schemaVersion, items: [], phase: "structure_plan", confirmationStatus: "draft", confirmationMode: "human", confirmedAt: null, structure, createdAt: new Date().toISOString() };
       await deps.planRepository!.completeAttempt(attempt.id, snapshot);
     } catch (error) {
       if (!last && isTransientError(error)) throw error;
@@ -164,6 +172,10 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
       template = published ? await deps.promptRepository.getPublishedVersion(published.templateVersionId, "category_prompt") : null;
     }
     if (!template) return fail("CATEGORY_PROMPT_TEMPLATE_NOT_FOUND", 404);
+    const selectedLayouts = savedSellingPointLayoutIds(snapshot);
+    if (Array.isArray(selectedLayouts) && selectedLayouts.length && !template.inputSchema.some(field => field.key === "selling_point_layouts")) {
+      return fail("CATEGORY_TEMPLATE_LAYOUTS_UNSUPPORTED", 409);
+    }
     const humanInput = snapshot.humanInput;
     const platformValue = typeof snapshot.dynamicInput.platform === "string" ? snapshot.dynamicInput.platform.trim() : "";
     const platformProfile = platformValue && deps.platformRepository ? await deps.platformRepository.find(platformValue) : null;
@@ -177,13 +189,13 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
       const request: CategoryPromptRequest = {
         id: requests.length ? randomUUID() : groupId, suiteId: suite.id, planSnapshotId: snapshot.id, categoryCode: entry.categoryCode, requestedCount: entry.requestedCount, status: "running", idempotencyKey: requestKey, retryOfRequestId: null,
         templateVersionId: template.templateVersionId, dynamicInput, humanInput, approvedFactRefs, inputImageIds: snapshot.inputImageIds, baseVersionIds: snapshot.baseVersionIds,
-        provider: llmSource(llmClient), requestSummary: { groupId, phase: "category_prompt", categoryCode: entry.categoryCode, requestedCount: entry.requestedCount, planSnapshotId: snapshot.id, templateVersionId: template.templateVersionId }, responseSummary: null, items: [], errorCode: null, errorMessage: null, createdAt: new Date().toISOString(), completedAt: null,
+        provider: llmSource(llmClient), requestSummary: { groupId, phase: "category_prompt", ...suiteVisualSnapshot(snapshot.structure), categoryCode: entry.categoryCode, requestedCount: entry.requestedCount, planSnapshotId: snapshot.id, templateVersionId: template.templateVersionId }, responseSummary: null, items: [], errorCode: null, errorMessage: null, createdAt: new Date().toISOString(), completedAt: null,
       };
       const reservation = await categoryPromptRepository.beginRequest(request);
       if (!reservation.duplicate || last !== undefined) requests.push(reservation.request);
     }
     if (last !== undefined) {
-      for (const request of requests) if (request.status === "running") await executeCategory(request, last);
+      await executeCategories(requests, last);
     } else if (requests.length) await enqueueCategories(requests);
     return ok({ planSnapshotId: snapshot.id, status: "running", categories: allocations.map((entry) => ({ categoryCode: entry.categoryCode, requestedCount: entry.requestedCount })) }, 202);
   }
@@ -205,8 +217,28 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
     if (!first || first.suiteId !== suiteId) throw new Error("INVALID_CATEGORY_PROMPT_REQUEST");
     const requests = first.retryOfRequestId ? [first] : (await categoryPromptRepository.listRequests(first.planSnapshotId))
       .filter(request => !request.retryOfRequestId && request.requestSummary.groupId === first.requestSummary.groupId);
-    for (const request of requests) if (request.status === "running") await executeCategory(request, last);
+    await executeCategories(requests, last);
   });
+
+  async function executeCategories(requests: CategoryPromptRequest[], last: boolean) {
+    const pending = requests.filter(request => request.status === "running");
+    // Only the two executing requests count as active. Drain both lanes before
+    // retrying the queue job so an in-flight sibling is never replayed.
+    const errors: unknown[] = [];
+    async function consume() {
+      for (let request; (request = pending.shift());) {
+        try {
+          await categoryPromptRepository.setRequestActive(request.id, true);
+          await executeCategory(request, last);
+        } catch (error) {
+          errors.push(error);
+          await categoryPromptRepository.setRequestActive(request.id, false).catch(() => undefined);
+        }
+      }
+    }
+    await Promise.all([consume(), consume()]);
+    if (errors.length) throw errors[0];
+  }
 
   async function executeCategory(request: CategoryPromptRequest, last: boolean) {
     const { approvedFactRefs, humanInput, dynamicInput } = request;
@@ -240,7 +272,22 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
           item.referenceImageIds = prioritizeHeroFirstReferenceIds(item.category, item.referenceImageIds, topology, allowedReferenceImageIds);
         }
       }
-      await categoryPromptRepository.completeRequest(request.id, output.items, summary);
+      // Read the exact assignment sent with this request, including on a delayed retry.
+      if (typeof dynamicInput.selling_point_layouts === "string") {
+        let layouts: unknown;
+        try { layouts = JSON.parse(dynamicInput.selling_point_layouts); } catch { layouts = null; }
+        if (Array.isArray(layouts)) {
+          for (const [index, item] of output.items.entries()) {
+            const layout = asRecord(layouts[index]);
+            if (typeof layout.id === "string" && layout.id.trim()) {
+              item.sellingPointLayoutId = layout.id.trim();
+              item.sellingPointLayoutVersion = typeof layout.version === "number" && Number.isInteger(layout.version) && layout.version > 0 ? layout.version : 1;
+            }
+          }
+        }
+      }
+      const mode = textOverlayMode(dynamicInput.text_overlay_mode);
+      await categoryPromptRepository.completeRequest(request.id, output.items.map(item => applyTextOverlay(item, mode)), summary);
     } catch (error) {
       if (!last && isTransientError(error)) throw error;
       const code = error instanceof Error && error.message === "CATEGORY_PROMPT_LLM_NOT_CONFIGURED" ? "CATEGORY_PROMPT_LLM_NOT_CONFIGURED" : error instanceof Error && error.message === "LLM_TIMEOUT" ? "LLM_TIMEOUT" : error instanceof Error && error.message === "PLAN_INPUT_IMAGE_NOT_FOUND" ? "PLAN_INPUT_IMAGE_NOT_FOUND" : "CATEGORY_PROMPT_FAILED";
@@ -262,7 +309,18 @@ export function createPlanGeneration(deps: StudioDependencies, jobs: StudioJobs,
       if (!items) return fail("CATEGORY_PROMPTS_NOT_READY", 409);
       if (!samePlanItems(snapshot.items, items)) {
         const sourceSnapshot = await resolveCategorySourceSnapshot(snapshot);
-        const next: PlanSnapshot = { ...snapshot, id: randomUUID(), revisionNumber: snapshot.revisionNumber + 1, revisionKind: "human", parentSnapshotId: snapshot.id, items, categoryOutputs: Object.fromEntries(requests.map((request) => [request.categoryCode, { status: request.status, requestedCount: request.requestedCount, items: request.items as unknown as Record<string, unknown>[], errorCode: request.errorCode, errorMessage: request.errorMessage }])), requestSummary: { ...snapshot.requestSummary, phase: "task_materialization", sourceSnapshotId: sourceSnapshot.id }, createdAt: new Date().toISOString() };
+        const next: PlanSnapshot = {
+          ...snapshot, id: randomUUID(), revisionNumber: snapshot.revisionNumber + 1,
+          revisionKind: "human", parentSnapshotId: snapshot.id, items,
+          categoryOutputs: Object.fromEntries(requests.map(request => [request.categoryCode, {
+            categoryTemplateVersionId: request.templateVersionId, categoryRequestId: request.id,
+            status: request.status, requestedCount: request.requestedCount,
+            items: request.items as unknown as Record<string, unknown>[],
+            errorCode: request.errorCode, errorMessage: request.errorMessage,
+          }])),
+          requestSummary: { ...snapshot.requestSummary, phase: "task_materialization", sourceSnapshotId: sourceSnapshot.id },
+          createdAt: new Date().toISOString(),
+        };
         snapshot = await appendMaterializedSnapshot(next, items);
       }
     }

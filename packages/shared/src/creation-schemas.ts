@@ -1,4 +1,8 @@
 import * as z from "zod";
+import { SELLING_POINT_LAYOUTS } from "./selling-point-layouts.js";
+import { TEXT_OVERLAY_MODES } from "./suite-categories.js";
+import { SUITE_DOMAIN_OPTIONS } from "./suite-domains.js";
+import { REDRAW_MODES, SUITE_REPAIR_PRESETS } from "./suite-repair-presets.js";
 import { nonEmptyStringSchema, UUID_RE } from "./validation.js";
 import { ADDITIONAL_PROMPT_MAX_LENGTH } from "./workbench-delivery.js";
 import { VIRAL_CREATOR_ATTRIBUTES, VIRAL_HOOK_CATEGORIES, VIRAL_MARKETS } from "./viral-video.js";
@@ -11,10 +15,19 @@ const uuid = text.regex(UUID_RE);
 export const idempotencyHeadersSchema = z.looseObject({ "idempotency-key": nonEmptyStringSchema });
 export const suiteOriginSchema = z.enum(["suite_studio", "canvas", "replica", "aplus", "viral_video"]);
 export const suiteNameSchema = z.object({ name: nonEmptyStringSchema });
-export const suiteCreateSchema = suiteNameSchema.extend({ origin: suiteOriginSchema.extract(["suite_studio", "canvas"]).optional() });
+export const suiteCreateSchema = suiteNameSchema.extend({
+  origin: suiteOriginSchema.extract(["suite_studio", "canvas"]).optional(),
+  cloneFrom: z.object({ suiteId: uuid, imageIds: z.array(uuid).min(1).max(6) }).optional(),
+});
+export const layoutRenderModeSchema = z.enum(["text_only", "visual_guide", "layered_composite"]);
 export const suiteConfigSchema = z.looseObject({
+  visualAuditMode: z.enum(["off", "high_risk"]).optional(),
+  maxAuditCount: z.int().nonnegative().optional(),
+  layoutRenderMode: layoutRenderModeSchema.optional(),
+  textOverlayMode: z.enum(TEXT_OVERLAY_MODES).default("standard"),
+  productDomain: z.enum(SUITE_DOMAIN_OPTIONS.map(domain => domain.code)).optional(),
   platform: text.nullish(), targetMarket: text.nullish(), outputLanguage: text.nullish(), sellingPoints: text.nullish(),
-  productCardId: text.nullish(), listingCopy: z.boolean().optional(), visualQc: z.boolean().optional(), mode: text.optional(), counts: fields.optional(),
+  productCardId: text.nullish(), listingCopy: z.boolean().optional(), visualQc: z.boolean().optional(), excludedCategories: ids.optional(), mode: text.optional(), counts: fields.optional(),
   aspectRatio: text.optional(), size: text.optional(), visualStyle: text.optional(), refineBaseImages: z.boolean().optional(),
 });
 export const suitePipelineSchema = z.looseObject({
@@ -44,7 +57,36 @@ export const taskPatchSchema = z.looseObject({
   imageType: imageType.optional(), sourceInputImageId: text.nullish(), generationParams: fields.optional(),
 });
 export const customTaskSchema = taskPatchSchema.extend({ title: nonEmptyStringSchema, promptDraft: nonEmptyStringSchema });
+export const taskVisualAuditSchema = z.strictObject({ versionId: uuid.optional() });
+export const taskVisualAuditResultSchema = z.object({ taskId: uuid, versionId: uuid, status: z.literal("pending") });
+export const taskRelayoutSchema = z.strictObject({
+  layoutId: z.enum(SELLING_POINT_LAYOUTS.map(layout => layout.id)),
+  renderMode: layoutRenderModeSchema.optional(),
+});
+export const taskRelayoutResultSchema = z.object({ taskId: uuid, batchId: uuid });
+export const layoutIconSchema = z.enum([
+  "bolt", "drop", "shield", "sun", "feather", "gear", "search", "ruler",
+  "star", "wind", "chip", "heart", "lock", "battery", "package", "check",
+]);
+const overlayText = text.trim().min(1).max(160).regex(/^[^\x00-\x1f]+$/);
+export const taskRecompositeTextSchema = z.strictObject({
+  versionId: uuid.optional(), headline: overlayText, subheadline: overlayText.nullish(),
+  items: z.array(z.strictObject({
+    icon: layoutIconSchema.optional(), title: overlayText, subtitle: overlayText.optional(),
+  })).max(3).optional(),
+});
+export const taskRecompositeResultSchema = z.object({
+  version: z.looseObject({
+    id: uuid, taskId: uuid, versionNumber: z.int(), isCurrent: z.boolean(), isFinal: z.boolean(),
+    sha256: text, previewUrl: text, width: z.int(), height: z.int(), mimeType: z.literal("image/png"),
+    promptSnapshot: fields, contextSnapshot: fields,
+  }),
+});
+export type TaskRelayout = z.infer<typeof taskRelayoutSchema>;
+export type TaskRecompositeText = z.infer<typeof taskRecompositeTextSchema>;
 export const taskGenerationSchema = z.looseObject({
+  repairPreset: z.enum(SUITE_REPAIR_PRESETS.map(preset => preset.id)).optional(),
+  redrawMode: z.enum(REDRAW_MODES).optional(),
   promptDraft: text.optional(), additionalPrompt: text.max(ADDITIONAL_PROMPT_MAX_LENGTH).optional(), editSourceVersionId: text.nullish(),
 });
 export const batchGenerationSchema = z.looseObject({ taskIds: ids.optional() });
@@ -99,9 +141,18 @@ export const editorTranslationSchema = z.object({
   targetLanguage: text.optional(), preserveBrandTerms: z.boolean().optional(), items: z.array(fields),
 });
 
-const videoImage = z.union([text, z.looseObject({ bytesBase64: text.optional(), dataUrl: text.optional(), base64: text.optional() })]);
-const videoImages = z.array(videoImage).min(1).max(5);
+const inlineImage = z.union([text, z.looseObject({ bytesBase64: text.optional(), dataUrl: text.optional(), base64: text.optional() })]);
+const videoImages = z.array(inlineImage).min(1).max(5);
 const references = { productCardId: text.nullish(), creatorId: text.nullish(), hookId: text.nullish() };
+export const SUITE_AI_WRITE_IMAGE_BYTES = 2 * 1024 * 1024;
+export const suiteAiWriteSchema = z.object({
+  suiteId: text.optional(), inputImageIds: z.array(nonEmptyStringSchema).min(1).max(6).optional(),
+  images: z.array(inlineImage).min(1).max(6).optional(), productCardId: text.nullish(),
+  platform: text.max(160).optional(), outputLanguage: text.max(80).optional(),
+  language: text.max(80).optional(), draftText: text.max(4000).optional(),
+});
+export type SuiteAiWriteInput = z.infer<typeof suiteAiWriteSchema>;
+
 export const videoScriptSchema = z.looseObject({
   creationMode: z.enum(["viral_type", "custom_script"]), viralTypes: fields.nullish(),
   customScript: text.nullish(), customScriptCount: z.int().nullish(),
