@@ -6,6 +6,28 @@ import { asRecord } from "../api-response.js";
 
 type ScriptType = ViralLeafType | "custom_script";
 type Template = Pick<PromptTemplateRuntime, "code" | "body" | "userPromptTemplate">;
+const maxVideoPromptLength = 4000;
+const hookReference = "\nUse only the opening action rhythm and camera technique from {{VIDEO_1}}.";
+
+export function hasHookVideoReference(videoPrompt: string) {
+  // The video protocol also accepts the two model-specific spellings.
+  return /\{\{VIDEO_1\}\}|<Video 1>|(?<![A-Za-z0-9._%+-])@Video1(?!\d)/.test(videoPrompt);
+}
+
+export function appendHookVideoReference(videoPrompt: string) {
+  let overflow = [...videoPrompt].length + hookReference.length - maxVideoPromptLength;
+  if (overflow <= 0) return videoPrompt + hookReference;
+
+  // Trim only generated prose, keeping media slots intact for rendering and retries.
+  const parts = videoPrompt.split(/(\{\{(?:IMAGE|VIDEO)_-?\d+\}\}|<(?:Picture|Video) -?\d+>|@(?:Image|Video)-?\d+)/);
+  for (let i = parts.length - 1; i >= 0 && overflow > 0; i -= 2) {
+    const chars = [...parts[i]];
+    parts[i] = chars.slice(0, -overflow).join("");
+    overflow -= chars.length;
+  }
+  if (overflow > 0) throw new Error("INVALID_VIRAL_SCRIPT_PLAN");
+  return parts.join("").trimEnd() + hookReference;
+}
 
 export function renderViralPrompt(text: string, fields: Record<string, string>) {
   return text.replace(/\{\{(\w+)\}\}/g, (token, key: string) => Object.hasOwn(fields, key) ? fields[key] : token);
@@ -59,6 +81,14 @@ export function assembleViralVideoScriptPrompt(template: Template, rules: Templa
       instructions.push(renderViralPrompt(rule.userPromptTemplate + "\n" + rule.body, { scriptType: type }));
     }
   }
+  if (hook) {
+    instructions.push([
+      hook.hasVideo === false ? "本批钩子仅有文字说明，不得引用视频占位符。" : "每条 videoPrompt 都必须引用 {{VIDEO_1}}。",
+      "开头只迁移钩子前 3 秒的动作节奏与镜头手法。商品外形以商品原图为准。",
+      creator ? "人物沿用所选出镜达人。" : "",
+      "不得带入钩子中的道具、人物或包装。",
+    ].join(""));
+  }
   if (input.language === "pure_music") instructions.push("本批纯音乐无口播，严禁台词。人物闭唇，以纯器乐 BGM 和环境音推进节奏。");
   const batch = {
     market: input.market, language: input.language, platformRatio: input.platformRatio, durationSeconds: input.durationSeconds,
@@ -95,7 +125,7 @@ export function parseViralVideoScriptPlan(raw: unknown, options: {
     const scriptType = options.scriptTypes[index];
     if (item.scriptType !== scriptType || item.slotIndex !== index) return invalid();
     const videoPrompt = nonempty(item.videoPrompt);
-    if ([...videoPrompt].length > 4000) return invalid();
+    if ([...videoPrompt].length > maxVideoPromptLength) return invalid();
     let postCopy = null;
     if (options.needPostCopy) {
       const copy = asRecord(item.postCopy);
