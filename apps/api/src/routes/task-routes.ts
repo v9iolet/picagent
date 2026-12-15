@@ -1,3 +1,5 @@
+import { recompositeTaskText } from "@picagent/core/services/suite-layout-tasks";
+import { envelope } from "./auth-routes.js";
 import { workspaceOwnerId } from "@picagent/core/auth/request-actor";
 import { previewStorageObject } from "@picagent/core/http/binary-response";
 import { hasValidUuids } from "@picagent/core/http/validators";
@@ -223,6 +225,51 @@ export function registerTaskRoutes(app: FastifyInstance, {
     if (!tasks.length) return fail("NO_TASKS_TO_GENERATE", 409);
     try { const result = await createTaskBatch(params.suiteId, tasks, "batch", idempotencyKey); return ok({ batchId: result.batch.id, status: result.batch.status, requestedCount: result.batch.requestedCount }, result.duplicate ? 200 : 202); }
     catch (error) { return fail(error instanceof Error ? error.message : "TASK_INVALID_SOURCE", 409); }
+  }));
+
+  const layoutTask = async (id: string) => {
+    const task = await deps.taskRepository?.getTask(id);
+    if (!task || task.status === "archived" || task.originKind !== "suite_plan") return null;
+    const suite = await deps.repository.getSuite(task.suiteId);
+    return suite?.origin === "suite_studio" ? task : null;
+  };
+  const relayout = keyed(schemas.taskRelayoutSchema);
+  app.post("/api/tasks/:taskId/relayout", {
+    ...relayout,
+    schema: { ...relayout.schema, params: schemas.taskParamsSchema, response: { 202: envelope(schemas.taskRelayoutResultSchema) } },
+  }, respondKeyed(async ({ params, body, idempotencyKey }) => {
+    const task = await layoutTask(params.taskId);
+    if (!task) return fail("INVALID_SUITE_TASK", 404);
+    if (task.imageType !== "detail" || (task.categoryCode && !["feature_benefit", "material_detail"].includes(task.categoryCode)))
+      return fail("TASK_INVALID_SOURCE", 409);
+    try {
+      const { batch } = await createTaskBatch(task.suiteId, [task], "single", `relayout:${task.id}:${idempotencyKey}`, {
+        redrawMode: "from_original", relayout: schemas.taskRelayoutSchema.parse(body),
+      });
+      return ok({ batchId: batch.id, taskId: task.id }, 202);
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "";
+      return ["TASK_INVALID_SOURCE", "TASK_GENERATION_IN_PROGRESS", "TASK_IMAGE_PROVIDER_NOT_CONFIGURED"].includes(code)
+        ? fail(code, 409) : fail("GENERATION_PERSIST_FAILED", 500);
+    }
+  }));
+
+  const recomposite = input(schemas.taskRecompositeTextSchema);
+  app.post("/api/tasks/:taskId/recomposite-text", {
+    ...recomposite,
+    schema: { ...recomposite.schema, params: schemas.taskParamsSchema, response: { 200: envelope(schemas.taskRecompositeResultSchema) } },
+  }, respond(async ({ params, body }) => {
+    const task = await layoutTask(params.taskId);
+    if (!task) return fail("INVALID_SUITE_TASK", 404);
+    try {
+      const version = await recompositeTaskText(deps, task, schemas.taskRecompositeTextSchema.parse(body));
+      return ok({ version: taskVersionView(version) });
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "";
+      if (code === "INVALID_TASK_VERSION") return fail(code, 404);
+      return ["TASK_VERSION_NOT_LAYERED", "TASK_GENERATION_IN_PROGRESS", "TASK_INVALID_SOURCE", "TASK_LAYERED_TEXT_INVALID"].includes(code)
+        ? fail(code, 409) : fail("GENERATION_PERSIST_FAILED", 500);
+    }
   }));
 
   const generateTask = respondKeyed(async ({ params, idempotencyKey, body: requestBody }) => {

@@ -335,6 +335,8 @@ export function normalizeCategoryPromptOutput(value: unknown): { schemaVersion: 
     const suggestedParams = { ...asRecord(row.suggestedParams ?? row.suggested_params) };
     delete suggestedParams.sellingPointLayoutId;
     delete suggestedParams.sellingPointLayoutVersion;
+    delete suggestedParams.layoutRenderMode;
+    delete suggestedParams.textContent;
     const item: CategoryPromptItem = {
       stableId: String(row.stableId ?? row.stable_id ?? row.item_id ?? "").trim(),
       category: String(row.category ?? row.category_code ?? category).trim(),

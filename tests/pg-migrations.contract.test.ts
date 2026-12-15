@@ -4331,6 +4331,49 @@ test("BullMQ checks the exact script and submit jobs before settling stale video
   });
 });
 
+test("PG 换版时原子更新版式与提示词，改字只追加本地派生版本，保留原终版", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const repository = new PostgresSuiteRepository(pool), taskRepository = new PostgresTaskRepository(pool);
+    const suite = await repository.createSuite("版式合成");
+    const bytes = await sharp({ create: { width: 640, height: 640, channels: 3, background: "white" } }).png().toBuffer();
+    let calls = 0;
+    const app = createSuiteStudioApp({ repository, taskRepository, storage: new MemoryStorage(), provider: {
+      supportsMultipleImages: true, async edit() { calls++; return { bytes, mimeType: "image/png" }; },
+    } });
+    try {
+      const upload = await app.upload(suite.id, { bytes, mimeType: "image/png", filename: "product.png" });
+      assert.equal(upload.status, 201);
+      const { task } = await taskRepository.createCustomTask({
+        suiteId: suite.id, planSnapshotId: null, imageType: "detail", title: "卖点", purpose: "展示", promptDraft: "原版式",
+        sourceInputImageId: upload.body.data.id, generationParams: { ratio: "1:1", textContent: ["随身携带", "轻便", "收纳", "防水"] },
+      });
+      const path = "/api/tasks/" + task.id;
+      const layoutId = "ambient_three_icons";
+      const receipt = await app.request("POST", path + "/relayout", {
+        headers: { "idempotency-key": "layout" }, body: { layoutId, renderMode: "layered_composite" },
+      });
+      assert.equal(receipt.status, 202, JSON.stringify(receipt.body));
+      await until(async () => (await taskRepository.getBatch(receipt.body.data.batchId))?.status !== "running");
+      const stored = await taskRepository.getTask(task.id);
+      assert.equal(stored?.generationParams.sellingPointLayoutId, layoutId);
+      assert.match(stored!.promptDraft, /随身携带/);
+      const [source] = (await taskRepository.listTaskVersions(task.id)).versions;
+      assert.equal(source.promptSnapshot.promptRevision, stored?.promptRevision);
+      await taskRepository.selectVersion(task.id, source.id, "final");
+      const edit = await app.request("POST", path + "/recomposite-text", { body: { headline: "轻松出行" } });
+      assert.equal(edit.status, 200, JSON.stringify(edit.body));
+      const { versions: [current, previous], attempts } = await taskRepository.listTaskVersions(task.id);
+      assert.equal(current.contextSnapshot.sourceVersionId, previous.id);
+      assert.equal(current.contextSnapshot.layeredDesign.baseBackgroundSha256, previous.contextSnapshot.layeredDesign.baseBackgroundSha256);
+      assert.equal(current.isCurrent, true);
+      assert.equal(previous.isFinal, true);
+      assert.equal(previous.isCurrent, false);
+      assert.equal(attempts.find(attempt => attempt.id === current.attemptId)?.provider, "local");
+      assert.equal(calls, 1);
+    } finally { await app.dispose(); }
+  });
+});
+
 test("PG completeAttempt merges visual QC patches into both persisted snapshots", { skip }, async () => {
   await withMigratedSchemas(async ({ pool }) => {
     const tasks = new PostgresTaskRepository(pool);

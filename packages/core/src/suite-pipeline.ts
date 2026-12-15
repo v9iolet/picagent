@@ -412,6 +412,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
             await deps.taskRepository.updateTask(task.id, {
               generationParams: {
                 ...task.generationParams,
+                ...(typeof config.layoutRenderMode === "string" && { layoutRenderMode: config.layoutRenderMode }),
                 ratio: config.aspectRatio ?? task.generationParams.ratio ?? (task.imageType === "main" ? "1:1" : "3:4"),
                 size: config.size ?? task.generationParams.size ?? "1K",
               },

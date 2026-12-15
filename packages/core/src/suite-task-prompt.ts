@@ -1,3 +1,4 @@
+import { isProductImageRole } from "./product-image-role.js";
 import { suiteVisualSnapshot } from "./services/suite-domain-rules.js";
 import { createHash } from "node:crypto";
 import { PURE_WHITE_MAIN_IMAGE_REQUIREMENTS } from "@picagent/shared/platform-main-background";
@@ -62,20 +63,22 @@ export function resolveSuiteProductImageLimit(
 export function buildSuiteMultiImageRolePrefix(
   roles: readonly string[], options: { categoryCode?: string | null; prompt?: string } = {},
 ): string {
-  const products = roles.flatMap((role, i) => ["product", "product_primary", "product_detail"].includes(role) ? [i + 1] : []);
+  const products = roles.flatMap((role, i) => isProductImageRole(role) ? [i + 1] : []);
   if (!products.length || roles.length <= 1) return "";
   const primary = roles.indexOf("product_primary") + 1 || products[0];
   const others = products.filter(index => index !== primary);
   const detail = options.categoryCode === "material_detail";
   const base = detail ? "目标细节与材质基准" : "商品主展示视角与主体基准";
   const prefix = `${SUITE_ROLE_LABEL}第${primary}张图为${base}`;
-  if (!others.length) return `${prefix}，仅此图提供商品外观依据。`;
+  const guide = roles.at(-1) === "layout_reference"
+    ? `第${roles.length}张图（最后一张）仅约束画面分区与留白位置，不提供商品依据，严禁照抄线框、方框边框或占位符。` : "";
+  if (!others.length) return `${prefix}，仅此图提供商品外观依据。${guide}`;
   const indices = others.length === 2 && others[1] === others[0] + 1 ? others.join("–") : others.join("、");
   const panels = detail || /拼图|拼格|多格|[二三四九]宫格|分屏|放大窗|放大框|放大镜|圆形视窗|局部放大|局部细节|局部特写|collage|multi.panel|inset|grid/i.test(options.prompt ?? "");
   const count = panels ? "局部放大窗或分格仅展示同一商品的不同细节" :
     ["appearance_angles", "variant_bundle", "included_items", "comparison"].includes(options.categoryCode ?? "")
       ? "商品数量和视角遵循本卡构图" : "整张图只生成一件该商品";
-  return `${prefix}，第${indices}张图仅作同一商品的结构补充参考；${count}，不得复制辅助图的拍摄朝向或背景。`;
+  return `${prefix}，第${indices}张图仅作同一商品的结构补充参考；${count}，不得复制辅助图的拍摄朝向或背景。${guide}`;
 }
 
 export function stripSuiteMultiImageRolePrefix(prompt: string): string {

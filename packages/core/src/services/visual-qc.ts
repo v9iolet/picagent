@@ -1,3 +1,4 @@
+import { productReferences } from "../product-image-role.js";
 import sharp from "sharp";
 import { cleanVisualQcText, readVisualQcIssues, type VisualQcIssue, type VisualQcSummary } from "@picagent/shared/visual-qc";
 import { asRecord } from "../api-response.js";
@@ -51,7 +52,7 @@ export async function prepareVisualQcImage(bytes: Buffer, mimeType: string): Pro
 
 interface VisualQcInput {
   resolveVision(): Promise<Pick<LlmClient, "model" | "inspectGeneratedImage"> | undefined>;
-  referenceImages: ImageEditResult[];
+  referenceImages: (ImageEditResult & { role?: string })[];
   generatedImage: ImageEditResult;
   categoryCode: string | null;
   productTopology?: ProductTopology;
@@ -79,7 +80,7 @@ export async function runVisualQcWithRepair(input: VisualQcInput): Promise<Visua
     }
     summary.model = client.model;
     const inspectGeneratedImage = client.inspectGeneratedImage.bind(client);
-    const referenceImages = await Promise.all(input.referenceImages.map(image => prepareVisualQcImage(image.bytes, image.mimeType)));
+    const referenceImages = await Promise.all(productReferences(input.referenceImages).map(image => prepareVisualQcImage(image.bytes, image.mimeType)));
     const inspect = async (image: ImageEditResult) => {
       const generatedImage = await prepareVisualQcImage(image.bytes, image.mimeType);
       summary.attemptsChecked++;
