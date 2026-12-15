@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import sharp from "sharp";
 import {
-  MAX_VISUAL_QC_REPAIRS, buildVisualQcRepairPrompt, normalizeVisualQcOutput, prepareVisualQcImage, runVisualQcWithRepair,
+  isHighRiskVisualAuditTarget, MAX_VISUAL_QC_REPAIRS, buildVisualQcRepairPrompt, normalizeVisualQcOutput, prepareVisualQcImage, runVisualQcWithRepair,
 } from "@picagent/core/services/visual-qc";
 import type { VisualQcLlmInput } from "@picagent/core/types";
 import { readVisualQcSummary, type VisualQcIssue } from "@picagent/shared/visual-qc";
@@ -168,4 +168,17 @@ test("严重问题无纠偏指令时告警，非空但全部无效的缺陷不�
   assert.equal(recheck.visualQc.skippedReason, "invalid_issues");
   assert.deepEqual(recheck.visualQc.finalIssues, [extra]);
   assert.equal(recheck.selected, first);
+});
+
+test("仅高风险镜头或适配图进入自动核对候选池", () => {
+  for (const promptDraft of ["双设备接线", "双设备连线", "正面和背面的端口", "将收纳态插脚展开", "跨面接口", "手持遮挡侧面", "前后两侧端口"]) {
+    assert.ok(isHighRiskVisualAuditTarget({ categoryCode: "lifestyle_use", promptDraft }), promptDraft);
+  }
+  assert.ok(isHighRiskVisualAuditTarget({ categoryCode: "compatibility_application" }));
+  assert.ok(isHighRiskVisualAuditTarget({ categoryCode: "material_detail" }, {
+    imageRoles: [], structuralAnchors: [{ text: "充电线连接手机" }],
+  }));
+  for (const promptDraft of ["接口在背面", "白底展示折叠收纳结构", "单根电源线", "卧室特写"]) {
+    assert.equal(isHighRiskVisualAuditTarget({ categoryCode: "feature_benefit", promptDraft }), false);
+  }
 });

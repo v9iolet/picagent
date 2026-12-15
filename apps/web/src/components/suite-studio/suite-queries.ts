@@ -5,7 +5,7 @@ import { studioApi, type StudioState } from "./studio";
 
 export function suiteInterval(state?: StudioState) {
   return state && (state.pipeline?.status === "running" || state.listingCopy?.status === "running" ||
-    state.cards.some(card => card.taskStatus === "generating" || card.taskStatus === "refining")) ? 2500 : false;
+    state.cards.some(card => card.visualAuditPending || card.taskStatus === "generating" || card.taskStatus === "refining")) ? 2500 : false;
 }
 
 export function useLatestSuite(scope: DraftScope, enabled: boolean) {

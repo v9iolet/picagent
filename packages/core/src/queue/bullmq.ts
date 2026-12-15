@@ -54,6 +54,10 @@ export class BullMQQueueAdapter implements QueueRuntime {
     this.executor.register(...args);
   }
 
+  assertRegistered(queue: QueueName, name: string) {
+    this.executor.assertRegistered(queue, name);
+  }
+
   async startWorkers() {
     if (this.workerConnection) throw new Error("Workers already started");
     // Blocking consumers must reconnect indefinitely. API producers fail fast instead.

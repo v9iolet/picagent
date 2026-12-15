@@ -1,8 +1,29 @@
+import { CABLE_PATTERN, MULTI_DEVICE_PATTERN } from "../suite-task-prompt.js";
 import { productReferences } from "../product-image-role.js";
 import sharp from "sharp";
 import { cleanVisualQcText, readVisualQcIssues, type VisualQcIssue, type VisualQcSummary } from "@picagent/shared/visual-qc";
 import { asRecord } from "../api-response.js";
-import type { ImageEditResult, LlmClient, ProductTopology } from "../types.js";
+import type { ImageEditResult, LlmClient, ProductTopology, SuiteTask, TaskImageVersion, VisualAuditPending } from "../types.js";
+
+export function isHighRiskVisualAuditTarget(
+  task: Pick<SuiteTask, "categoryCode"> & Partial<Pick<SuiteTask, "title" | "purpose" | "promptDraft">>,
+  topology?: ProductTopology,
+) {
+  if (task.categoryCode === "compatibility_application") return true;
+  const shot = [task.title, task.purpose, task.promptDraft?.split("当前类别提示词：").at(-1)].join(" ");
+  const evidence = topology?.structuralAnchors.map(anchor => typeof anchor === "string" ? anchor : anchor.text) ?? [];
+  // A plain hero shot need not demonstrate every connection present in the other views.
+  const text = task.categoryCode === "main" ? shot : [shot, ...evidence].join(" ");
+  return (MULTI_DEVICE_PATTERN.test(text) && /连接|接线|连线|插接|connect/i.test(text) && (CABLE_PATTERN.test(text) || /双设备|两端|双端|多端|跨设备/.test(text))) ||
+    /(?:折叠|收纳|收起|卷起|伸缩).{0,24}(?:打开|展开|拉出|伸出)|展开.{0,24}(?:折叠|收纳)|unfold|extend.{0,15}retract/i.test(text) ||
+    /(?:跨面|不同面|多面|正反面|两侧|前后面|正面.{0,8}背面|前面.{0,8}后面).{0,18}(?:接口|端口|插孔)|(?:接口|端口|插孔).{0,18}(?:跨面|不同面|正反面|两侧)|ports? on (?:both|different)/i.test(text) ||
+    /(?:手持|手握|手指|握持|手掌).{0,20}(?:遮|挡|覆盖)|(?:遮挡|挡住).{0,12}(?:手指|手持)|hand.{0,16}(?:occlud|cover|obscur)/i.test(text);
+}
+
+export function pendingVisualAudit(version: TaskImageVersion) {
+  const pending = version.contextSnapshot.visualAuditPending as VisualAuditPending | undefined;
+  return version.isCurrent && !version.isFinal && pending && pending.expiresAt > Date.now() ? pending : null;
+}
 
 export const MAX_VISUAL_QC_REPAIRS = 1;
 
@@ -57,7 +78,7 @@ interface VisualQcInput {
   categoryCode: string | null;
   productTopology?: ProductTopology;
   basePrompt: string;
-  redraw(prompt: string): Promise<ImageEditResult>;
+  redraw?(prompt: string): Promise<ImageEditResult>;
 }
 
 interface VisualQcResult {
@@ -103,6 +124,7 @@ export async function runVisualQcWithRepair(input: VisualQcInput): Promise<Visua
     summary.status = "warning";
     if (initial.verdict === "warning") return original;
     summary.repairDirective = initial.repairDirective;
+    if (!input.redraw) return original;
     // A single redraw, never feed the inspected image back to the image provider.
     const repairedProviderPrompt = buildVisualQcRepairPrompt(input.basePrompt, initial.issues, initial.repairDirective);
     const selected = await input.redraw(repairedProviderPrompt);

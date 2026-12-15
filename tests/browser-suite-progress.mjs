@@ -19,7 +19,7 @@ import { DETAIL_CATEGORIES } from "@picagent/shared/suite-categories";
 const PHOTO_PATH = "apps/web/public/assets/gan65-product.jpg";
 const LAST_SUITE_STORAGE_KEY = "picagent:suite-studio:last-suite-id:offline";
 
-async function offlineProgressFixture(t, { imageGate, copyGate, providerEdit, imageRetryDelayMs = 0, interceptApi, missingSellingFacts = false } = {}) {
+async function offlineProgressFixture(t, { imageGate, copyGate, beforeCategory, providerEdit, imageRetryDelayMs = 0, interceptApi, missingSellingFacts = false } = {}) {
   const sample = await readFile(PHOTO_PATH);
   const prompts = new MemoryPromptRepository();
   const library = new MemoryLibraryRepository();
@@ -143,6 +143,7 @@ async function offlineProgressFixture(t, { imageGate, copyGate, providerEdit, im
         };
       },
       async generateCategoryPrompt(input) {
+        await beforeCategory?.(input.categoryCode);
         return {
           schemaVersion: "suite-category-prompt-v1",
           category: input.categoryCode,
@@ -245,7 +246,7 @@ test("商品套图：切到生图画布再切回自动恢复记录、展示多�
       }
     }
     await page.getByLabel("商品上架文案生成").check();
-    await page.getByRole("button", { name: "一键生成套图与商品上架文案（2张）", exact: true }).click();
+    await page.getByRole("button", { name: "一键生成套图与商品上架文案（2 张）", exact: true }).click();
 
     const batch = page.getByRole("region", { name: "生成批次" });
     await batch.locator('[data-copy-status="running"]').waitFor({ timeout: 10000 });
@@ -576,7 +577,7 @@ test("会话内切页缓存：未上传草稿、已上传未生成草稿、生�
     await page.getByRole("heading", { name: "AI 商品套图", exact: true }).waitFor();
 
     // (c) 生成中切页 + 完成后切页均保留，直至点击「＋ 新建套图」
-    await page.getByRole("button", { name: "一键生成套图（2张）", exact: true }).click();
+    await page.getByRole("button", { name: "一键生成套图（2 张）", exact: true }).click();
     const batch = page.getByRole("region", { name: "生成批次" });
     await batch.locator('[data-status="running"]').waitFor();
 
@@ -708,6 +709,7 @@ test("1440×900 套图工作台：访客预览、补录恢复、后台暂停、�
     counts: { main: 1, selling_points: 1, lifestyle: 0, other: 0 },
   });
   const completed = (await app.request("GET", "/api/suites/" + id + "/studio-state")).body.data;
+  completed.cards[0].visualQc = { status: "repaired", repairDirective: "保持原接口位置" };
   let status = "waiting_human_input";
   let requests = 0;
   let resume;
@@ -759,6 +761,7 @@ test("1440×900 套图工作台：访客预览、补录恢复、后台暂停、�
   await page.locator('[data-status="completed"]').waitFor();
   assert.equal(await page.locator("[data-result-card] img").count(), 2);
   await checkView("results", page.getByRole("button", { name: "上架文案", exact: true }));
+  assert.equal(await page.getByText("已自动纠偏", { exact: true }).getAttribute("title"), "保持原接口位置");
   await page.getByRole("button", { name: "生成记录", exact: true }).click();
   const history = page.getByRole("dialog", { name: "生成记录" });
   await checkView("history", history.getByText("便携保温杯", { exact: true }));
@@ -804,4 +807,44 @@ test("智能模式跳过缺资料的卖点组后只生成主图", async t => {
   assert.deepEqual(state.body.data.pipeline.config.excludedCategories, ["feature_benefit", "material_detail"]);
   assert.equal(await batch.locator("[data-result-card] img").count(), 1);
   await batch.getByAltText("便携保温杯主图", { exact: true }).waitFor();
+});
+
+test("类别完成数推进进度，整批运行中可立即看到失败原因并重试一张", async t => {
+  const first = Promise.withResolvers(), second = Promise.withResolvers(), images = Promise.withResolvers();
+  let calls = 0;
+  const { app, page, url, sample } = await offlineProgressFixture(t, {
+    async beforeCategory() { await (++calls <= 2 ? first : second).promise; },
+    async providerEdit(call, result) {
+      if (call === 1) throw Error("IMAGE_PROVIDER_FAILED");
+      if (call === 2) await images.promise;
+      return result;
+    },
+  });
+  try {
+    const suite = await seedSuiteBatch(app, sample, {
+      name: "分组测试", idempotencyKey: "progress", expectedStatuses: ["running"],
+      counts: { main: 1, selling_points: 1, lifestyle: 1, other: 1 },
+    });
+    await page.goto(url + "create/suite/" + suite);
+    const batch = page.getByRole("region", { name: "生成批次" });
+    const progress = batch.getByRole("progressbar", { name: "套图生成进度" });
+    await batch.getByText(/已编写 0\/4 类提示词 · 正在处理：.*卖点图 · 功能/).waitFor();
+    const initial = Number(await progress.getAttribute("aria-valuenow"));
+    first.resolve();
+    await batch.getByText(/已编写 2\/4 类提示词 · 正在处理：/).waitFor();
+    assert.ok(Number(await progress.getAttribute("aria-valuenow")) > initial);
+    second.resolve();
+    const failed = batch.locator('[data-result-card][data-failed="true"]');
+    await failed.getByText("套图图片生成失败", { exact: true }).waitFor();
+    assert.ok(await batch.locator('[data-status="running"]').isVisible());
+    await failed.getByRole("button", { name: "重试", exact: true }).click();
+    await failed.waitFor({ state: "hidden" });
+    images.resolve();
+    await batch.locator('[data-status="completed"]').waitFor();
+    assert.equal(await batch.locator("[data-result-card] img").count(), 4);
+  } finally {
+    first.resolve();
+    second.resolve();
+    images.resolve();
+  }
 });

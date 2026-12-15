@@ -64,15 +64,19 @@ test("商品套图：选择视觉风格、管理十五套版式、缩减张数�
   });
 
   await page.goto(new URL(`/create/suite/${suite.id}`, vite.resolvedUrls.local[0]).href);
-  const style = page.getByRole("combobox", { name: "视觉风格", exact: true });
+  const advanced = page.getByRole("button", { name: "高级设置", exact: true });
+  const style = page.getByRole("group", { name: "视觉风格", exact: true });
+  const selectedStyle = () => style.locator("button[aria-pressed=true]").textContent();
+  await advanced.click();
   await style.waitFor();
   assert.equal(await page.getByRole("button", { name: "退出登录" }).count(), 0);
-  assert.equal(await style.inputValue(), "auto");
-  assert.deepEqual(await style.locator("option").allTextContents(), [
-    "AI 智能匹配", "极简高级商业", "暗调科技光影", "自然生活氛围", "活力营销撞色",
+  assert.equal(await selectedStyle(), "AI 智能匹配");
+  assert.deepEqual(await style.getByRole("button").allTextContents(), [
+    "AI 智能匹配", "极简高级商业", "暗调科技光影", "自然生活氛围", "活力营销撞色", "日系原木温润", "轻奢大理石棚拍",
   ]);
-  await style.selectOption({ label: "暗调科技光影" });
-  assert.equal(await style.inputValue(), "dark_tech");
+  assert.equal(await style.locator('[aria-label^=色板]').count(), 7);
+  await style.getByRole("button").filter({ hasText: "暗调科技光影" }).click();
+  assert.equal(await selectedStyle(), "暗调科技光影");
   await page.getByRole("button", { name: "自定义配置", exact: true }).click();
   const entry = page.getByRole("button", { name: "选择卖点图版式参考", exact: true });
   await entry.click();
@@ -118,7 +122,7 @@ test("商品套图：选择视觉风格、管理十五套版式、缩减张数�
   await entry.getByText("已选 1 个版式", { exact: true }).waitFor();
   const [response] = await Promise.all([
     page.waitForResponse((res) => new URL(res.url()).pathname === "/api/suites/one-click-generate"),
-    page.getByRole("button", { name: "一键生成套图（5张）", exact: true }).click(),
+    page.getByRole("button", { name: "一键生成套图（必出 3 张，另最多 2 张）", exact: true }).click(),
   ]);
   assert.equal(response.status(), 202);
   const { config } = response.request().postDataJSON();
@@ -128,7 +132,8 @@ test("商品套图：选择视觉风格、管理十五套版式、缩减张数�
   await page.getByRole("region", { name: "生成批次" }).locator('[data-status="completed"]').waitFor();
   await page.reload();
   await entry.getByText("已选 1 个版式", { exact: true }).waitFor();
-  assert.equal(await style.inputValue(), "dark_tech");
+  await advanced.click();
+  assert.equal(await selectedStyle(), "暗调科技光影");
   await decrease.click();
   assert.equal(await entry.isDisabled(), true);
   assert.equal(await entry.getByText(/已选/).count(), 0);
@@ -150,7 +155,8 @@ test("商品套图：选择视觉风格、管理十五套版式、缩减张数�
   await page.setViewportSize({ width: 390, height: 740 });
   await page.reload();
   await entry.waitFor();
-  assert.equal(await style.inputValue(), "auto");
+  await advanced.click();
+  assert.equal(await selectedStyle(), "AI 智能匹配");
   assert.equal(await entry.getByText(/已选/).count(), 0);
   await entry.click();
   const mobileApplyButton = await dialog.getByRole("button", { name: "应用 0 个版式", exact: true }).boundingBox();

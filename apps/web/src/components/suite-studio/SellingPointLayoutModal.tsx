@@ -11,6 +11,9 @@ type Props = {
   selectedIds: string[];
   maxCount: number;
   smartCapacity?: number;
+  single?: boolean;
+  busy?: boolean;
+  error?: string;
   close: () => void;
   apply: (ids: string[]) => void;
 };
@@ -19,7 +22,7 @@ const groups = Object.entries({ all: "全部", ...SELLING_POINT_LAYOUT_GROUPS })
   key, label, layouts: SELLING_POINT_LAYOUTS.filter(layout => key === "all" || layout.group === key),
 }));
 
-export function SellingPointLayoutModal({ selectedIds, maxCount, smartCapacity, close, apply }: Props) {
+export function SellingPointLayoutModal({ selectedIds, maxCount, smartCapacity, single, busy, error, close, apply }: Props) {
   const [selected, setSelected] = useState(() => resolveSellingPointLayouts(selectedIds, SELLING_POINT_LAYOUTS.length));
   const [group, setGroup] = useState(groups[0]);
   const [zoom, setZoom] = useState<SellingPointLayout>();
@@ -38,7 +41,7 @@ export function SellingPointLayoutModal({ selectedIds, maxCount, smartCapacity, 
   }
 
   return (
-    <StudioDialog title="选择卖点图版式" close={close} wide className="h-[min(800px,94dvh)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden!">
+    <StudioDialog dismissDisabled={busy} title={single ? "换版式" : "选择卖点图版式"} close={close} wide className="h-[min(800px,94dvh)] grid-rows-[auto_minmax(0,1fr)] overflow-hidden!">
       <div className="grid min-h-0 grid-cols-1 grid-rows-[minmax(0,1fr)_auto_auto] gap-3 md:grid-cols-[minmax(0,1fr)_320px] md:grid-rows-[minmax(0,1fr)_auto]">
         <div className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-2 md:row-span-2">
           <div role="group" aria-label="版式分类" className="flex flex-wrap gap-1">
@@ -57,8 +60,8 @@ export function SellingPointLayoutModal({ selectedIds, maxCount, smartCapacity, 
                   <button
                     type="button" aria-label={layout.name} aria-describedby={`layout-summary-${layout.id}`}
                     className="grid cursor-pointer content-start gap-1 rounded-xl border border-border bg-card p-2 text-left hover:border-input disabled:cursor-default disabled:opacity-50 aria-pressed:border-primary aria-pressed:bg-muted aria-pressed:ring-1 aria-pressed:ring-primary"
-                    aria-pressed={order > 0} disabled={!order && selected.length >= limit}
-                    onClick={() => order ? remove(layout.id) : setSelected([...selected, layout])}
+                    aria-pressed={order > 0} disabled={busy || (!single && !order && selected.length >= limit)}
+                    onClick={() => single ? setSelected([layout]) : order ? remove(layout.id) : setSelected([...selected, layout])}
                   >
                     <SellingPointLayoutPreview layout={layout} />
                     <strong className="mt-1 flex items-center gap-1">
@@ -85,8 +88,9 @@ export function SellingPointLayoutModal({ selectedIds, maxCount, smartCapacity, 
           {smartCapacity !== undefined && (
             <p className="mb-2">指定版式后将切换为自定义配置，生成 {Math.max(maxCount, appliedCount)} 张卖点图。</p>
           )}
+          {single ? <p>按商品原图和当前卖点重新生成这一张，将调用生图模型。</p> : <>
           <p className="text-xs text-muted-foreground">每种版式生成 1 张，剩余卖点图 AI 补齐。</p>
-          <p className="mt-1 text-xs text-muted-foreground">优先匹配功能或细节，同类按选择顺序分配。</p>
+          <p className="mt-1 text-xs text-muted-foreground">优先匹配功能或细节，同类按选择顺序分配。</p></>}
           {selected.length ? (
             <>
               <ol aria-label="已选版式" className="my-3 grid gap-2">
@@ -97,30 +101,31 @@ export function SellingPointLayoutModal({ selectedIds, maxCount, smartCapacity, 
                       <strong className="block text-xs">{layout.name}</strong>
                       <small className="text-muted-foreground">{SELLING_POINT_LAYOUT_GROUPS[layout.group]}</small>
                     </div>
-                    <div className="flex">
+                    {!single && <div className="flex">
                       <Button type="button" variant="ghost" size="icon" className="size-7" disabled={!index}
                         aria-label={`上移 ${layout.name}`} onClick={() => move(index, -1)}><ArrowUp /></Button>
                       <Button type="button" variant="ghost" size="icon" className="size-7" disabled={index === selected.length - 1}
                         aria-label={`下移 ${layout.name}`} onClick={() => move(index, 1)}><ArrowDown /></Button>
                       <Button type="button" variant="ghost" size="icon" className="size-7"
                         aria-label={`移除 ${layout.name}`} onClick={() => remove(layout.id)}><X /></Button>
-                    </div>
+                    </div>}
                   </li>
                 ))}
               </ol>
-              <Button type="button" variant="outline" size="sm" onClick={() => setSelected([])}>清空</Button>
+              {!single && <Button type="button" variant="outline" size="sm" onClick={() => setSelected([])}>清空</Button>}
             </>
           ) : (
             <div className="grid gap-1 py-3 text-center text-muted-foreground">
               <strong>暂未选择版式</strong>
-              <small>卖点图将使用 AI 智能版式</small>
+              {!single && <small>卖点图将使用 AI 智能版式</small>}
             </div>
           )}
-          <p className="mt-3 rounded-lg border border-dashed border-input p-2 text-center" aria-live="polite">AI 补齐 {remaining} 张</p>
+          {!single && <p className="mt-3 rounded-lg border border-dashed border-input p-2 text-center" aria-live="polite">AI 补齐 {remaining} 张</p>}
         </section>
         <footer className="grid">
-          <Button type="button" size="lg" onClick={() => apply(selected.slice(0, limit).map(({ id }) => id))}>
-            应用 {appliedCount} 个版式
+          {error && <p className="mb-2 text-destructive" role="alert">{error}</p>}
+          <Button type="button" size="lg" disabled={busy || (single && (!selected.length || selected[0].id === selectedIds[0]))} onClick={() => apply(selected.slice(0, limit).map(({ id }) => id))}>
+            {single ? "确认换版式并生成" : `应用 ${appliedCount} 个版式`}
           </Button>
         </footer>
       </div>

@@ -18,6 +18,11 @@ export class MemoryCategoryPromptRepository implements CategoryPromptRepository 
     return { request, duplicate: false };
   }
 
+  async setRequestActive(id: string, active: boolean) {
+    const request = this.requests.get(id);
+    if (request?.status === "running") this.requests.set(id, { ...request, responseSummary: active ? { active } : null });
+  }
+
   async completeRequest(id: string, items: CategoryPromptItem[], responseSummary: Record<string, unknown>) {
     const current = this.requests.get(id);
     if (!current) throw new Error("INVALID_CATEGORY_PROMPT_REQUEST");

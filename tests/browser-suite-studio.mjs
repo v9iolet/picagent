@@ -105,6 +105,7 @@ async function offlineStudio(structureTemplate = "general-structure-plan-groups.
       find: async (code) => platforms.find((p) => p.code === code),
     },
     provider: {
+      supportsMultipleImages: true,
       async edit() {
         if (await shouldFail()) throw new Error("IMAGE_PROVIDER_FAILED");
         await new Promise((resolve) => setTimeout(resolve, 180));
@@ -173,8 +174,9 @@ async function offlineStudio(structureTemplate = "general-structure-plan-groups.
             sourceImageIds: input.inputImageIds,
             referenceImageIds: input.inputImageIds,
             factRefs: [],
-            allowsTextOverlay: "no",
-            textContent: [],
+            allowsTextOverlay: input.categoryCode === "feature_benefit" ? "yes" : "no",
+            textContent: input.categoryCode === "feature_benefit"
+              ? ["轻巧随行", "随身携带", "折叠插脚"].map(text => ({ text, source: "visible" })) : [],
             aspectRatio: "1:1",
             suggestedParams: {},
           })),
@@ -477,7 +479,7 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   const platformTip = page.getByRole("button", { name: "主图背景规范说明" });
   const qc = page.getByRole("checkbox", { name: "生图后视觉质检（异常自动纠偏 1 次）" });
   assert.equal(await qc.count(), 0);
-  // Exercise the retained opt-in QC result badges without exposing a paid action in the form.
+  // Legacy visualQc alone must never trigger inspection or a paid repair.
   let submittedQc;
   await page.route("**/api/suites/one-click-generate", route => {
     const body = route.request().postDataJSON();
@@ -544,7 +546,19 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   assert.equal(await cards.count(), 7);
   assert.equal(await cards.locator("img").count(), 7);
   await page.setViewportSize({ width: 1440, height: 900 });
-  assert.equal(await cards.getByText("已自动纠偏", { exact: true }).getAttribute("title"), "保持原接口位置");
+  assert.equal(mainChecks, 0);
+  const mainCard = cards.first();
+  await mainCard.getByRole("button", { name: "核对商品" }).click();
+  const repair = mainCard.getByRole("button", { name: "对照原图修复" });
+  assert.equal(await repair.getAttribute("title"), "保持原接口位置");
+  assert.equal(mainChecks, 1);
+  assert.equal(await cards.getByText("已自动纠偏", { exact: true }).count(), 0);
+  assert.equal(fixture.calls.filter(call => call.path.endsWith("/generation")).length, 0);
+  const repaired = page.waitForResponse(response => response.url().endsWith("/generation"));
+  await repair.click();
+  assert.deepEqual((await repaired).request().postDataJSON(), { redrawMode: "from_original", additionalPrompt: "保持原接口位置" });
+  await repair.waitFor({ state: "hidden" });
+  await cards.filter({ hasText: "对比图" }).getByRole("button", { name: "核对商品" }).click();
   const warning = cards.filter({ hasText: "接口错位" });
   await warning.getByText("可点「重绘」调整", { exact: true }).waitFor();
   assert.ok(await warning.getByRole("button", { name: "重绘", exact: true }).isEnabled());
@@ -586,7 +600,7 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   await page.waitForTimeout(3200);
   assert.equal(statePolls(), afterCompletion, "终态后不得继续轮询");
   const first = cards.first();
-  assert.deepEqual(await first.getByRole("group", { name: "图片操作" }).getByRole("button").allTextContents(), ["下载", "重绘", "图片编辑", "商品还原", "AI 改字", "删除"]);
+  assert.deepEqual(await first.getByRole("group", { name: "图片操作" }).getByRole("button").allTextContents(), ["下载", "重绘", "图片编辑", "商品还原", "AI 改字", "删除", "核对商品"]);
   await first.getByRole("button", { name: "图片编辑" }).click();
   const dialog = page.getByRole("dialog", { name: "图片编辑器" });
   await dialog.waitFor();
@@ -763,6 +777,107 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   assert.deepEqual(fixture.calls.find((x) => x.method === "PATCH" && x.path.endsWith("/preferences")).body, {
     video: { channelId: "demo", modelId: "offline-image" },
   });
+});
+
+test("1440×900 单卡换版式、秒改文案和按需核对，其他卡仍可操作", async t => {
+  let renders = 0, audits = 0;
+  const fixture = await offlineStudio(undefined, () => { renders++; return false; }, async input => {
+    audits++;
+    assert.equal(input.referenceImages.length, 1);
+    return { issues: [] };
+  });
+  t.after(fixture.close);
+  const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+  page.setDefaultTimeout(15000);
+  const button = (name, scope = page) => scope.getByRole("button", { name, exact: true });
+  const visible = async locator => {
+    await locator.scrollIntoViewIfNeeded();
+    assert.ok(await locator.evaluate(node => {
+      const r = node.getBoundingClientRect();
+      return r.x >= 0 && r.y >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
+        node.scrollWidth <= node.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth &&
+        node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }), String(locator));
+  };
+  await page.goto(fixture.url + "create/suite");
+  await page.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
+  await page.waitForURL(/\/create\/suite\/[^/]+$/);
+  await selectSetting(page, "平台", "Amazon");
+  await button("预览 / 指定卖点图版式").click();
+  await button("居中撞色大标题").click();
+  await visible(button("应用 1 个版式"));
+  await button("应用 1 个版式").click();
+  await page.route("**/api/suites/one-click-generate", route => {
+    const body = route.request().postDataJSON();
+    body.config.layoutRenderMode = "layered_composite";
+    return route.continue({ postData: JSON.stringify(body) });
+  });
+  const submit = button("一键生成套图（必出 6 张，另最多 1 张）");
+  await visible(submit);
+  await submit.click();
+  await page.locator('[data-status="completed"]').first().waitFor();
+  const cards = page.locator("[data-result-card]");
+  const card = cards.filter({ hasText: "卖点图 · 功能" }).first();
+  await card.getByText("版式：居中撞色大标题").waitFor();
+  const change = button("换版式", card);
+  await visible(change);
+  await change.click();
+  const layout = page.getByRole("dialog", { name: "换版式" });
+  const gallery = layout.getByRole("group", { name: "内置版式" });
+  assert.equal(await gallery.locator("img").count(), 15);
+  await visible(gallery);
+  await button("氛围大图＋底部三图标", gallery).click();
+  assert.equal(await gallery.locator('[aria-pressed=true]').count(), 1);
+  const apply = button("确认换版式并生成", layout);
+  await visible(apply);
+  await apply.click();
+  await layout.waitFor({ state: "hidden" });
+  assert.ok(await change.isDisabled());
+  assert.equal(await card.getAttribute("aria-busy"), "true");
+  await card.getByText("正在更新这张图…", { exact: true }).waitFor();
+  assert.ok(await button("重绘", cards.first()).isEnabled());
+  await card.getByText("版式：氛围大图＋底部三图标").waitFor();
+  const edit = button("秒改文案", card);
+  await edit.and(page.locator("button:enabled")).waitFor();
+  await visible(edit);
+  assert.equal(await card.getAttribute("aria-busy"), "false");
+  assert.ok(await button("AI 改字", card).isEnabled());
+  const before = await card.locator("img").getAttribute("src");
+  const count = renders;
+  await edit.click();
+  const copy = page.getByRole("dialog", { name: "秒改文案" });
+  await copy.getByLabel("主标题").fill("收纳方便");
+  await copy.getByLabel("副标题").fill("");
+  while (await button("添加卖点", copy).isEnabled()) {
+    await button("添加卖点", copy).click();
+    await copy.getByPlaceholder("卖点", { exact: true }).last().fill("轻巧");
+  }
+  await copy.getByLabel("卖点 1", { exact: true }).fill("折叠");
+  const save = button("保存文案", copy);
+  await visible(save);
+  await save.click();
+  await copy.waitFor({ state: "hidden" });
+  await card.locator("img").evaluate(image => image.decode());
+  assert.notEqual(await card.locator("img").getAttribute("src"), before);
+  const body = fixture.calls.find(call => call.path.endsWith("/recomposite-text")).body;
+  assert.equal(body.subheadline, null);
+  assert.equal(body.items.length, 3);
+  assert.equal(body.headline, "收纳方便");
+  assert.equal(renders, count);
+  assert.equal(audits, 0);
+  const audit = button("核对商品", card);
+  await visible(audit);
+  await audit.click();
+  await card.getByText("未发现明显结构问题").waitFor();
+  assert.equal(audits, 1);
+  assert.equal(renders, count);
+  assert.ok(await cards.evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth)));
+  assert.deepEqual(errors, []);
 });
 
 test("1440×900 帮写、国内零主图、补图克隆和成品交付无遮挡", async t => {

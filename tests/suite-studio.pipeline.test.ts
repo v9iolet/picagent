@@ -1663,8 +1663,9 @@ test("中间辅助图丢失时，后续有效图片按实际顺序重新编号",
   await waitPipeline(f.app, f.suite.id, ["completed"]);
   const { request, attempt } = await generatedShot(f);
   for (const [category, indexes] of [["main", [0]], ["lifestyle_use", [0, 2]]] as const) {
-    const inspection = inspections.find(input => input.categoryCode === category)!;
     const shot = await generatedShot(f, category);
+    await auditCurrent(f, shot.task.id);
+    const inspection = inspections.find(input => input.categoryCode === category)!;
     assert.equal(inspection.referenceImages.length, indexes.length);
     assert.deepEqual(inspection.productTopology, shot.attempt.contextSnapshot.productTopology);
     assert.deepEqual(inspection.productTopology?.imageRoles.map(role => role.imageId), indexes.map(i => f.imageIds[i]));
@@ -1679,18 +1680,27 @@ test("中间辅助图丢失时，后续有效图片按实际顺序重新编号",
   assert.equal(refs[1].objectKey, `suites/${f.suite.id}/inputs/${f.imageIds[2]}/original`);
 });
 
+async function auditCurrent(f: Awaited<ReturnType<typeof pipelineFixture>>, taskId: string) {
+  const result = await f.app.request("POST", `/api/tasks/${taskId}/visual-audit`, { body: {} });
+  assert.equal(result.status, 202, JSON.stringify(result.body));
+  await eventually(async () => {
+    const [current] = (await f.taskRepository.listTaskVersions(taskId)).versions;
+    return !!current.contextSnapshot.visualQc && !current.contextSnapshot.visualAuditPending;
+  });
+}
+
 const cableQc = {
   schemaVersion: "visual-qc-v1", verdict: "repair", repairDirective: "只保留原出线口的一根线",
   issues: [{ kind: "extra_cable", severity: "severe", description: "多出第二根线" }],
 };
 
-test("视觉质检只用原始多角度输入纠偏，版本与任务同时记入快照，人工重绘清空质检", async t => {
+test("视觉核对只提示，用户点选修复后仅用原始多角度输入纠偏，人工重绘清空质检", async t => {
   const inspections: VisualQcLlmInput[] = [];
   const faulty = await sharp({ create: { width: 20, height: 20, channels: 3, background: "red" } }).png().toBuffer();
   const f = await pipelineFixture({
     imageCount: 2, multiReference: true, cable: true,
     async providerEdit(_, result, request) {
-      return request.images?.length === 2 && !request.requestId.endsWith("-repair") ? { ...result, bytes: faulty } : result;
+      return request.images?.length === 2 && !request.prompt.includes("拓扑纠偏修正") ? { ...result, bytes: faulty } : result;
     },
     async inspectGeneratedImage(input) {
       if (input.categoryCode === "main") return { issues: [] };
@@ -1699,11 +1709,26 @@ test("视觉质检只用原始多角度输入纠偏，版本与任务同时记�
     },
   });
   t.after(() => f.app.dispose());
-  await start(f.app, f.suite.id, "qc", { ...sceneCards, visualQc: true });
+  await start(f.app, f.suite.id, "qc", { ...sceneCards, visualAuditMode: "high_risk", maxAuditCount: 1 });
   await waitPipeline(f.app, f.suite.id, ["completed"]);
   const { task: { id: taskId }, attempt, version, request } = await generatedShot(f);
   const state = async () => (await f.app.request("GET", `/api/suites/${f.suite.id}/studio-state`)).body.data;
-  const repair = f.imageRequests.find(row => row.requestId === `${attempt.id}-repair`)!;
+  const scene = async () => (await state()).cards.find((row: { parentTaskId: string }) => row.parentTaskId === taskId);
+  await eventually(async () => (await scene()).visualQc?.status === "warning");
+  assert.equal(f.imageRequests.length, 2);
+  assert.equal(inspections.length, 1);
+  const card = await scene();
+  assert.equal(card.visualQc.repairDirective, cableQc.repairDirective);
+  assert.deepEqual(card.visualQc, (await f.taskRepository.listTaskVersions(taskId)).versions[0].contextSnapshot.visualQc);
+  const repairJob = await f.app.request("POST", `/api/tasks/${taskId}/generate`, {
+    headers: { "idempotency-key": "explicit-repair" },
+    body: { redrawMode: "from_original", additionalPrompt: "【拓扑纠偏修正】" + card.visualQc.repairDirective },
+  });
+  assert.equal(repairJob.status, 202);
+  await eventually(async () => (await f.taskRepository.getBatch(repairJob.body.data.batchId))?.status === "completed");
+  const repair = f.imageRequests.at(-1)!;
+  assert.equal((await scene()).visualQc, null);
+  await auditCurrent(f, taskId);
   assert.equal(f.imageRequests.length, 3);
   assert.equal(inspections.length, 2);
   assert.deepEqual(inspections[0].productTopology?.structuralAnchors, ["接口在背面", "充电线连接手机"]);
@@ -1713,18 +1738,19 @@ test("视觉质检只用原始多角度输入纠偏，版本与任务同时记�
   assert.deepEqual(repair.images, request.images);
   assert.ok(repair.images?.every(image => !image.bytes.equals(faulty)));
   assert.match(repair.prompt, /【拓扑纠偏修正】/);
-  assert.equal(version.width, 16);
+  assert.equal(version.width, 20);
+  const [repaired] = (await f.taskRepository.listTaskVersions(taskId)).versions;
+  assert.equal(repaired.width, 16);
   assert.equal(attempt.contextSnapshot.visualQcEnabled, true);
-  assert.deepEqual(attempt.contextSnapshot, version.contextSnapshot);
+  assert.equal(attempt.contextSnapshot.visualQc, undefined);
   assert.deepEqual(attempt.promptSnapshot, version.promptSnapshot);
   assert.equal(version.promptSnapshot.providerPrompt, request.prompt);
-  assert.equal(version.promptSnapshot.repairedProviderPrompt, repair.prompt);
-  const scene = async () => (await state()).cards.find((row: { parentTaskId: string }) => row.parentTaskId === taskId);
-  const card = await scene();
-  assert.equal(card.visualQc.status, "repaired");
-  assert.deepEqual(card.visualQc, version.contextSnapshot.visualQc);
+  assert.equal(repaired.promptSnapshot.providerPrompt, repair.prompt);
+  assert.equal(repaired.promptSnapshot.redrawMode, "from_original");
+  assert.equal((await scene()).visualQc.status, "passed");
+  assert.deepEqual((await scene()).visualQc, repaired.contextSnapshot.visualQc);
   const redraw = await f.app.request("POST", `/api/suite-tasks/${taskId}/generation`, {
-    headers: { "idempotency-key": "qc-edit" }, body: { editSourceVersionId: version.id, additionalPrompt: "增加亮度" },
+    headers: { "idempotency-key": "qc-edit" }, body: { editSourceVersionId: repaired.id, additionalPrompt: "增加亮度" },
   });
   assert.equal(redraw.status, 202);
   await eventually(async () => (await f.taskRepository.getBatch(redraw.body.data.batchId))?.status === "completed");
@@ -1756,6 +1782,31 @@ for (const disabled of ["default", "config", "env"]) {
   });
 }
 
+test("高风险镜头只有旧开关、无额度、零额度或关闭自动核对时不检查", async t => {
+  for (const config of [
+    { visualQc: true },
+    { visualAuditMode: "high_risk" },
+    { visualAuditMode: "high_risk", maxAuditCount: 0 },
+    { visualAuditMode: "off", maxAuditCount: 2 },
+  ]) {
+    let checks = 0;
+    const f = await pipelineFixture({
+      multiReference: true, imageCount: 2, cable: true,
+      async inspectGeneratedImage() { checks++; return cableQc; },
+    });
+    t.after(() => f.app.dispose());
+    await start(f.app, f.suite.id, "no-budget", { ...sceneCards, ...config });
+    const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
+    for (const taskId of run.taskIds) {
+      const [version] = (await f.taskRepository.listTaskVersions(taskId)).versions;
+      assert.equal(version.contextSnapshot.visualQcEnabled, false);
+      assert.equal(version.contextSnapshot.visualAuditPending, undefined);
+    }
+    assert.equal(checks, 0);
+    assert.equal(f.providerCallCount(), 2);
+  }
+});
+
 for (const failure of ["timeout", "invalid-image"]) {
   test(`纠偏重绘异常（${failure}）时完成套图并保留首图`, async t => {
     let checks = 0;
@@ -1770,15 +1821,24 @@ for (const failure of ["timeout", "invalid-image"]) {
     t.after(() => f.app.dispose());
     await start(f.app, f.suite.id, "fallback", { ...oneCard, visualQc: true });
     const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
-    const { attempts: [attempt], versions: [version] } = await f.taskRepository.listTaskVersions(run.taskIds[0]);
+    await auditCurrent(f, run.taskIds[0]);
+    assert.equal(f.providerCallCount(), 1);
+    const repair = await f.app.request("POST", `/api/tasks/${run.taskIds[0]}/generate`, {
+      headers: { "idempotency-key": failure }, body: { redrawMode: "from_original", additionalPrompt: cableQc.repairDirective },
+    });
+    assert.equal(repair.status, 202);
+    await eventually(async () => (await f.taskRepository.getBatch(repair.body.data.batchId))?.status === "failed");
+    const { attempts: [attempt, failed], versions: [version] } = await f.taskRepository.listTaskVersions(run.taskIds[0]);
     assert.equal(f.providerCallCount(), 2);
+    assert.equal(failed.errorCode, failure === "timeout" ? "TASK_IMAGE_PROVIDER_TIMEOUT" : "INVALID_GENERATED_IMAGE");
     assert.equal(attempt.status, "succeeded");
     assert.equal(version.width, 16);
     assert.equal(version.promptSnapshot.repairedProviderPrompt, undefined);
     const state = await f.app.request("GET", `/api/suites/${f.suite.id}/studio-state`);
     assert.equal(state.body.data.cards[0].visualQc.status, "warning");
     assert.deepEqual(state.body.data.cards[0].visualQc.finalIssues, cableQc.issues);
-    assert.equal(state.body.data.cards[0].visualQc.skippedReason, failure === "timeout" ? "redraw_failed" : "invalid_redraw");
+    assert.equal(state.body.data.cards[0].taskStatus, "failed");
+    assert.equal(state.body.data.cards[0].versionId, version.id);
   });
 }
 
@@ -1883,7 +1943,9 @@ test("严重缺陷没有指令、复检失败或持平时，交付首图并保�
     await start(f.app, f.suite.id, scenario, { ...oneCard, visualQc: true });
     const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
     const { versions: [version] } = await f.taskRepository.listTaskVersions(run.taskIds[0]);
-    assert.equal(f.providerCallCount(), scenario === "no_directive" ? 1 : 2);
+    await auditCurrent(f, run.taskIds[0]);
+    assert.equal(f.providerCallCount(), 1);
+    assert.equal(checks, 1);
     assert.equal(version.width, 16);
     assert.equal(version.promptSnapshot.repairedProviderPrompt, undefined);
     const state = await f.app.request("GET", `/api/suites/${f.suite.id}/studio-state`);
@@ -1891,6 +1953,92 @@ test("严重缺陷没有指令、复检失败或持平时，交付首图并保�
     assert.equal(qc.status, "warning");
     assert.equal(qc.repaired, false);
     assert.deepEqual(qc.finalIssues, cableQc.issues);
-    if (scenario === "recheck_failed") assert.equal(qc.skippedReason, "recheck_failed");
+    if (scenario === "no_directive") assert.equal(qc.repairDirective, undefined);
+    else {
+      assert.equal(qc.repairDirective, cableQc.repairDirective);
+      await auditCurrent(f, run.taskIds[0]);
+      const next = (await f.app.request("GET", `/api/suites/${f.suite.id}/studio-state`)).body.data.cards[0];
+      assert.equal(next.versionId, version.id);
+      assert.equal(next.visualQc.status, "warning");
+      assert.deepEqual(next.visualQc.finalIssues, cableQc.issues);
+      if (scenario === "recheck_failed") assert.equal(next.visualQc.skippedReason, "inspection_failed");
+      assert.equal(f.providerCallCount(), 1);
+    }
   }
+});
+
+test("四类提示词最多并行两类，进度排除排队项，重试只补失败类", async t => {
+  const gates = Array.from({ length: 4 }, () => Promise.withResolvers<void>());
+  let active = 0, peak = 0;
+  const seen: string[] = [];
+  const f = await pipelineFixture({
+    materialCount: 1,
+    async beforeCategory(call, input) {
+      seen.push(input.categoryCode);
+      peak = Math.max(++active, peak);
+      await gates[call - 1]?.promise;
+      active--;
+      if (call === 3) throw Error("BAD_RESPONSE");
+    },
+  });
+  t.after(() => { for (const gate of gates) gate.resolve(); return f.app.dispose(); });
+  const state = async () => (await f.app.request("GET", `/api/suites/${f.suite.id}/studio-state`)).body.data;
+  await start(f.app, f.suite.id, "concurrent", { ...sceneCards, counts: { ...sceneCards.counts, selling_points: 2 } });
+  await eventually(async () => seen.length >= 2);
+  assert.deepEqual((await state()).planning.categoryProgress, {
+    total: 4, completed: 0, failed: 0, activeCategories: seen.slice(0, 2),
+  });
+  gates[0].resolve();
+  await eventually(async () => seen.length >= 3);
+  assert.deepEqual((await state()).planning.categoryProgress, {
+    total: 4, completed: 1, failed: 0, activeCategories: seen.slice(1, 3),
+  });
+  gates[1].resolve();
+  await eventually(async () => seen.length >= 4);
+  assert.equal((await state()).planning.categoryProgress.completed, 2);
+  gates[2].resolve();
+  gates[3].resolve();
+  await waitPipeline(f.app, f.suite.id, ["failed"]);
+  assert.deepEqual((await state()).planning.categoryProgress, { total: 4, completed: 3, failed: 1, activeCategories: [] });
+  assert.equal((await resume(f.app, f.suite.id, "retry_failed", "retry-category")).status, 202);
+  const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
+  assert.deepEqual((await state()).planning.categoryProgress, { total: 4, completed: 4, failed: 0, activeCategories: [] });
+  assert.equal(peak, 2);
+  assert.equal(seen.length, 5);
+  assert.equal(seen[4], seen[2]);
+  const requests = await f.categoryPromptRepository.listRequests(run.structureSnapshotId);
+  assert.equal(new Set(requests.map(row => row.idempotencyKey)).size, 5);
+});
+
+test("高风险预算按批次限制，核对未返回时可交付、人工重绘，迟到结果不能写入任一版本", async t => {
+  const gate = Promise.withResolvers<void>();
+  let checks = 0;
+  const f = await pipelineFixture({
+    multiReference: true, imageCount: 2, cable: true,
+    async inspectGeneratedImage() { checks++; await gate.promise; return cableQc; },
+  });
+  t.after(() => { gate.resolve(); return f.app.dispose(); });
+  await start(f.app, f.suite.id, "risk", {
+    ...sceneCards, counts: { ...sceneCards.counts, lifestyle: 3 }, visualAuditMode: "high_risk", maxAuditCount: 1,
+  });
+  await waitPipeline(f.app, f.suite.id, ["completed"]);
+  await eventually(async () => checks > 0);
+  const { cards } = (await f.app.request("GET", `/api/suites/${f.suite.id}/studio-state`)).body.data;
+  assert.equal(cards.filter(card => card.visualAuditPending).length, 1);
+  const target = cards.find(card => card.visualAuditPending);
+  assert.ok(target.previewUrl);
+  assert.equal(target.categoryCode, "lifestyle_use");
+  const id = target.parentTaskId;
+  const result = await f.app.request("POST", `/api/tasks/${id}/generate`, {
+    headers: { "idempotency-key": "override" }, body: { redrawMode: "from_original" },
+  });
+  await eventually(async () => (await f.taskRepository.getBatch(result.body.data.batchId))?.status === "completed");
+  gate.resolve();
+  await f.app.dispose();
+  const { versions } = await f.taskRepository.listTaskVersions(id);
+  assert.equal(versions.length, 2);
+  assert.equal(versions[0].isCurrent, true);
+  assert.ok(versions.every(v => !v.contextSnapshot.visualQc && !v.contextSnapshot.visualAuditPending));
+  assert.equal(checks, 1);
+  assert.equal(f.providerCallCount(), 5);
 });

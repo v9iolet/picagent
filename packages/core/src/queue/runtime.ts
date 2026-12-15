@@ -125,6 +125,10 @@ export class QueueExecutor {
     this.handlers.set(key, handler);
   }
 
+  assertRegistered(queue: QueueName, name: string) {
+    if (!this.handlers.has(queue + "/" + name)) throw new Error("Unknown queue handler: " + queue + "/" + name);
+  }
+
   async execute(job: QueueJob, number: number, limit = attempts) {
     const { queue, name, data } = job;
     if ((isWorkspaceContextEnforced() || this.options.enforceWorkspaceContext) && !identifier(data?.ownerUserId)) {

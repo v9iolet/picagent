@@ -81,7 +81,7 @@ export function createStudioServices(deps: StudioDependencies, role: "api" | "wo
   const { loadSuiteImageEditChildren, clearReplicaCardFinalLocks } = createTaskLineage(deps);
   const baseGeneration = createBaseGeneration(deps, jobs, resolveImage);
   const planGeneration = createPlanGeneration(deps, jobs, categoryPromptRepository, resolveVision, planning);
-  const { createTaskBatch, generateImages } = createTaskGeneration(deps, {
+  const { createTaskBatch, generateImages, audits } = createTaskGeneration(deps, {
     jobs,
     resolveImage, resolveVision, pipelineRepository, replicaRepository, reverseRepository, clearReplicaCardFinalLocks,
   });
@@ -149,7 +149,7 @@ export function createStudioServices(deps: StudioDependencies, role: "api" | "wo
     deps, viral, viralVideoRepository, pipeline, replicaPipeline, aplusPlanning, aplusGeneration, aplusResults,
     queue, enqueueReverse, planGeneration, baseGeneration, listing, productCards, productCardRepository, productOnboarding, resolveImage, resolveVision,
     categoryPromptRepository, reverseRepository, pipelineRepository, listingRepository,
-    loadSuiteImageEditChildren, createTaskBatch, ...planning,
+    loadSuiteImageEditChildren, createTaskBatch, audits, ...planning,
   };
 }
 

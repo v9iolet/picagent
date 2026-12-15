@@ -28,6 +28,7 @@ export function registerTaskRoutes(app: FastifyInstance, {
   deps,
   loadSuiteImageEditChildren,
   createTaskBatch,
+  audits,
   planGeneration,
 }: StudioServices) {
   const previewTaskVersion = async (taskId: string, versionId: string, delivery = false) => {
@@ -227,19 +228,43 @@ export function registerTaskRoutes(app: FastifyInstance, {
     catch (error) { return fail(error instanceof Error ? error.message : "TASK_INVALID_SOURCE", 409); }
   }));
 
-  const layoutTask = async (id: string) => {
+  const suitePlanTask = async (id: string) => {
     const task = await deps.taskRepository?.getTask(id);
     if (!task || task.status === "archived" || task.originKind !== "suite_plan") return null;
     const suite = await deps.repository.getSuite(task.suiteId);
     return suite?.origin === "suite_studio" ? task : null;
   };
+  const audit = input(schemas.taskVisualAuditSchema.optional());
+  app.post("/api/tasks/:taskId/visual-audit", {
+    ...audit,
+    async preValidation(request) {
+      if (request.body === undefined) request.body = {};
+    },
+    schema: { ...audit.schema, params: schemas.taskParamsSchema, response: { 202: envelope(schemas.taskVisualAuditResultSchema) } },
+  }, respond(async ({ params, body }) => {
+    if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
+    const task = await suitePlanTask(params.taskId);
+    if (!task) return fail("INVALID_SUITE_TASK", 404);
+    const { versionId } = schemas.taskVisualAuditSchema.parse(body ?? {});
+    const { versions } = await deps.taskRepository.listTaskVersions(task.id);
+    const current = versions.find(version => version.isCurrent);
+    if (versionId && current?.id !== versionId) return fail("INVALID_TASK_VERSION", 404);
+    if (!current || current.isFinal) return fail("TASK_CURRENT_VERSION_NOT_FOUND", 409);
+    try {
+      if (!await audits.request(task, current)) return fail("TASK_CURRENT_VERSION_NOT_FOUND", 409);
+      return ok({ taskId: task.id, versionId: current.id, status: "pending" }, 202);
+    } catch {
+      return fail("PIPELINE_INTERRUPTED", 503);
+    }
+  }));
+
   const relayout = keyed(schemas.taskRelayoutSchema);
   app.post("/api/tasks/:taskId/relayout", {
     ...relayout,
     schema: { ...relayout.schema, params: schemas.taskParamsSchema, response: { 202: envelope(schemas.taskRelayoutResultSchema) } },
   }, respondKeyed(async ({ params, body, idempotencyKey }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
-    const task = await layoutTask(params.taskId);
+    const task = await suitePlanTask(params.taskId);
     if (!task) return fail("INVALID_SUITE_TASK", 404);
     if (task.imageType !== "detail" || (task.categoryCode && !["feature_benefit", "material_detail"].includes(task.categoryCode)))
       return fail("TASK_INVALID_SOURCE", 409);
@@ -261,7 +286,7 @@ export function registerTaskRoutes(app: FastifyInstance, {
     schema: { ...recomposite.schema, params: schemas.taskParamsSchema, response: { 200: envelope(schemas.taskRecompositeResultSchema) } },
   }, respond(async ({ params, body }) => {
     if (!deps.taskRepository) return fail("TASK_REPOSITORY_NOT_CONFIGURED", 503);
-    const task = await layoutTask(params.taskId);
+    const task = await suitePlanTask(params.taskId);
     if (!task) return fail("INVALID_SUITE_TASK", 404);
     try {
       const version = await recompositeTaskText(deps, task, schemas.taskRecompositeTextSchema.parse(body));

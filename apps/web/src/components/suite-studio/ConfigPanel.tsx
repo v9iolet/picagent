@@ -85,8 +85,8 @@ export function ConfigPanel({
   const countLabel = c.mode === "smart" ? `最多 ${count} 张`
     : c.counts.other ? `必出 ${count - c.counts.other} 张，另最多 ${c.counts.other} 张` : `${count} 张`;
   return (
-    <aside className="flex min-h-0 min-w-0 flex-col border-0 border-r border-solid border-border bg-card [&_h2]:text-sm [&_section]:grid [&_section]:gap-2 [&_small]:text-xs [&_small]:text-muted-foreground" aria-label="套图配置">
-      <fieldset className="m-0 flex min-h-0 min-w-0 flex-1 flex-col gap-3.5 border-0 p-4 lg:overflow-y-auto [&>section]:shrink-0" disabled={busy}>
+    <aside className="flex lg:min-h-0 min-w-0 flex-col border-0 border-r border-solid border-border bg-card [&_h2]:text-sm [&_section]:grid [&_section]:gap-2 [&_small]:text-xs [&_small]:text-muted-foreground" aria-label="套图配置">
+      <fieldset className="m-0 flex lg:min-h-0 min-w-0 lg:flex-1 flex-col gap-3.5 border-0 p-4 lg:overflow-y-auto [&>section]:shrink-0" disabled={busy}>
         <h1 className="text-lg">商品套图</h1>
         {!guest && <MissingModelNotice required={["vision", "image"]} />}
         <StudioProductImageUpload reorder={reorder} images={images} busy={busy} historical={historical} upload={upload} onUploadError={onUploadError} remove={remove} />

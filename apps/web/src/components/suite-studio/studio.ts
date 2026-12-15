@@ -135,11 +135,16 @@ export interface StudioState {
   inputImages: ApiImage[];
   cards: Array<ResolvedDeliverySlot & {
     originKind?: string;
+    categoryCode?: string;
+    canAudit?: boolean;
+    visualAuditPending?: boolean;
+    layeredDesign?: import("@picagent/shared/creation-schemas").TaskRecompositeText | null;
     sellingPointLayoutId?: string;
     sellingPointLayoutName?: string;
     sellingPointLayoutVersion?: number;
     visualQc?: VisualQcSummary | null; taskStatus?: ApiTaskStatus; errorCode: string | null; errorMessage: string | null }>;
   planning: {
+    categoryProgress?: { total: number; completed: number; failed: number; activeCategories: string[] };
     snapshot: ApiPlanSnapshot | null;
     notGeneratedReasons: { category: string; reasons: string[] }[];
   };

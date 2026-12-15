@@ -18,6 +18,8 @@ import { errorMessages, fail } from "./api-errors.js";
 import { ok, asRecord, dataOf, now, type AppResponse } from "./api-response.js";
 import type { ListingRepository } from "./listing-copy.js";
 import { aplusPlanningView, publicAplusRun, readAplusRunConfig } from "./aplus/aplus-plan.js";
+import type { LayeredDesign } from "./services/suite-layered-compositor.js";
+import { pendingVisualAudit } from "./services/visual-qc.js";
 import { readVisualQcSummary } from "@picagent/shared/visual-qc";
 import { resolvePublishedProductCardSnapshot } from "./product-cards-api.js";
 import { buildReplicaReferencePreviewUrl } from "./replica/replica-pipeline.js";
@@ -824,6 +826,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
             const latest = task.attempts.at(-1);
             const version = suite.origin === "suite_studio" && !card.isEditedDerived
               ? task.versions.find(version => version.id === card.versionId) : undefined;
+            const design = version?.isCurrent ? version.contextSnapshot.layeredDesign as LayeredDesign | undefined : undefined;
             const { sellingPointLayoutId, sellingPointLayoutVersion } = version?.promptSnapshot ?? task.generationParams;
             const layout = SELLING_POINT_LAYOUTS.find(entry => entry.id === sellingPointLayoutId);
             return {
@@ -831,6 +834,10 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
               ...(layout && typeof sellingPointLayoutVersion === "number" && {
                 sellingPointLayoutId: layout.id, sellingPointLayoutName: layout.name, sellingPointLayoutVersion,
               }),
+              categoryCode: task.categoryCode,
+              layeredDesign: design ? { headline: design.headline, subheadline: design.subheadline, items: design.items } : null,
+              canAudit: !!version?.isCurrent && !version.isFinal && task.originKind === "suite_plan",
+              visualAuditPending: !!version && !!pendingVisualAudit(version),
               visualQc: readVisualQcSummary(version?.contextSnapshot.visualQc),
               errorCode: latest?.status === "failed" ? latest.errorCode : null,
               errorMessage: latest?.status === "failed" ? latest.errorMessage : null,
@@ -877,6 +884,23 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
             .filter((item) => otherCodes.has(item.category) && item.count > 0)
             .reduce((sum, item) => sum + item.count, 0)
         : 0;
+    // Materialized plans already contain the frozen category results. Avoid
+    // loading every prompt and reference again while the images are polling.
+    const frozen = snapshot?.categoryOutputs && Object.keys(snapshot.categoryOutputs).length
+      ? Object.values(snapshot.categoryOutputs) : undefined;
+    const sourceId = snapshot?.requestSummary.sourceSnapshotId ?? snapshot?.id;
+    const live = suite.origin === "suite_studio" && !frozen && typeof sourceId === "string"
+      ? await deps.categoryPromptRepository.listRequests(sourceId) : [];
+    const latest = new Map(live.filter(request => request.suiteId === suite.id)
+      .map(request => [request.categoryCode, request]));
+    const rows = frozen ?? [...latest.values()];
+    const categoryProgress = {
+      total: snapshot?.structure && isStructurePlanV2(snapshot.structure)
+        ? [snapshot.structure.mainAllocation, ...snapshot.structure.categoryAllocations].filter(item => item.count > 0).length : 0,
+      completed: rows.filter(row => row.status === "succeeded").length,
+      failed: rows.filter(row => row.status === "failed").length,
+      activeCategories: [...latest.values()].filter(row => row.status === "running" && row.responseSummary?.active).map(row => row.categoryCode),
+    };
     const planning =
       snapshot?.structure && isStructurePlanV2(snapshot.structure)
         ? {
@@ -898,7 +922,7 @@ export function createSuitePipeline(deps: SuitePipelineDependencies) {
       pipeline: isAplus ? publicAplusRun(pipeline) : pipeline,
       listingCopy,
       inputImages,
-      planning,
+      planning: suite.origin === "suite_studio" ? { ...planning, categoryProgress } : planning,
       cards,
       progress: { total, completed: done, percent: total ? Math.round((done / total) * 100) : 0 },
       batches,

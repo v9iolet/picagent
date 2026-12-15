@@ -38,6 +38,13 @@ export class PostgresCategoryPromptRepository implements CategoryPromptRepositor
     }
   }
 
+  async setRequestActive(id: string, active: boolean) {
+    await this.pool.query(
+      "UPDATE suite_workbench.plan_category_requests SET response_summary_json=$2 WHERE id=$1 AND status='running'",
+      [id, active ? { active } : null],
+    );
+  }
+
   async completeRequest(id: string, items: CategoryPromptItem[], responseSummary: Record<string, unknown>) {
     const result = await this.pool.query<CategoryPromptRequest>(
       `UPDATE suite_workbench.plan_category_requests SET status='succeeded',output_items_json=$2,response_summary_json=$3,completed_at=now() WHERE id=$1 AND status='running' RETURNING ${columns}`,
