@@ -28,6 +28,7 @@ export function AppShell({
   statusText = "实时已同步",
   statusTone = "pass",
   fullHeight = false,
+  inlineModelNotice = false,
   className = "",
   children,
 }: {
@@ -39,6 +40,7 @@ export function AppShell({
   statusText?: string;
   statusTone?: "pass" | "running" | "error";
   fullHeight?: boolean;
+  inlineModelNotice?: boolean;
   className?: string;
   children: ReactNode;
 }) {
@@ -111,7 +113,7 @@ export function AppShell({
         ))}
       </aside>
       <div className={cn("ml-(--pa-rail-w) min-h-screen min-w-0 pt-(--pa-topbar-h)", fullHeight && "flex h-dvh min-h-0 flex-col overflow-hidden")}>
-        {auth?.authEnabled && auth.authenticated && (activeNav === "home" || activeNav === "create") &&
+        {auth?.authEnabled && auth.authenticated && !inlineModelNotice && (activeNav === "home" || activeNav === "create") &&
           <MissingModelNotice required={activeNav === "home" ? ["vision"]
             : pathname.startsWith("/create/viral-video") ? ["vision", "video"] : ["vision", "image"]} />}
         {children}

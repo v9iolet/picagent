@@ -5,7 +5,9 @@ import { Textarea } from "../shadcn/textarea";
 import { Badge } from "../shadcn/badge";
 import { useGuestPreview } from "../GuestPreviewEmptyState";
 import { type OriginalPreview } from "../../hooks/usePendingOriginals";
-import { ResolutionCostNote } from "../ResolutionCostNote";
+import { MissingModelNotice } from "../../pages/shared";
+import { SuiteOptions } from "./SuiteOptions";
+import { Sparkles, Undo2 } from "lucide-react";
 import { Fragment, useId, useRef, useState } from "react";
 import type { ApiPlatformProfile } from "../../api/client";
 import type { ImageOptions } from "@picagent/shared/model-settings";
@@ -14,9 +16,7 @@ import {
   SUITE_IMAGE_LIMITS,
   type SuiteCategoryGroupCode,
 } from "@picagent/shared/suite-categories";
-import { SUPPORTED_OUTPUT_LANGUAGES } from "@picagent/shared/workbench-delivery";
 import { requiresPureWhiteMainImage } from "@picagent/shared/platform-main-background";
-import { VISUAL_STYLES } from "@picagent/shared/selling-point-layouts";
 import { ProductCardPickerModal, ProductCardTrigger } from "../product-card-picker/ProductCardPickerModal";
 import { SelectedProductCardBar } from "../product-card-picker/SelectedProductCardBar";
 import { toSelectedProductCardSummary } from "../product-card-picker/types";
@@ -43,7 +43,9 @@ interface Props {
   images: OriginalPreview[];
   reorder?: (from: string, to: string) => void;
   busy: boolean;
-  canUpload: boolean;
+  historical: boolean;
+  writing: boolean;
+  aiWrite: (onSuccess: (text: string) => void) => void;
   upload: (files: File[]) => void;
   onUploadError: (message: string) => void;
   remove: (image: OriginalPreview) => void;
@@ -57,7 +59,7 @@ export function ConfigPanel({
   options,
   images,
   busy,
-  canUpload,
+  historical, writing, aiWrite,
   upload,
   onUploadError,
   remove,
@@ -67,7 +69,7 @@ export function ConfigPanel({
   const { guest } = useGuestPreview();
   const [showLayouts, setShowLayouts] = useState(false);
   const [showProductCardPicker, setShowProductCardPicker] = useState(false);
-  const platformSelectId = useId();
+  const [previous, setPrevious] = useState<string | null>(null);
   const sellingPointsHelpId = useId();
   const layoutsHelpId = useId();
   const layoutCountId = useId();
@@ -80,68 +82,15 @@ export function ConfigPanel({
     setShowLayouts(false);
     requestAnimationFrame(() => layoutEntry.current?.focus({ preventScroll: true }));
   }
-  function select(
-    label: string,
-    key: "targetMarket" | "outputLanguage" | "aspectRatio" | "size" | "visualStyle",
-    choices: readonly (string | { value: string; label: string })[],
-  ) {
-    return (
-      <label className="grid min-w-0 gap-1.5 text-xs text-muted-foreground">
-        {label}
-        <select aria-label={label} value={c[key]} onChange={(e) => update({ [key]: e.target.value })}>
-          {choices.map((choice) => {
-            const { value, label } = typeof choice === "string" ? { value: choice, label: choice } : choice;
-            return <option key={value} value={value}>{label}</option>;
-          })}
-        </select>
-      </label>
-    );
-  }
+  const countLabel = c.mode === "smart" ? `最多 ${count} 张`
+    : c.counts.other ? `必出 ${count - c.counts.other} 张，另最多 ${c.counts.other} 张` : `${count} 张`;
   return (
-    <aside className="flex min-h-0 flex-col border-0 border-r border-solid border-border bg-card [&_h2]:text-sm [&_section]:grid [&_section]:gap-2.5 [&_select]:h-9 [&_select]:w-full [&_select]:rounded-md [&_select]:border [&_select]:border-solid [&_select]:border-input [&_select]:bg-card [&_select]:px-2 [&_select]:text-foreground [&_small]:text-xs [&_small]:text-muted-foreground" aria-label="套图配置">
-      <fieldset className="m-0 flex min-w-0 flex-1 flex-col gap-5 border-0 p-5 lg:overflow-y-auto [&>section]:shrink-0" disabled={busy}>
+    <aside className="flex min-h-0 min-w-0 flex-col border-0 border-r border-solid border-border bg-card [&_h2]:text-sm [&_section]:grid [&_section]:gap-2 [&_small]:text-xs [&_small]:text-muted-foreground" aria-label="套图配置">
+      <fieldset className="m-0 flex min-h-0 min-w-0 flex-1 flex-col gap-3.5 border-0 p-4 lg:overflow-y-auto [&>section]:shrink-0" disabled={busy}>
         <h1 className="text-lg">商品套图</h1>
-        <StudioProductImageUpload reorder={reorder} images={images} busy={busy} canUpload={canUpload} upload={upload} onUploadError={onUploadError} remove={remove} />
-        <section>
-          <h2>生成设置</h2>
-          <div className="grid grid-cols-[1.5fr_1fr] gap-3 [&_select]:text-sm!">
-            <div className="grid gap-1.5">
-              <div className="flex items-center gap-1 text-xs text-muted-foreground">
-                <label htmlFor={platformSelectId}>平台</label>
-                {profile && (
-                  <InfoTip
-                    label="主图背景规范说明"
-                    title="平台主图规范"
-                    align="start"
-                    content={
-                      pureWhiteMain
-                        ? "国际站主图将按纯白背景规范生成，数量以主图配置为准。"
-                        : "国内站主图按场景策略生成，不强制白底。"
-                    }
-                  />
-                )}
-              </div>
-              <select
-                id={platformSelectId}
-                aria-label="平台"
-                value={c.platform}
-                onChange={(e) => update({ platform: e.target.value })}
-              >
-                {platforms.map((p) => (
-                  <option key={p.code} value={p.code}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {select("目标市场", "targetMarket", ["美国", "中国", "英国", "德国", "法国", "日本", "其他"])}
-            {select("语言", "outputLanguage", SUPPORTED_OUTPUT_LANGUAGES)}
-            {select("比例", "aspectRatio", options.aspectRatios)}
-            {select("视觉风格", "visualStyle", VISUAL_STYLES.map(({ id, name }) => ({ value: id, label: name })))}
-            {select("分辨率", "size", options.sizes)}
-          </div>
-          <ResolutionCostNote size={c.size} className="rounded-lg bg-amber-50 p-2 text-xs text-amber-900" />
-        </section>
+        {!guest && <MissingModelNotice required={["vision", "image"]} />}
+        <StudioProductImageUpload reorder={reorder} images={images} busy={busy} historical={historical} upload={upload} onUploadError={onUploadError} remove={remove} />
+        <SuiteOptions config={c} update={update} platforms={platforms} options={options} busy={busy} />
         <section>
           {hasProductCard && c.productCardSummary ? (
             <SelectedProductCardBar
@@ -172,6 +121,10 @@ export function ConfigPanel({
                   : "建议逐行填写产品名称、核心卖点、适用人群、期望场景和具体参数。请填写已确认的商品事实，不确定的信息可留空。"
               }
             />
+            <Button type="button" className="ml-auto shrink-0" size="sm" variant="secondary" disabled={busy || !images.length}
+              onClick={() => aiWrite(text => { setPrevious(c.sellingPoints); update({ sellingPoints: text }); })}>
+              <Sparkles aria-hidden className={writing ? "animate-pulse" : ""} />{writing ? "正在帮写…" : "AI 帮写"}
+            </Button>
           </div>
           <Textarea className="resize-y text-sm! leading-5!"
             rows={6}
@@ -180,6 +133,12 @@ export function ConfigPanel({
             value={c.sellingPoints}
             onChange={(e) => update({ sellingPoints: e.target.value })}
           />
+          {previous !== null && <div className="flex items-center justify-between gap-2">
+            <small>请核对生成的卖点，可继续编辑。</small>
+            <Button type="button" size="sm" variant="ghost" onClick={() => { update({ sellingPoints: previous }); setPrevious(null); }}>
+              <Undo2 aria-hidden />撤销帮写
+            </Button>
+          </div>}
         </section>
         <section>
           <h2>套图结构配置</h2>
@@ -231,7 +190,7 @@ export function ConfigPanel({
                     <div className="flex shrink-0 items-center gap-2 [&_output]:min-w-4 [&_output]:text-center">
                       <Button variant="outline" size="sm"
                         aria-label={"减少" + name}
-                        disabled={value <= (key === "main" ? 1 : 0)}
+                        disabled={count <= SUITE_IMAGE_LIMITS.total.min || value <= (key === "main" && pureWhiteMain ? 1 : 0)}
                         onClick={() => step(-1)}
                       >
                         −
@@ -284,7 +243,6 @@ export function ConfigPanel({
           )}
         </section>
         <section>
-          <h2>附加功能</h2>
           <label className="flex cursor-pointer items-center justify-between gap-2 [&_input]:size-4 [&_input]:accent-primary">
             商品上架文案生成
             <input
@@ -328,8 +286,8 @@ export function ConfigPanel({
         }
       />
       <footer className="shrink-0 border-0 border-t border-solid border-border p-4">
-        <Button className="w-full" size="lg" disabled={busy || !guest && (!images.length || !profile)} onClick={form.handleSubmit(generate, () => onUploadError("请检查套图配置。"))}>
-          {c.listingCopy ? "一键生成套图与商品上架文案" : "一键生成套图"}（{count}张）
+        <Button className="h-auto min-h-10 w-full flex-wrap px-2 py-2" size="lg" disabled={busy || !guest && (!images.length || !profile)} onClick={form.handleSubmit(generate, () => onUploadError("请检查套图配置。"))}>
+          {c.listingCopy ? "一键生成套图与商品上架文案" : "一键生成套图"}（{countLabel}）
         </Button>
       </footer>
     </aside>

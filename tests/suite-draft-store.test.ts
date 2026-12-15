@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { resolveObjectURL } from "node:buffer";
 import test from "node:test";
 import {
   createSuiteWorkspaceStore,
@@ -7,7 +8,8 @@ import {
   SUITE_WORKSPACE_STORAGE_KEY,
   type StorageLike,
 } from "@picagent/web/components/suite-studio/suite-draft-store.ts";
-import { fromRun, initialConfig, type Config } from "@picagent/web/components/suite-studio/studio.ts";
+import { SUITE_PLATFORM_DEFAULTS } from "@picagent/shared/platform-main-background";
+import { fromRun, initialConfig, updateSuiteConfig, type Config } from "@picagent/web/components/suite-studio/studio.ts";
 
 function createMemoryStorage(initial: Record<string, string> = {}): StorageLike & { data: Map<string, string> } {
   const data = new Map<string, string>(Object.entries(initial));
@@ -24,6 +26,68 @@ function createMemoryStorage(initial: Record<string, string> = {}): StorageLike 
     },
   };
 }
+
+test("16 个平台联动市场、语言和计数，手改锁逐项生效并随草稿恢复", () => {
+  assert.equal(Object.keys(SUITE_PLATFORM_DEFAULTS).length, 16);
+  const domestic = updateSuiteConfig(initialConfig, { mode: "custom", platform: "taobao" });
+  assert.deepEqual([domestic.outputLanguage, domestic.targetMarket], ["中文", "中国"]);
+  assert.deepEqual(domestic.counts, { main: 0, selling_points: 3, lifestyle: 2, other: 2 });
+  const manualMarket = updateSuiteConfig(domestic, { targetMarket: "德国" });
+  assert.equal(updateSuiteConfig(manualMarket, { platform: "shopee" }).outputLanguage, "德语");
+  const raised = updateSuiteConfig(domestic, { counts: { ...domestic.counts, main: 1 } });
+  const lowered = updateSuiteConfig(raised, { counts: domestic.counts });
+  const required = updateSuiteConfig(lowered, { platform: "amazon" });
+  assert.equal(required.counts.main, 1);
+  assert.equal(updateSuiteConfig(required, { platform: "jd" }).counts.main, 0);
+  const edited = updateSuiteConfig(domestic, {
+    outputLanguage: "日语", textOverlayMode: "none", productDomain: "apparel", counts: { ...domestic.counts, selling_points: 4 },
+  });
+  const storage = createMemoryStorage();
+  createSuiteWorkspaceStore(storage).updateConfig(edited);
+  const restored = createSuiteWorkspaceStore(storage).getSnapshot().config;
+  const overseas = updateSuiteConfig(restored, { platform: "amazon" });
+  assert.deepEqual([overseas.outputLanguage, overseas.targetMarket], ["日语", "美国"]);
+  assert.deepEqual(overseas.counts, { main: 1, selling_points: 4, lifestyle: 2, other: 1 });
+  assert.equal(overseas.textOverlayMode, "none");
+  assert.equal(overseas.productDomain, "apparel");
+  const market = updateSuiteConfig(overseas, { targetMarket: "日本" });
+  assert.equal(updateSuiteConfig(market, { platform: "jd" }).targetMarket, "日本");
+  assert.equal(fromRun(null).textOverlayMode, "standard");
+});
+
+test("默认淘宝时，首次改张数只锁定手改项，访客未编辑时仍为空草稿", () => {
+  const visible = updateSuiteConfig(initialConfig, { platform: "taobao" });
+  for (const key of ["main", "other"] as const) {
+    const counts = { ...visible.counts, [key]: 1 };
+    const edited = updateSuiteConfig(initialConfig, { counts }, visible.counts);
+    assert.deepEqual(edited.platformOverrides, { [key]: 1 });
+    assert.deepEqual(updateSuiteConfig(edited, { platform: "taobao" }).counts, counts);
+    assert.equal(isConfigDirty(edited, "taobao"), true);
+  }
+  assert.equal(isConfigDirty(updateSuiteConfig(initialConfig, { sellingPoints: "" }, visible.counts), "taobao"), false);
+});
+
+test("历史补图移除、重置和切换时释放预览，草稿不会保存临时图", () => {
+  const storage = createMemoryStorage();
+  const workspace = createSuiteWorkspaceStore(storage);
+  workspace.setActiveSuite("first");
+  const images = ["A", "B", "C"].map(id => {
+    const file = new File(["sample"], id + ".png");
+    return { id, file, originalFilename: file.name, thumbnailPreviewUrl: URL.createObjectURL(file) };
+  });
+  workspace.selection.setState({ excluded: ["original"], supplements: images.slice(0, 2) });
+  workspace.updateConfig(initialConfig);
+  assert.deepEqual(createSuiteWorkspaceStore(storage).selection.getState(), { excluded: [], supplements: [] });
+  workspace.selection.setState({ supplements: [images[1]] });
+  assert.equal(resolveObjectURL(images[0].thumbnailPreviewUrl), undefined);
+  assert.ok(resolveObjectURL(images[1].thumbnailPreviewUrl));
+  workspace.selection.reset();
+  assert.equal(resolveObjectURL(images[1].thumbnailPreviewUrl), undefined);
+  workspace.selection.setState({ excluded: ["original"], supplements: [images[2]] });
+  workspace.setActiveSuite("second");
+  assert.deepEqual(workspace.selection.getState(), { excluded: [], supplements: [] });
+  assert.equal(resolveObjectURL(images[2].thumbnailPreviewUrl), undefined);
+});
 
 test("empty initial snapshot and isConfigDirty detection", () => {
   const storage = createMemoryStorage();

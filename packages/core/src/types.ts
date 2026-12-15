@@ -257,7 +257,7 @@ export interface RagClient {
 }
 export interface PlanLlmInput {
   requestId?: string; templateVersionId: string; templateBody: string; userPromptTemplate?: string; dynamicInput: Record<string, unknown>; humanInput: Record<string, unknown>;
-  chunks: RagChunk[]; inputImageIds: string[]; baseVersionIds: string[]; visionImages?: PlanVisionImage[]; platformProfile?: PlatformProfile; flow?: "plan" | "category-prompt" | "listing-copy" | "aplus-plan" | "viral-video-creator" | "viral-video-script";
+  chunks: RagChunk[]; inputImageIds: string[]; baseVersionIds: string[]; visionImages?: PlanVisionImage[]; platformProfile?: PlatformProfile; flow?: "plan" | "suite-ai-write" | "category-prompt" | "listing-copy" | "aplus-plan" | "viral-video-creator" | "viral-video-script";
   userPrompt?: string;
 }
 export type AplusAiWriteLlmInput = AiWriteLlmInput;

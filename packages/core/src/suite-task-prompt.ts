@@ -1,4 +1,5 @@
 import { isProductImageRole } from "./product-image-role.js";
+import { textOverlayMode, type TextOverlayMode } from "@picagent/shared/suite-categories";
 import { suiteVisualSnapshot } from "./services/suite-domain-rules.js";
 import { createHash } from "node:crypto";
 import { PURE_WHITE_MAIN_IMAGE_REQUIREMENTS } from "@picagent/shared/platform-main-background";
@@ -225,6 +226,29 @@ function itemKey(item: PlanItem): string {
   return item.id || `${item.categoryCode ?? item.imageType}:${item.title}:${item.purpose}`;
 }
 
+const headlineCategories = new Set(["feature_benefit", "material_detail", "lifestyle_use"]);
+const extraOverlay = /副标(?:题)?|角标|参数[栏框]|卖点胶囊|\b(?:subtitles?|subheadings?|badges?|spec(?:ification)?s? bars?|selling[- ]point (?:pills?|capsules?))\b/iu;
+const iconDirection = /(?:排版|加上|添加|加入|渲染|绘制|展示|放置|标注|印上|配以|搭配|摆放|设置).{0,12}图标|图标\s*[:：“"]|\b(?:add|render|place|include|draw)\b.{0,30}\bicons?\b/iu;
+const overlayDirection = /(?:排版|加上|添加|渲染|绘制|展示|写上|放置|标注|印上).{0,8}(?:标题|文案)|(?:主标题|上图文案)\s*[:：“"]|\b(?:add|render|place|include)\b.{0,30}\b(?:title|headline|text)\b/iu;
+
+// Keep the saved category response and the eventual task consistent, even on older templates.
+export function applyTextOverlay(item: CategoryPromptItem, mode: TextOverlayMode): CategoryPromptItem {
+  const minimal = mode === "minimal" && headlineCategories.has(item.category);
+  if (mode !== "none" && !minimal) return item;
+  const title = minimal ? item.textContent[0] : undefined;
+  const headline = title?.text.split(/[\r\n。！？!?]|\.\s/u)[0].trim();
+  const textContent = title && headline ? [{ ...title, text: headline }] : [];
+  // Discard explicit typesetting directions for rejected copy, retaining the product description.
+  const rejected = item.textContent.map(line => line.text.trim()).filter(text => text && text !== headline);
+  const prompt = item.prompt.split(/(?<=[。；;，,\n])|(?<=\.)(?=\s)/u).filter(sentence => {
+    const direction = headline ? sentence.replaceAll(headline, "") : sentence;
+    if (extraOverlay.test(direction) || iconDirection.test(direction)) return false;
+    if (rejected.some(text => (headline?.includes(text) ? direction : sentence).includes(text))) return false;
+    return !!headline || !overlayDirection.test(sentence);
+  }).join("").trim() || "以商品实拍原图为依据，按当前类别构图，保持商品外观与印刷内容。";
+  return { ...item, prompt, textContent, allowsTextOverlay: textContent.length ? "yes" : "no" };
+}
+
 /** Converts every currently successful category output into immutable plan items. */
 export function materializeCategoryPlanItems(snapshot: PlanSnapshot, requests: CategoryPromptRequest[]): PlanItem[] | null {
   if (snapshot.phase !== "structure_plan" || snapshot.confirmationStatus !== "confirmed" || !snapshot.structure) return null;
@@ -236,6 +260,7 @@ export function materializeCategoryPlanItems(snapshot: PlanSnapshot, requests: C
 
   const style = snapshot.structure.globalStyleCard;
   const visuals = suiteVisualSnapshot(snapshot.structure);
+  const mode = textOverlayMode(snapshot.dynamicInput.text_overlay_mode ?? snapshot.humanInput?.textOverlayMode);
   const platform = typeof snapshot.dynamicInput.platform_text_rule === "string"
     ? snapshot.dynamicInput.platform_text_rule
     : typeof snapshot.dynamicInput.text_strategy === "string" ? snapshot.dynamicInput.text_strategy : undefined;
@@ -256,7 +281,8 @@ export function materializeCategoryPlanItems(snapshot: PlanSnapshot, requests: C
   for (const { code } of expected) {
     const request = byCategory.get(code);
     if (!request || request.requestedCount !== expected.find((entry) => entry.code === code)?.count) continue;
-    for (const output of requestItems(request)) {
+    for (const raw of requestItems(request)) {
+      const output = applyTextOverlay(raw, mode);
       const id = stablePlanItemId(request.planSnapshotId, code, output.stableId);
       const key = id;
       if (existingKeys.has(key)) continue;
@@ -276,6 +302,12 @@ export function materializeCategoryPlanItems(snapshot: PlanSnapshot, requests: C
       }
       const factText = factParts.join("\n");
       let categoryPrompt = output.prompt.trim();
+      if (mode === "none") categoryPrompt += "\n全套禁止添加营销文字、标题、角标、参数与图标，保留商品及包装本体真实印刷字。此规则优先于风格与版式。";
+      if (mode === "minimal" && headlineCategories.has(code)) {
+        categoryPrompt += output.textContent.length
+          ? "\n只排一句简短主标题，不加副标、图标、角标或多行参数。"
+          : "\n无已确认标题，不加营销文字或图标。";
+      }
       if (code !== "main" && output.allowsTextOverlay !== "no" && output.textContent.length > 0) {
         const missingOverlayTexts = [...new Set(
           output.textContent
@@ -299,7 +331,7 @@ export function materializeCategoryPlanItems(snapshot: PlanSnapshot, requests: C
             `非商品区域主色 ${palette.primary}、辅色 ${palette.secondary}、底色 ${palette.background}`,
             palette.accent && `强调色 ${palette.accent}`, styleSpec?.lightingDirection,
             output.allowsTextOverlay !== "no" && palette.typographyTone,
-            output.allowsTextOverlay !== "no" && styleSpec && `图标采用${styleSpec.iconStroke}`,
+            mode === "standard" && output.allowsTextOverlay !== "no" && styleSpec && `图标采用${styleSpec.iconStroke}`,
           ].filter(Boolean).join("，")
         : "";
       const globalStyleCard = styleDetails ? { promptPrefix: `${styleText(style).replace(/[。！？.!?]+$/u, "")}。设计参考（色号不上图）：${styleDetails}` } : style;
@@ -316,7 +348,7 @@ export function materializeCategoryPlanItems(snapshot: PlanSnapshot, requests: C
         // Plan items persist these values in suggested_params_json. Null leaves quality to the channel
         // instead of inheriting the legacy medium default from the task repositories.
         suggestedParams: {
-          quality: null, ...output.suggestedParams, ...visuals, ...binding,
+          quality: null, ...output.suggestedParams, ...visuals, ...binding, textOverlayMode: mode,
           categoryTemplateVersionId: request.templateVersionId, categoryRequestId: request.id,
         },
         promptSha256: promptSha256(prompt),

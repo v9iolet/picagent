@@ -6,7 +6,7 @@ import {
   DETAIL_CATEGORY_CODES,
   SUITE_CATEGORY_NAMES as DETAIL_CATEGORY_NAMES,
   SUITE_CATEGORY_GROUPS,
-  SUITE_IMAGE_LIMITS,
+  SUITE_IMAGE_LIMITS, validSuiteCounts, textOverlayMode,
   type SuiteCategoryGroups,
 } from "@picagent/shared/suite-categories";
 import { allocateSellingPointLayouts, resolveSellingPointLayouts, sellingPointLayoutInput } from "@picagent/shared/selling-point-layouts";
@@ -103,7 +103,7 @@ export function parseCategoryGroups(value: unknown): SuiteCategoryGroups | null 
   }
   const result = groups as SuiteCategoryGroups;
   const detailCount = result.selling_points.count + result.lifestyle.count + result.other.count;
-  if (result.main.count < SUITE_IMAGE_LIMITS.main.min || result.main.count > SUITE_IMAGE_LIMITS.main.max || detailCount > SUITE_IMAGE_LIMITS.detail.max || detailCount + result.main.count > SUITE_IMAGE_LIMITS.total.max) return null;
+  if (!validSuiteCounts(result.main.count, detailCount, false)) return null;
   return result;
 }
 
@@ -259,6 +259,7 @@ export function normalizeStructureOutput(value: unknown): StructureOutput | null
 export function validateStructureOutput(output: StructureOutput, input: Record<string, unknown>, imageIds: string[], factIds: string[] = []): string | null {
   const groups = input.category_groups ? parseCategoryGroups(input.category_groups) : null;
   if (input.category_groups && !groups) return "category_groups";
+  if (input.main_image_background === "pure_white_required" && Number(input.main_image_count) < 1) return "main_image_count";
   const waitingForFacts = groups !== null && output.status === "NEEDS_HUMAN_INPUT";
   const min = Number(input.detail_image_count_min); const max = Number(input.detail_image_count_max);
   if (!Number.isInteger(output.mainAllocation.count) || (!waitingForFacts && output.mainAllocation.count !== Number(input.main_image_count))) return "main_image_count";
@@ -286,6 +287,9 @@ export function validateStructureOutput(output: StructureOutput, input: Record<s
     total += row.count; seen.add(row.category);
   }
   if (selected.size !== seen.size || (!waitingForFacts && total !== output.detailImageCount)) return "category_total";
+  if (!waitingForFacts && !validSuiteCounts(output.mainAllocation.count, total, input.main_image_background === "pure_white_required")) {
+    return "group:total";
+  }
   if (groups) {
     if (total > max || total > SUITE_IMAGE_LIMITS.detail.max || output.detailImageCount > SUITE_IMAGE_LIMITS.detail.max || output.mainAllocation.count + Math.max(total, output.detailImageCount) > SUITE_IMAGE_LIMITS.total.max) return "group:total";
     for (const [code, group] of Object.entries(groups)) {
@@ -487,10 +491,16 @@ export function createPlanServices(deps: StudioDependencies, categoryPromptRepos
     const facts = designerFactsText(snapshot.dynamicInput);
     if (facts) universalInput.human_supplement = facts;
     const isSellingPointCategory = categoryCode === "feature_benefit" || categoryCode === "material_detail";
-    const platformTextRule = isSellingPointCategory
+    const mode = textOverlayMode(snapshot.dynamicInput.text_overlay_mode ?? snapshot.humanInput?.textOverlayMode);
+    universalInput.text_overlay_mode = mode;
+    const platformTextRule = mode === "none"
+      ? "全套禁止添加营销文字、标题、角标和图标。保留商品与包装本体真实印刷字。allowsTextOverlay 为 no，textContent 为空数组。"
+      : mode === "minimal" && (isSellingPointCategory || categoryCode === "lifestyle_use")
+      ? "仅排一句简短主标题，不添加副标、角标、图标或多行参数。textContent 只提供一句经确认的标题。"
+      : isSellingPointCategory
       ? "卖点图与细节图允许并应呈现清晰、克制、基于已确认事实的商业卖点标题、图标与标注（不得套用首图禁字规则）。"
       : (snapshot.dynamicInput.platform_text_rule ?? snapshot.dynamicInput.text_strategy ?? "platform rules from confirmed planning input");
-    if (isSellingPointCategory && "text_strategy" in universalInput) {
+    if ((isSellingPointCategory || mode !== "standard") && "text_strategy" in universalInput) {
       universalInput.text_strategy = platformTextRule;
     }
     return {

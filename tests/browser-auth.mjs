@@ -649,8 +649,11 @@ test("访客预览仅访问公开接口，五个入口刷新、登录认领与�
       await page.getByText("登录后查看我的达人").waitFor();
     }
     if (path === "/create/suite") {
-      await page.getByLabel("分辨率", { exact: true }).selectOption("2K");
-      await page.getByLabel("比例", { exact: true }).selectOption("3:4");
+      await page.getByRole("button", { name: "高级设置", exact: true }).click();
+      for (const [name, value] of [["分辨率", "2K"], ["比例", "3:4"]]) {
+        await page.getByRole("combobox", { name, exact: true }).click();
+        await page.getByRole("option", { name: value, exact: true }).click();
+      }
       await page.getByRole("button", { name: "生成记录", exact: true }).click();
       await page.getByText("登录后查看生成记录").waitFor();
       await page.getByRole("dialog").getByRole("button", { name: "关闭" }).click();
@@ -668,6 +671,10 @@ test("访客预览仅访问公开接口，五个入口刷新、登录认领与�
       await thumbnails.filter({ has: page.getByAltText(tight, { exact: true }) })
         .dragTo(thumbnails.filter({ has: image }));
       await page.waitForFunction(name => document.querySelector('[aria-label^="已选原图 "] img')?.alt === name, tight);
+      await page.getByRole("button", { name: "AI 帮写", exact: true }).click();
+      await page.waitForURL(new URL("/login?next=" + encodeURIComponent(path) + "&reason=action", url).href);
+      await goto(path);
+      await image.waitFor();
     }
     if (path === "/") {
       await page.getByLabel("上传 .txt 文本附件").setInputFiles({ name: "资料.txt", mimeType: "text/plain", buffer: Buffer.from("规格") });
@@ -723,8 +730,9 @@ test("访客预览仅访问公开接口，五个入口刷新、登录认领与�
         assert.doesNotMatch(files[0], /bytesBase64|previewUrl|base64,/);
       }
       if (hasDraft && path === "/create/suite") {
-        assert.equal(await page.getByLabel("分辨率", { exact: true }).inputValue(), "2K");
-        assert.equal(await page.getByLabel("比例", { exact: true }).inputValue(), "3:4");
+        await page.getByRole("button", { name: "高级设置", exact: true }).click();
+        assert.equal(await page.getByRole("combobox", { name: "分辨率", exact: true }).textContent(), "2K");
+        assert.equal(await page.getByRole("combobox", { name: "比例", exact: true }).textContent(), "3:4");
       }
       if (hasDraft) await image.waitFor();
       else assert.equal(await image.count(), 0);
@@ -749,6 +757,10 @@ test("访客预览仅访问公开接口，五个入口刷新、登录认领与�
   // without opening an upload suite until the user explicitly retries.
   await goto("/create/suite");
   await image.waitFor();
+  await page.getByText(/尚未配置默认视觉与生图模型/).waitFor();
+  await page.getByRole("button", { name: "AI 帮写" }).click();
+  await page.getByText("请先配置默认视觉模型", { exact: false }).waitFor();
+  assert.deepEqual(writes, []);
   await page.getByRole("button", { name: /一键生成套图/ }).click();
   assert.deepEqual(writes, []);
   await image.waitFor();
@@ -791,6 +803,20 @@ test("访客预览仅访问公开接口，五个入口刷新、登录认领与�
     } finally { settingsGate.resolve(); }
     await settingsRead;
     if (path === "/create/suite") {
+      await page.route("**/api/suites/ai-write", async route => {
+        const payload = route.request().postDataJSON();
+        assert.equal(payload.suiteId, undefined);
+        assert.equal(payload.images.length, 2);
+        assert.ok(payload.images.every(image => image.startsWith("data:image/jpeg;base64,")));
+        await route.fulfill({ json: { data: { suggestion: "帮写建议" } } });
+      }, { times: 1 });
+      await page.getByRole("button", { name: "AI 帮写", exact: true }).click();
+      const undo = page.getByRole("button", { name: "撤销帮写", exact: true });
+      await undo.waitFor();
+      assert.equal(await page.getByLabel("商品卖点与生成要求").inputValue(), "帮写建议");
+      await undo.click();
+      assert.equal(await page.getByLabel("商品卖点与生成要求").inputValue(), "测试草稿 " + path);
+      assert.deepEqual(await runWithOwnerUserId(reader.id, () => repository.listSuites()), []);
       let attempts = 0;
       const uploadPath = "**/input-images";
       await page.route(uploadPath, route => {

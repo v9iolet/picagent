@@ -1,3 +1,4 @@
+import { SUITE_AI_WRITE_IMAGE_BYTES } from "@picagent/shared/creation-schemas";
 import { VIRAL_ORIGINAL_MAX_BYTES } from "@picagent/core/viral-video/limits";
 
 // 普通 JSON 接口默认上限 1 MiB（覆盖提示词模板编辑、画布布局保存等常规文本请求）。
@@ -20,7 +21,10 @@ export const VIRAL_HOOK_UPLOAD_BODY_MAX_BYTES = 61 * 1024 ** 2;
 
 export const VIRAL_BATCH_BODY_MAX_BYTES = VIRAL_AI_WRITE_BODY_MAX_BYTES;
 
+export const SUITE_AI_WRITE_BODY_MAX_BYTES = 6 * 4 * Math.ceil(SUITE_AI_WRITE_IMAGE_BYTES / 3) + DEFAULT_REQUEST_BODY_MAX_BYTES;
+
 export const largeBodyRoutes = [
+  ["POST", "/api/suites/ai-write", SUITE_AI_WRITE_BODY_MAX_BYTES],
   ["POST", "/api/viral-video", VIRAL_BATCH_BODY_MAX_BYTES],
   ["POST", "/api/viral-video/creators/upload", VIRAL_CREATOR_UPLOAD_BODY_MAX_BYTES],
   ["POST", "/api/viral-video/creators/system", VIRAL_CREATOR_UPLOAD_BODY_MAX_BYTES],

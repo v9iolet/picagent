@@ -3,6 +3,12 @@ import { useStore } from "zustand";
 import { createWorkbenchStore } from "../../lib/workbench-store";
 import { useMutation } from "@tanstack/react-query";
 import { useDraftScope } from "../../context/DraftBoundary";
+import { Link } from "@tanstack/react-router";
+import { ChevronDown, Download } from "lucide-react";
+import { DELIVERY_EXPORT_PRESETS, type DeliveryExportPresetId } from "@picagent/shared/workbench-delivery";
+import { SUITE_DOMAINS } from "@picagent/shared/suite-domains";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../shadcn/dropdown-menu";
+import { Palette } from "./SuiteOptions";
 import { BatchMenu } from "./BatchMenu";
 import { Badge } from "../shadcn/badge";
 import { Button } from "../shadcn/button";
@@ -285,6 +291,12 @@ export function BatchResults({
   const selected = ready.map((card) => card.parentTaskId).filter((task) => picked.includes(task));
   const structure = s.planning.snapshot?.structure,
     missing = structure?.categoryAllocations.filter((a) => a.missingFacts.some((fact) => fact.trim())) ?? [];
+  const palette = structure?.stylePalette;
+  const domain = SUITE_DOMAINS.find(item => item.code === structure?.domainCode);
+  function exportReady(preset: DeliveryExportPresetId = "original", stitch = false) {
+    const ids = ready.filter(slot => !stitch || slot.imageType === "detail").map(slot => slot.parentTaskId);
+    act(() => download(studioApi.exportUrl(id, ids, preset, stitch), `${s.suite.name}${stitch ? "-详情长图" : ""}.zip`));
+  }
   const originals = s.inputImages[0];
   const productCardSnapshot = readProductCardSnapshot(run?.config?.productCardSnapshot);
   return (
@@ -338,6 +350,27 @@ export function BatchResults({
         </Button>
         <BatchMenu state={s} disabled={busy} onEdit={() => onEdit(s)}
           onDelete={() => { facts.reset(); onDelete(id); }} />
+        <div className="flex w-full flex-wrap items-center gap-2 border-t border-border pt-2">
+          <Button size="sm" disabled={busy || !ready.length} onClick={() => exportReady()}>
+            <Download aria-hidden />下载全部（{ready.length} 张）
+          </Button>
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <Button size="sm" variant="outline" disabled={busy || !ready.length}>按平台规格导出<ChevronDown aria-hidden /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              {Object.values(DELIVERY_EXPORT_PRESETS).filter(p => p.id !== "original").map(p =>
+                <DropdownMenuItem key={p.id} className="grid max-w-72 gap-1" onSelect={() => exportReady(p.id)}>
+                  {p.label}<span className="text-xs text-muted-foreground">{p.description}</span>
+                </DropdownMenuItem>)}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button size="sm" variant="outline" disabled={busy || !ready.some(slot => slot.imageType === "detail")}
+            onClick={() => exportReady("original", true)}>详情长图</Button>
+          <Button size="sm" variant="ghost" asChild>
+            <Link to="/create/canvas/$suiteId" params={{ suiteId: id }} search={{ view: "gallery" }}>货架预览</Link>
+          </Button>
+        </div>
       </header>
       {productCardSnapshot && (
         <SelectedProductCardBar card={productCardSnapshot} readOnly compact />
@@ -412,6 +445,12 @@ export function BatchResults({
       {structure && <details className="rounded-lg border border-solid border-border bg-card p-3">
         <summary className="cursor-pointer font-medium">图片结构计划 · 主图 {structure.mainAllocation?.count ?? structure.mainImageCount ?? c.counts.main} 张 · 详情图 {structure.detailImageCount ?? 0} 张</summary>
         <div className="mt-3 grid gap-2 text-sm">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {palette && <><Palette colors={[palette.primary, palette.secondary, palette.background]} />{structure.styleSpec?.name ?? "本批色板"}</>}
+            {structure.domainCode && <Badge variant="secondary" title={structure.detectedDomain?.reason}>
+              {c.productDomain === "auto" ? "自动识别" : "指定品类"} · {domain?.name ?? "通用"}
+            </Badge>}
+          </div>
           {typeof structure.globalStyleCard?.promptPrefix === "string" &&
             <p className="break-words text-muted-foreground">{structure.globalStyleCard.promptPrefix}</p>}
           {[...(structure.mainAllocation ? [structure.mainAllocation] : []), ...structure.categoryAllocations]
@@ -492,7 +531,7 @@ export function BatchResults({
                 disabled={busy || running || card.taskStatus === "generating" || card.taskStatus === "refining" || !!cardJobs[card.parentTaskId]}
                 onDownload={card.previewUrl ? () => void download(card.previewUrl!, card.exportFilename ?? `${card.title}.png`).catch(error => setNotice(message(error))) : undefined}
                 onEdit={setEditor}
-                resolution={{ suiteId: id, sizes }}
+                suiteRedraw={card.originKind === "suite_plan"} resolution={{ suiteId: id, sizes }}
                 submitGeneration={submitGeneration}
                 onRedrawStarted={(batchId) => { trackJob(card.parentTaskId, "retry", batchId); setNotice("已提交单张生成。"); }}
                 onArchived={() => refresh(id)}
