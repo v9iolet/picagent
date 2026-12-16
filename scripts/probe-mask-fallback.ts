@@ -6,7 +6,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { Pool } from "pg";
 import sharp from "sharp";
-import { defaultImageOptions } from "@picagent/shared/model-settings";
 import { loadPostgresConfig } from "@picagent/core/config";
 import { ImageEditorService, MemoryImageEditorRepository, type EditOperation, type ImageSource, type MaskSnapshot } from "@picagent/core/image-editor";
 import { ModelSettings, PostgresModelSettingsRepository } from "@picagent/core/model-settings";
@@ -37,7 +36,7 @@ async function resolveTarget() {
     const selected = await runWithRequestActor({ kind: "offline_test" }, () => new ModelSettings(new PostgresModelSettingsRepository(pool)).resolve("image"));
     if (!selected) throw new Error("DEFAULT_IMAGE_MODEL_UNAVAILABLE");
     const endpoint = new URL("images/edits", selected.baseUrl.replace(/\/?$/, "/")).href;
-    if (selected.model !== MODEL || endpoint !== ENDPOINT || selected.source.channelName !== CHANNEL) throw new Error("UNEXPECTED_PROBE_TARGET");
+    if (selected.protocol !== "openai-images" || selected.model !== MODEL || endpoint !== ENDPOINT || selected.source.channelName !== CHANNEL) throw new Error("UNEXPECTED_PROBE_TARGET");
     return selected;
   } finally {
     await pool.end();
@@ -99,7 +98,7 @@ async function main() {
   if (!reference || (live ? !output || dryRun : !dryRun || output)) throw new Error("USE_DRY_RUN_OR_LIVE_WITH_REFERENCE_AND_NEW_OUTPUT_DIRECTORY");
 
   const selected = await resolveTarget();
-  const options = selected.imageOptions ?? defaultImageOptions(selected.model);
+  const options = selected.imageOptions;
   const referenceBytes = await readFile(reference);
   const referenceMetadata = await sharp(referenceBytes).metadata();
   if (referenceMetadata.width !== DISC_SIZE || referenceMetadata.height !== DISC_SIZE || referenceMetadata.format !== "png") {

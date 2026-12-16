@@ -104,7 +104,8 @@ export function createBaseGeneration(deps: StudioDependencies, jobs: StudioJobs,
         });
       } catch (error) {
         if (retryImageRequest(error, last)) throw error;
-        const code = error instanceof Error && error.message === "IMAGE_PROVIDER_TIMEOUT" ? "IMAGE_PROVIDER_TIMEOUT" : "IMAGE_PROVIDER_FAILED";
+        const code = error instanceof Error && ["IMAGE_PROVIDER_TIMEOUT", "IMAGE_TOO_MANY_PENDING_TASKS"].includes(error.message)
+          ? error.message : "IMAGE_PROVIDER_FAILED";
         await deps.repository.failBaseGeneration(attempt.id, code, errorMessages[code], new Date().toISOString());
         return;
       }

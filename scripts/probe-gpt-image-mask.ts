@@ -33,7 +33,7 @@ async function resolveTarget() {
     const selected = await runWithRequestActor({ kind: "offline_test" }, () => new ModelSettings(new PostgresModelSettingsRepository(pool)).resolve("image"));
     if (!selected) throw new Error("DEFAULT_IMAGE_MODEL_UNAVAILABLE");
     const endpoint = new URL("images/edits", selected.baseUrl.replace(/\/?$/, "/")).href;
-    if (selected.model !== MODEL || endpoint !== ENDPOINT) throw new Error("UNEXPECTED_PROBE_TARGET");
+    if (selected.protocol !== "openai-images" || selected.model !== MODEL || endpoint !== ENDPOINT) throw new Error("UNEXPECTED_PROBE_TARGET");
     return selected;
   } finally {
     await pool.end();

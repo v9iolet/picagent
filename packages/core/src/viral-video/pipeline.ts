@@ -8,6 +8,7 @@ import sharp from "sharp";
 import type { ProductCardSnapshot } from "@picagent/shared/product-card";
 import { parseViralPlatformRatio } from "@picagent/shared/viral-video";
 import { asRecord, now } from "../api-response.js";
+import { SettingsError } from "../model-settings.js";
 import type { PromptTemplateRuntime } from "../prompt-library.js";
 import type { ViralVersion, ViralVideoRepository } from "../repositories/viral-video-repository.js";
 import type { StudioDependencies } from "../app-dependencies.js";
@@ -121,9 +122,15 @@ export function createViralPipeline(s: {
     const expired = () => new BatchError("VIDEO_TASK_TIMEOUT", "视频任务超时，请重试");
     if (!(Date.now() < deadline)) return failVersion(v, expired());
     const provider = deps.videoProvider;
-    const channel = v.channelSnapshot && v.modelId && await deps.modelSettings?.resolve("video", {
-      channelId: String(v.channelSnapshot.channelId), modelId: v.modelId,
-    });
+    let channel;
+    try {
+      channel = v.channelSnapshot && v.modelId && await deps.modelSettings?.resolve("video", {
+        channelId: String(v.channelSnapshot.channelId), modelId: v.modelId,
+      });
+    } catch (error) {
+      if (error instanceof SettingsError) return failVersion(v, error);
+      throw error;
+    }
     if (!provider || !channel || channel.source.baseUrl !== v.channelSnapshot?.baseUrl) {
       return failVersion(v, new BatchError("VIDEO_MODEL_NOT_CONFIGURED", "任务原视频渠道不可用"));
     }
@@ -319,7 +326,9 @@ export function createViralPipeline(s: {
         const prompts = deps.promptRepository;
         const vision = (getCurrentActor().kind === "offline_test" ? deps.llmClient : undefined) ?? await s.resolveVision();
         if (!vision || !prompts) throw new BatchError("VIRAL_SCRIPT_UNAVAILABLE", "编剧模型或模板库不可用");
-        const input = batch.inputSnapshot as unknown as ViralScriptInput;
+        const inputSnapshot = typeof run.config.videoResolution === "string"
+          ? { ...batch.inputSnapshot, resolution: run.config.videoResolution } : batch.inputSnapshot;
+        const input = inputSnapshot as unknown as ViralScriptInput;
         const ruleCodes = Object.entries(input.viralTypes ?? {}).filter(([, count]) => count > 0).map(([code]) => "viral-video.rule." + code);
         async function templates(stage: "viral_video_script" | "viral_video_type_rule", codes: string[]) {
           const published = await prompts!.listPublished(stage);
@@ -362,7 +371,7 @@ export function createViralPipeline(s: {
           const version: ViralVersion = { id: randomUUID(), taskId: task.id, suiteId: batch.suiteId, versionNo: 1, status: "pending", videoPrompt,
             modelId: run.config.videoModel as string, channelSnapshot: run.config.videoChannel as Record<string, unknown>,
             durationSeconds: input.durationSeconds, resolution: input.resolution, aspectRatio: parseViralPlatformRatio(input.platformRatio)!.aspectRatio,
-            promptTemplateSnapshot: { ...snapshot(template), rules: rules.map(snapshot) }, inputSnapshot: batch.inputSnapshot };
+            promptTemplateSnapshot: { ...snapshot(template), rules: rules.map(snapshot) }, inputSnapshot };
           return { task, version };
         });
         const proposedTitle = asRecord(decoded).batchTitle;

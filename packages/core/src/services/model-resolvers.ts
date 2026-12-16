@@ -14,7 +14,7 @@ export function createModelResolvers(deps: Pick<StudioDependencies, "modelSettin
       provider: selected ? new GptImageProvider(selected.baseUrl, selected.apiKey, selected.protocol) : useInjectedProvider() ? deps.provider : undefined,
       model: selected?.model ?? "gpt-image-2",
       channel: selected?.source,
-      imageOptions: selected?.imageOptions ?? defaultImageOptions(selected?.model ?? "gpt-image-2"),
+      imageOptions: selected?.imageOptions ?? defaultImageOptions("gpt-image-2"),
     };
   };
   const resolveVision = async (selection?: Selection) => {
