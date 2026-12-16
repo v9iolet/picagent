@@ -307,7 +307,9 @@ test("渠道弹窗手动添加按模型预填，单行切换协议和能力，�
   const expected = [
     [longId, "视频", "OpenAI Videos"], ["gpt-image-2", "生图", "OpenAI Images"],
     ["claude-sonnet-5", "文本", "Anthropic Messages"], ["gemini-3-pro-image", "生图", "Gemini generateContent"],
-    ["custom-model", "文本", "OpenAI Chat"],
+    ["custom-model", "文本", "OpenAI Chat"], ["gemini-3-pro", "文本", "Gemini generateContent"],
+    ["qwen-image-2.1", "生图", "DashScope Images"], ["MiniMax-H3", "视频", "OpenAI Videos"],
+    ["codex-mini", "文本", "OpenAI Responses"], ["magi-2", "视频", "OpenAI Videos"],
   ];
   for (const [id] of expected) {
     await picker.getByLabel("模型 ID").fill(id);
@@ -330,6 +332,18 @@ test("渠道弹窗手动添加按模型预填，单行切换协议和能力，�
     assert.ok(await video.getByTitle(longId).evaluate(node => node.scrollWidth > node.clientWidth));
     assert.ok(await video.evaluate(node => node.scrollWidth <= node.clientWidth && node.clientHeight < 70));
     await page.screenshot({ path: `tests/browser/suite-studio-channel-${width}x${height}.png` });
+    if (height === 720) {
+      const last = row("magi-2", "视频");
+      assert.ok((await last.boundingBox()).y > box.y, "末行应在列表可视区域外");
+      await video.hover();
+      await page.mouse.wheel(0, 1000);
+      await page.waitForFunction(node => {
+        const bounds = node.getBoundingClientRect();
+        const list = node.parentElement.getBoundingClientRect();
+        return bounds.top >= list.top && bounds.bottom <= list.bottom + 1;
+      }, await last.elementHandle());
+      assert.equal((await create.getByRole("button", { name: "保存渠道" }).boundingBox()).y, box.y, "滚动模型列表时保存按钮应固定");
+    }
   }
   await video.getByRole("combobox").click();
   const options = page.getByRole("option");
@@ -387,7 +401,12 @@ test("渠道按能力增删同名行，拉取预填、搜索和修改协议后�
   await add.click();
   await picker.getByRole("tab", { name: /已有的模型/ }).click();
   assert.ok(await picker.getByRole("checkbox", { name: "gpt-image-2" }).isDisabled());
+  const pickerSearch = picker.getByRole("searchbox", { name: "搜索模型" });
+  await pickerSearch.fill("gpt-image-2");
   await picker.getByRole("button", { name: "拉取模型列表" }).click();
+  await picker.getByRole("tab", { name: /待添加的模型/, selected: true }).waitFor();
+  assert.equal(await pickerSearch.inputValue(), "");
+  assert.equal(await picker.getByRole("checkbox").count(), 5);
   await picker.getByRole("button", { name: "全选当前列表" }).click();
   await picker.getByRole("button", { name: "确定" }).click();
   const search = page.getByRole("searchbox", { name: "搜索渠道模型" });

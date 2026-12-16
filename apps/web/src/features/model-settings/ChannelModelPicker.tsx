@@ -40,6 +40,7 @@ export function ChannelModelPicker({ existing, connection, close, add }: {
     },
     onSuccess: ({ modelIds }) => {
       setCandidates(current => [...new Set([...current, ...modelIds.filter(id => !existing.has(id))])]);
+      setSearch("");
       setTab("new");
     },
   });
