@@ -213,8 +213,7 @@ async function offlineAssetsApp(t, { extraImages = 0 } = {}) {
       name: "离线测试",
       models: [{
         id: "gpt-image-2",
-        capabilities: ["image"],
-        imageOptions: { sizes: ["1K", "2K"], aspectRatios: ["1:1", "3:4"], sizeMode: "pixels" },
+        capability: "image", protocol: "openai-images",
       }],
     }],
     preferences: { image: { channelId: "offline", modelId: "gpt-image-2" }, vision: null, video: null },

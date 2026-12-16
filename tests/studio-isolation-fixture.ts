@@ -46,8 +46,8 @@ export async function exerciseStudioIsolation(pool?: Pool) {
   const editor = pool ? new PostgresImageEditorRepository(pool) : new MemoryImageEditorRepository();
   const pipelines = pool ? new PostgresPipelineRepository(pool) : new MemoryPipelineRepository();
   const settings: ModelSettingsState = {
-    channels: [{ id: "fixture", name: "离线渠道", protocol: "openai-compatible", apiKey: "fixture", baseUrl: "https://offline.invalid/v1",
-      models: [{ id: "vision", capabilities: ["vision"] }, { id: "image", capabilities: ["image"] }, { id: "minimax-h3", capabilities: ["video"] }] }],
+    channels: [{ id: "fixture", name: "离线渠道", apiKey: "fixture", baseUrl: "https://offline.invalid/v1",
+      models: [{ id: "vision", capability: "vision", protocol: "openai-chat" }, { id: "image", capability: "image", protocol: "openai-images" }, { id: "minimax-h3", capability: "video", protocol: "openai-videos" }] }],
     preferences: { image: { channelId: "fixture", modelId: "image" }, vision: { channelId: "fixture", modelId: "vision" }, video: { channelId: "fixture", modelId: "minimax-h3" } },
   };
   const plans = pool ? new PostgresPlanRepository(pool) : new MemoryPlanRepository();

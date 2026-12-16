@@ -41,7 +41,7 @@ function parseForm(body: Record<string, unknown>): CreatorForm | null {
 
 async function generate(services: StudioServices, form: CreatorForm) {
   const vision = await services.resolveVision();
-  if (!vision) return fail("VISION_MODEL_NOT_CONFIGURED", 503, "请先配置默认视觉模型");
+  if (!vision) return fail("VISION_MODEL_NOT_CONFIGURED", 503, "请先配置默认文本模型");
   const { provider, model, imageOptions } = await services.resolveImage();
   if (!provider) return fail("IMAGE_MODEL_NOT_CONFIGURED", 503, "请先配置默认生图模型");
   const ratio = imageOptions.aspectRatios.includes("3:4") ? "3:4" : "1:1";

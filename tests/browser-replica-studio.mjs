@@ -169,14 +169,10 @@ async function offlineReplicaStudio(t, gates = {}) {
         id: "offline",
         name: "离线渠道",
         baseUrl: "https://example.invalid/v1",
-        protocol: "openai-compatible",
         hasApiKey: true,
         models: [
-          {
-            id: "gpt-image-2",
-            capabilities: ["image", "vision"],
-            imageOptions: { sizes: ["1K", "2K", "4K"], aspectRatios: ["1:1", "3:4", "4:3"], sizeMode: "pixels" },
-          },
+          { id: "gpt-image-2", capability: "image", protocol: "openai-images" },
+          { id: "gpt-image-2", capability: "vision", protocol: "openai-chat" },
         ],
       },
     ],

@@ -239,7 +239,7 @@ test("two workers share an image limit of two across three accounts and survive 
   const modelSettings = new ModelSettings({
     async read() {
       const id = workspaceOwnerId()!;
-      return { channels: [{ id, name: id, baseUrl: "https://offline.invalid", apiKey: id, models: [{ id, capabilities: ["image"] }] }],
+      return { channels: [{ id, name: id, baseUrl: "https://offline.invalid", apiKey: id, models: [{ id, capability: "image", protocol: "openai-images" }] }],
         preferences: { image: { channelId: id, modelId: id }, vision: null, video: null } };
     },
     async update() { throw new Error("read only"); },
@@ -489,8 +489,8 @@ async function videoFixture(t: TestContext, timeout = 6000, interval = 240) {
   const modelSettings = new ModelSettings({
     async read() {
       const id = workspaceOwnerId()!;
-      return { channels: [{ id, name: id, protocol: "openai-compatible", apiKey: "private-test-key", baseUrl: "https://offline.invalid",
-        models: [{ id: "vision", capabilities: ["vision"] }, { id: "minimax-h3", capabilities: ["video"] }] }],
+      return { channels: [{ id, name: id, apiKey: "private-test-key", baseUrl: "https://offline.invalid",
+        models: [{ id: "vision", capability: "vision", protocol: "openai-chat" }, { id: "minimax-h3", capability: "video", protocol: "openai-videos" }] }],
         preferences: { image: null, vision: { channelId: id, modelId: "vision" }, video: { channelId: id, modelId: "minimax-h3" } } };
     },
     async update() { throw Error("read only"); },

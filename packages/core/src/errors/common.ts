@@ -10,6 +10,6 @@ export const commonErrorMessages = {
   PAYLOAD_TOO_LARGE: "请求体超过大小限制",
   IMAGE_DIMENSIONS_TOO_LARGE: "图片尺寸超过限制",
   MISSING_IDEMPOTENCY_KEY: "生成请求缺少幂等键",
-  LLM_NOT_CONFIGURED: "请前往配置 → 偏好设置，选择默认多模态模型",
+  LLM_NOT_CONFIGURED: "请前往配置 → 偏好设置，选择默认文本模型",
   INVALID_PAGINATION: "分页参数无效",
 };

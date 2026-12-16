@@ -378,7 +378,7 @@ export async function analyzeReplicaPrompts(params: AnalyzeReplicaPromptsParams)
   rawOutput: unknown;
 }> {
   if (!params.llm.generateReplicaPrompts) {
-    throw new ReplicaPromptError("REPLICA_LLM_NOT_SUPPORTED", ["当前多模态模型客户端不支持爆品图复刻分析"]);
+    throw new ReplicaPromptError("REPLICA_LLM_NOT_SUPPORTED", ["当前文本模型客户端不支持爆品图复刻分析"]);
   }
   const input = buildReplicaPromptInput(params);
   const rawOutput = await params.llm.generateReplicaPrompts(input);

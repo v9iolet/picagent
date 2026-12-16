@@ -56,8 +56,7 @@ export async function offlineCanvas(t, sizes = ["1K", "2K"], aspectRatios = ["1:
   const settings = {
     channels: [{
       id: "offline", name: "离线测试", models: [{
-        id: "gpt-image-2", capabilities: ["image"],
-        imageOptions,
+        id: "gpt-image-2", capability: "image", protocol: "openai-images",
       }],
     }],
     preferences: { image: { channelId: "offline", modelId: "gpt-image-2" }, vision: null, video: null },

@@ -8,16 +8,16 @@ import { waitUntil } from "./wait-until.js";
 import { createSuiteStudioApp } from "@picagent/api/app";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
-import { ModelSettings, type ModelSettingsState } from "@picagent/core/model-settings";
-import { defaultVideoOptions, resolveImageSize, type ModelChannelInput } from "@picagent/shared/model-settings";
+import { runWithRequestActor } from "@picagent/core/auth/request-actor";
+import { MemoryModelSettingsRepository, ModelSettings, normalizeModelSettingsState, type ModelSettingsState } from "@picagent/core/model-settings";
+import { defaultVideoOptions, inferModelProtocol, resolveImageSize, resolveModelSpec, type ModelChannelInput } from "@picagent/shared/model-settings";
 
 const path = "/api/model-settings";
 const channel = {
   name: "测试渠道",
-  protocol: "openai-compatible",
   baseUrl: "http://127.0.0.1:9999/v1",
   apiKey: "test-secret",
-  models: [{ id: "shared-model", capabilities: ["image"] }],
+  models: [{ id: "shared-model", capability: "image", protocol: "openai-images" }],
 } satisfies ModelChannelInput;
 
 function setup(state: ModelSettingsState = { channels: [], preferences: { image: null, vision: null, video: null } }) {
@@ -159,7 +159,7 @@ test("updates image and vision default preferences independently and protects th
   const { api } = setup();
   const first = await api.request("POST", path + "/channels", { body: channel });
   const second = await api.request("POST", path + "/channels", { body: {
-    ...channel, name: "兼容多模态渠道", models: [{ id: "shared-model", capabilities: ["vision"] }],
+    ...channel, name: "兼容文本渠道", models: [{ id: "shared-model", capability: "vision", protocol: "openai-chat" }],
   } });
   const image = { channelId: first.body.data.channels[0].id, modelId: "shared-model" };
   const vision = { channelId: second.body.data.channels[1].id, modelId: "shared-model" };
@@ -170,7 +170,7 @@ test("updates image and vision default preferences independently and protects th
 
   const imageChannelPath = path + "/channels/" + image.channelId;
   const removeAbility = await api.request("PUT", imageChannelPath, {
-    body: { ...channel, apiKey: "", models: [{ id: "shared-model", capabilities: ["vision"] }] },
+    body: { ...channel, apiKey: "", models: [{ id: "shared-model", capability: "vision", protocol: "openai-chat" }] },
   });
   assert.equal(removeAbility.status, 409);
   assert.match(removeAbility.body.error.message, /切换或清除默认生图模型/);
@@ -183,7 +183,7 @@ test("updates image and vision default preferences independently and protects th
 
 test("sets, resolves and clears a video default, and protects it when editing channels", async () => {
   const { api, settings } = setup();
-  const models = [...channel.models, { id: "movie", capabilities: ["video"] }];
+  const models = [...channel.models, { id: "movie", capability: "video", protocol: "openai-videos" }];
   const created = await api.request("POST", path + "/channels", { body: { ...channel, models } });
   assert.equal(created.status, 201);
   const channelId = created.body.data.channels[0].id;
@@ -196,10 +196,10 @@ test("sets, resolves and clears a video default, and protects it when editing ch
   assert.deepEqual((await select(ref)).body.data.preferences, { image: null, vision: null, video: ref });
   assert.equal((await settings.resolve("video"))?.apiKey, channel.apiKey);
   assert.equal((await settings.resolve("video"))?.model, ref.modelId);
-  const edited = await api.request("PUT", endpoint, { body: { ...channel, models: [{ id: "movie", capabilities: ["vision", "video"] }] } });
+  const edited = await api.request("PUT", endpoint, { body: { ...channel, models: [{ id: "movie", capability: "vision", protocol: "openai-chat" }, { id: "movie", capability: "video", protocol: "openai-videos" }] } });
   assert.equal(edited.status, 200);
   for (const response of [
-    await api.request("PUT", endpoint, { body: { ...channel, models: [{ id: "movie", capabilities: ["vision"] }] } }),
+    await api.request("PUT", endpoint, { body: { ...channel, models: [{ id: "movie", capability: "vision", protocol: "openai-chat" }] } }),
     await api.request("DELETE", endpoint),
   ]) {
     assert.equal(response.status, 409);
@@ -226,43 +226,93 @@ test("reads stored preferences from before video was introduced", async () => {
   assert.equal(patch.body.data.preferences.video, null);
 });
 
-test("image options round-trip through channels and resolve with legacy model defaults", async () => {
-  const { api, settings } = setup();
-  const imageOptions = { sizes: ["1K", "2K"], aspectRatios: ["1:1", "2:3"], sizeMode: "pixels", quality: "medium" };
-  const created = await api.request("POST", path + "/channels", { body: {
-    ...channel, models: [{ id: "gpt-image-2.5-flare-special", capabilities: ["image"], imageOptions }],
-  } });
-  const saved = created.body.data.channels[0];
-  assert.deepEqual(saved.models[0].imageOptions, imageOptions);
-  await api.request("PATCH", path + "/preferences", { body: { image: { channelId: saved.id, modelId: saved.models[0].id } } });
-  assert.deepEqual((await settings.resolve("image"))?.imageOptions, imageOptions);
-  assert.deepEqual((await api.request("GET", path)).body.data.channels[0].models[0].imageOptions, imageOptions);
-  await api.request("PUT", path + "/channels/" + saved.id, { body: {
-    ...channel, models: [{ id: saved.models[0].id, capabilities: ["image"] }],
-  } });
-  assert.deepEqual((await settings.resolve("image"))?.imageOptions, {
-    sizes: ["1K", "2K", "4K"], aspectRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "16:9", "9:16"], sizeMode: "pixels",
-  });
-  await api.request("PATCH", path + "/preferences", { body: { image: null } });
-  await api.request("PUT", path + "/channels/" + saved.id, { body: channel });
-  await api.request("PATCH", path + "/preferences", { body: { image: { channelId: saved.id, modelId: "shared-model" } } });
-  assert.deepEqual((await settings.resolve("image"))?.imageOptions, {
-    sizes: ["1K"], aspectRatios: ["1:1"], sizeMode: "tier",
+test("旧 JSON 按能力拆行，保留旧文本调用方式和已选协议，丢弃规格且重复规范化不变", async () => {
+  const ref = { channelId: "legacy", modelId: "gemini-3-pro-image-preview" };
+  const legacy = {
+    channels: [{ ...channel, id: ref.channelId, protocol: "openai-compatible", models: [
+      { id: ref.modelId, capabilities: ["vision", "image", "image", "video"] as const,
+        imageOptions: { sizes: ["1K"] }, videoOptions: { durations: [42] } },
+      { id: "claude-test", capability: "vision" as const, protocol: "openai-responses" as const },
+    ] }], preferences: { vision: ref, image: ref },
+  };
+  const expected = [
+    { id: ref.modelId, capability: "vision", protocol: "openai-chat" },
+    { id: ref.modelId, capability: "image", protocol: "gemini-generate-content" },
+    { id: ref.modelId, capability: "video", protocol: "openai-videos" },
+    { id: "claude-test", capability: "vision", protocol: "openai-responses" },
+  ];
+  const normalized = normalizeModelSettingsState(legacy);
+  assert.deepEqual(normalized.channels[0].models, expected);
+  assert.deepEqual(normalizeModelSettingsState(normalized), normalized);
+  assert.ok(!("protocol" in normalized.channels[0]));
+  assert.ok("imageOptions" in legacy.channels[0].models[0]);
+  await runWithRequestActor({ kind: "offline_test" }, async () => {
+    const repository = new MemoryModelSettingsRepository(legacy);
+    const settings = new ModelSettings(repository);
+    assert.deepEqual(await repository.read(), normalized);
+    assert.equal((await settings.resolve("vision"))?.protocol, "openai-chat");
+    assert.deepEqual((await settings.resolve("image"))?.imageOptions?.sizes, ["1K", "2K", "4K"]);
+    await settings.updatePreferences({ video: ref });
+    assert.deepEqual((await settings.resolve("video"))?.videoOptions, defaultVideoOptions("unknown"));
+    assert.deepEqual((await repository.read()).channels[0].models, expected);
+    assert.doesNotMatch(JSON.stringify(await settings.read()), /test-secret|imageOptions|videoOptions/);
   });
 });
 
-test("invalid image options are rejected without losing the saved capability configuration", async () => {
-  const { api } = setup();
-  for (const imageOptions of [
-    { sizes: [], aspectRatios: ["1:1"], sizeMode: "pixels" },
-    { sizes: ["8K"], aspectRatios: ["1:1"], sizeMode: "pixels" },
-    { sizes: ["1K"], aspectRatios: ["0:3"], sizeMode: "pixels" },
-    { sizes: ["1K"], aspectRatios: ["1:1"], sizeMode: "unknown" },
-    { sizes: ["1K"], aspectRatios: ["1:1"], sizeMode: "pixels", quality: "ultra" },
-  ]) {
-    assert.equal((await api.request("POST", path + "/channels", { body: { ...channel, models: [{ ...channel.models[0], imageOptions }] } })).status, 400);
+test("推断仅用于新模型，文本按家族推荐，视频统一使用 openai-videos", () => {
+  for (const [id, expected] of [
+    ["claude-sonnet", "anthropic-messages"], ["Gemini-pro", "gemini-generate-content"],
+    ["GPT-5", "openai-responses"], ["codex-mini", "openai-responses"],
+    ["my-claude", "openai-chat"], ["deepseek-flash", "openai-chat"],
+  ]) assert.equal(inferModelProtocol(id, "vision", channel.baseUrl), expected);
+  assert.equal(inferModelProtocol("grok-imagine-video", "video", channel.baseUrl), "openai-videos");
+});
+
+test("同渠道同 ID 的不同能力独立保存与解析，显式协议优先于推断", async () => {
+  const { api, settings } = setup();
+  const id = "gpt-image-2.5-flare-special";
+  const models = [
+    { id, capability: "vision", protocol: "anthropic-messages" },
+    { id, capability: "image", protocol: "async-image-task" },
+    { id, capability: "video", protocol: "openai-videos" },
+  ];
+  const created = await api.request("POST", path + "/channels", { body: { ...channel, models } });
+  assert.equal(created.status, 201);
+  const saved = created.body.data.channels[0];
+  assert.deepEqual(saved.models, models);
+  const ref = { channelId: saved.id, modelId: id };
+  await settings.updatePreferences({ image: ref, vision: ref, video: ref });
+  const image = await settings.resolve("image");
+  assert.equal(image?.protocol, "async-image-task");
+  assert.deepEqual(image?.imageOptions, {
+    sizes: ["1K", "2K", "4K"], aspectRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "16:9", "9:16"], sizeMode: "pixels",
+  });
+  assert.equal((await settings.resolve("vision"))?.protocol, "anthropic-messages");
+  assert.equal((await settings.resolve("video"))?.protocol, "openai-videos");
+  const blocked = await api.request("PUT", path + "/channels/" + saved.id, { body: { ...channel, models: models.slice(1) } });
+  assert.equal(blocked.status, 409);
+  assert.match(blocked.body.error.message, /默认文本模型/);
+});
+
+test("HTTP 和直接保存均拒绝预留协议、错误能力、重复行及手填规格", async () => {
+  const { api, settings } = setup();
+  const [model] = channel.models;
+  for (const [models, code] of [
+    ...["grok-videos", "volcengine-ark"].map(protocol => [[{ ...model, capability: "video", protocol }], "MODEL_PROTOCOL_NOT_AVAILABLE"]),
+    [[{ ...model, protocol: "openai-chat" }], "MODEL_PROTOCOL_CAPABILITY_MISMATCH"],
+    [[{ ...model, protocol: "bogus" }], "INVALID_CHANNEL_MODELS"],
+    [[model, { ...model, id: " shared-model ", protocol: "dashscope-images" }], "INVALID_CHANNEL_MODELS"],
+    [[{ ...model, imageOptions: {} }], "INVALID_CHANNEL_MODELS"],
+    [[{ ...model, videoOptions: {} }], "INVALID_CHANNEL_MODELS"],
+    [[{ id: model.id, capabilities: ["image"] }], "INVALID_CHANNEL_MODELS"],
+  ] as const) {
+    const body = { ...channel, models };
+    const response = await api.request("POST", path + "/channels", { body });
+    assert.equal(response.status, 400);
+    assert.equal(response.body.error.code, code);
+    await assert.rejects(settings.saveChannel(body as ModelChannelInput), { code });
   }
-  assert.deepEqual((await api.request("GET", path)).body.data.channels, []);
+  assert.deepEqual((await settings.read()).channels, []);
 });
 
 test("pixel conversion maps seven aspect ratios at 1K, 2K and 4K", () => {
@@ -285,56 +335,42 @@ test("pixel conversion maps seven aspect ratios at 1K, 2K and 4K", () => {
 
 test("video defaults match official models and the unknown model fallback", () => {
   const common = {
-    durations: [5, 8, 10, 15], resolutions: ["720p"], aspectRatios: ["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"],
+    durations: Array.from({ length: 12 }, (_, index) => index + 4), resolutions: ["720p"], aspectRatios: ["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"],
     maxReferenceImages: 9, maxReferenceVideos: 3, supportsAudioToggle: true, requiresPublicMediaUrl: "all_media",
   };
   const fullHD = ["720p", "1080p"];
   for (const [id, overrides] of [
-    ["MiniMax-H3", { resolutions: ["768P"], supportsAudioToggle: false, requiresPublicMediaUrl: "videos_only" }],
-    ["doubao-seedance-2-5-260628", { resolutions: fullHD, maxReferenceImages: 30, maxReferenceVideos: 10 }],
+    ["MiniMax-H3", { durations: [5, 8, 10, 15], resolutions: ["768P"], supportsAudioToggle: false, requiresPublicMediaUrl: "videos_only" }],
+    ["doubao-seedance-2-5-260628", { durations: Array.from({ length: 27 }, (_, index) => index + 4), resolutions: fullHD, maxReferenceImages: 30, maxReferenceVideos: 10 }],
     ["doubao-seedance-2-0-260128", { resolutions: fullHD }],
     ["doubao-seedance-2-0-fast-260128", {}], ["doubao-seedance-2-0-mini-260615", {}],
-    ["unknown", { aspectRatios: ["9:16", "16:9", "1:1"] }],
+    ["unknown", { durations: [5, 8, 10, 15], aspectRatios: ["9:16", "16:9", "1:1"] }],
   ] as const) assert.deepEqual(defaultVideoOptions(id), { ...common, ...overrides }, id);
 });
 
-test("custom video options round-trip and invalid updates preserve the selected model", async () => {
-  const { api, settings } = setup();
-  const model = { id: "MiniMax-H3", capabilities: ["video"] };
-  const defaults = defaultVideoOptions(model.id);
-  const body = (videoOptions?: unknown) => ({ ...channel, models: [{ ...model, videoOptions }] });
-  const custom = { ...defaults, durations: [1, 30], resolutions: ["480P", "2K"], maxReferenceVideos: 0 };
-  const created = await api.request("POST", path + "/channels", { body: body({ ...custom, durations: [30, 1, 30] }) });
-  assert.equal(created.status, 201);
-  const saved = created.body.data.channels[0];
-  assert.deepEqual(saved.models[0].videoOptions, custom);
-  const video = { channelId: saved.id, modelId: model.id };
-  await api.request("PATCH", path + "/preferences", { body: { video } });
-  const patch = await api.request("PATCH", path + "/preferences", { body: { vision: null } });
-  assert.deepEqual(patch.body.data.preferences.video, video);
-  const update = (options?: unknown) => api.request("PUT", path + "/channels/" + saved.id, { body: body(options) });
-  for (const options of [null, {}, ...[
-    { durations: [] }, { durations: [0] }, { durations: [31] }, { durations: [1.5] }, { durations: ["5"] },
-    { resolutions: [] }, { resolutions: [" "] }, { aspectRatios: [] }, { aspectRatios: ["0:1"] }, { aspectRatios: ["1:99999"] },
-    { maxReferenceImages: 31 }, { maxReferenceImages: -1 }, { maxReferenceVideos: 11 }, { maxReferenceVideos: 0.5 },
-    { supportsAudioToggle: "false" }, { requiresPublicMediaUrl: "all" },
-  ].map((invalid) => ({ ...custom, ...invalid }))]) {
-    const res = await update(options);
-    assert.equal(res.status, 400);
-    assert.equal(res.body.error.code, "INVALID_VIDEO_OPTIONS");
-  }
-  assert.deepEqual((await settings.resolve("video"))?.videoOptions, custom);
-  const updated = { ...custom, maxReferenceImages: 0 };
-  assert.equal((await update(updated)).status, 200);
-  assert.deepEqual((await settings.resolve("video"))?.videoOptions, updated);
-  assert.equal((await update()).status, 200);
-  assert.deepEqual((await settings.resolve("video"))?.videoOptions, defaults);
-  await api.request("PATCH", path + "/preferences", { body: { video: null } });
-  const disabled = await api.request("PUT", path + "/channels/" + saved.id, { body: {
-    ...channel, models: [{ ...model, capabilities: ["vision"], videoOptions: {} }],
-  } });
-  assert.equal(disabled.status, 200);
-  assert.equal(disabled.body.data.channels[0].models[0].videoOptions, undefined);
+test("目录按版本和协议提供独立规格，未知别名回退到协议默认值", () => {
+  const image = (id: string) => resolveModelSpec(id, "image", "openai-images").imageOptions;
+  assert.deepEqual(image("grok-imagine-image-2.0").sizes, ["1K", "2K"]);
+  assert.deepEqual(image("gemini-3.1-flash-lite-image-preview").sizes, ["1K"]);
+  assert.deepEqual(image("gpt-image-2.6-sunburst-special").sizes, ["1K", "2K", "4K"]);
+  assert.deepEqual(image("alias"), { sizes: ["1K"], aspectRatios: ["1:1"], sizeMode: "tier" });
+  assert.deepEqual(resolveModelSpec("alias", "image", "dashscope-images").imageOptions, image("qwen-image-2.1-pro"));
+  assert.deepEqual(resolveModelSpec("alias", "image", "gemini-generate-content").imageOptions, image("gemini-nano-banana-3"));
+  assert.deepEqual(resolveModelSpec("gemini-3-pro-image", "vision", "gemini-generate-content"), {});
+  const magi = defaultVideoOptions("MAGI-2");
+  assert.deepEqual(magi.resolutions, ["1080p"]);
+  assert.deepEqual(magi.durations, Array.from({ length: 27 }, (_, index) => index + 4));
+  assert.equal(magi.maxReferenceImages, 10);
+  assert.equal(magi.maxReferenceVideos, 5);
+  assert.equal(magi.supportsAudioToggle, true);
+  magi.durations.pop();
+  assert.equal(defaultVideoOptions("magi-2").durations.at(-1), 30);
+  const wan = defaultVideoOptions("wan3.0-image-prime-720p");
+  assert.deepEqual(wan.resolutions, ["720p"]);
+  assert.deepEqual(defaultVideoOptions("wan3.0-video-1080p").resolutions, ["1080p"]);
+  assert.equal(wan.maxReferenceVideos, 0);
+  assert.equal(wan.aspectRatios.includes("21:9"), false);
+  assert.deepEqual(wan.durations, Array.from({ length: 29 }, (_, index) => index + 2));
 });
 
 test("模型列表超过 4 MiB 时取消响应流，对声明长度与分块传输均生效", async t => {

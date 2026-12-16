@@ -16,7 +16,7 @@ const fail = (code: string, status = 400): ImageEditorApiResponse => {
   if (code === "RESTORE_PRODUCT_REFERENCE_INVALID" && workspaceOwnerId()) return failApi(code, 404);
   if (code === "IMAGE_EDIT_IN_PROGRESS") return failApi(code, 409);
   if (code === "IMAGE_PROVIDER_NOT_CONFIGURED" || code === "OCR_PROVIDER_UNAVAILABLE") {
-    const purpose = code === "OCR_PROVIDER_UNAVAILABLE" ? "多模态" : "生图";
+    const purpose = code === "OCR_PROVIDER_UNAVAILABLE" ? "文本" : "生图";
     return failApi(code, 503, `请前往配置 → 偏好设置，选择默认${purpose}模型`);
   }
   return { status, body: { error: { code, message: editErrors[code] ?? code }, requestId: randomUUID() } };

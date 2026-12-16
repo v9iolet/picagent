@@ -963,8 +963,8 @@ for (const status of ["failed", "partial_failed"]) {
   test(`retry_failed 从 ${status} 原位补图，复用规划、提示词和文案，使用新渠道`, async t => {
     const settings: ModelSettingsState = {
       channels: ["old", "new"].map(id => ({
-        id, name: id, protocol: "openai-compatible", apiKey: "test", baseUrl: "https://offline.invalid",
-        models: [{ id, capabilities: ["image"] }],
+        id, name: id, apiKey: "test", baseUrl: "https://offline.invalid",
+        models: [{ id, capability: "image", protocol: "openai-images" }],
       })),
       preferences: { vision: null, video: null, image: { channelId: "old", modelId: "old" } },
     };
@@ -1903,10 +1903,10 @@ test("普通套图按镜头选图并冻结实际质量、类别模板及请求�
   }
 });
 
-test("显式任务质量优先，其次采用渠道质量，尝试快照与实际请求一致", async t => {
+test("显式任务质量优先，否则采用默认质量，尝试快照与实际请求一致", async t => {
   const settings: ModelSettingsState = {
-    channels: [{ id: "demo", name: "demo", protocol: "openai-compatible", apiKey: "test", baseUrl: "https://offline.invalid",
-      models: [{ id: "image", capabilities: ["image"], imageOptions: { sizes: ["1K"], aspectRatios: ["1:1"], sizeMode: "tier", quality: "low" } }] }],
+    channels: [{ id: "demo", name: "demo", apiKey: "test", baseUrl: "https://offline.invalid",
+      models: [{ id: "image", capability: "image", protocol: "openai-images" }] }],
     preferences: { vision: null, video: null, image: { channelId: "demo", modelId: "image" } },
   };
   const requests: ImageEditRequest[] = [];
@@ -1921,8 +1921,8 @@ test("显式任务质量优先，其次采用渠道质量，尝试快照与实�
     await start(f.app, f.suite.id, "quality");
     const run = await waitPipeline(f.app, f.suite.id, ["completed"]);
     const [attempt] = (await f.taskRepository.listTaskVersions(run.taskIds[0])).attempts;
-    assert.equal(attempt.requestSummary.quality, quality ?? "low");
-    assert.equal(requests.at(-1)?.quality, quality ?? "low");
+    assert.equal(attempt.requestSummary.quality, quality ?? "high");
+    assert.equal(requests.at(-1)?.quality, quality ?? "high");
   }
 });
 

@@ -59,6 +59,7 @@ function invalidResponse() {
 }
 
 function videosEndpoint(channel: VideoChannel) {
+  if (channel.protocol !== "openai-videos") throw new VideoProviderError("MODEL_PROTOCOL_NOT_AVAILABLE", "该视频协议尚未接通");
   return providerBaseUrl(channel.baseUrl).replace(/\/+$/, "") + "/videos";
 }
 function taskEndpoint(request: VideoQueryRequest) {
@@ -150,6 +151,7 @@ export class VibeApiVideoProvider implements VideoProvider {
       imageByteLengths: request.images.map(image => image.startsWith("data:") ?
         Buffer.byteLength(image.slice(image.indexOf(",") + 1), "base64") : Buffer.byteLength(image)) };
     return observe("submit", request.channel, input, async () => {
+      const endpoint = videosEndpoint(request.channel);
       const body = buildVideoSubmitBody(request);
       // The gateway fetches these links from its own network. Reject private answers visible here as well.
       const hosts = new Set([...request.images, ...request.videos].filter(raw => !raw.startsWith("data:"))
@@ -160,7 +162,7 @@ export class VibeApiVideoProvider implements VideoProvider {
           throw new VideoProviderError("UNSAFE_VIDEO_URL", "参考素材主机解析到不安全的地址");
         }
       }));
-      const data = await this.json(request.channel, videosEndpoint(request.channel), body);
+      const data = await this.json(request.channel, endpoint, body);
       if (typeof data.id !== "string" || !data.id.trim() || data.id === "." || data.id === "..") throw invalidResponse();
       return { providerTaskId: data.id, renderedPrompt: body.prompt, rawStatus: typeof data.status === "string" ? data.status : "submitted" };
     });

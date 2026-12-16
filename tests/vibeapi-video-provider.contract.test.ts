@@ -35,7 +35,7 @@ async function fixture(t: TestContext, handler: RequestListener, downloadTimeout
   t.after(async () => { await agent.destroy(); await new Promise<void>(resolve => server.close(() => resolve())); });
   const fetcher: typeof fetch = (url, init) => fetch(url, { dispatcher: agent, ...init });
   const baseUrl = `http://gateway.test:${port}`;
-  const channel = { model: "MiniMax-H3", source: { baseUrl, channelId: "abc", channelName: "test" }, baseUrl, apiKey };
+  const channel = { protocol: "openai-videos" as const, model: "MiniMax-H3", source: { baseUrl, channelId: "abc", channelName: "test" }, baseUrl, apiKey };
   return { provider: new VibeApiVideoProvider(fetcher, agent, async host => {
     assert.equal(host, "cdn.test");
     return [{ address: "1.1.1.1", family: 4 }];
@@ -44,6 +44,15 @@ async function fixture(t: TestContext, handler: RequestListener, downloadTimeout
 
 // 此文件的模型网关是本地 HTTP 测试桩。
 process.env.MODEL_ALLOW_PRIVATE_BASE_URL = "true";
+
+test("预留视频协议不会向兼容网关发送请求", async t => {
+  const { provider, channel } = await fixture(t, () => assert.fail("unexpected request"));
+  for (const protocol of ["grok-videos", "volcengine-ark"] as const) {
+    await assert.rejects(provider.submitTask({ channel: { ...channel, protocol }, prompt: "shot",
+      aspectRatio: "9:16", durationSeconds: 5, resolution: "768P", images: [], videos: [],
+    }), { code: "MODEL_PROTOCOL_NOT_AVAILABLE" });
+  }
+});
 
 test("submit and poll using the gateway wire protocol, normalize all states and failures", async t => {
   let response: unknown = { id: "task/id", status: "queued" };

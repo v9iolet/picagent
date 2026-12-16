@@ -401,7 +401,7 @@ export function formatOcrErrorMessage(error: unknown): string {
     return "文字识别服务连接失败，可点击重新识别，或直接在图片上框选并手动输入原文字与新文字";
   }
   if (trimmed === "OCR_PROVIDER_UNAVAILABLE") {
-    return "当前未配置多模态识字模型，请在图片上拖拽框选原文字区域并手动输入原文字与新文字";
+    return "当前未配置用于识字的文本模型，请在图片上拖拽框选原文字区域并手动输入原文字与新文字";
   }
   if (trimmed === "SOURCE_VERSION_NOT_FOUND") {
     return "未找到待识别的图片版本，请刷新画布后重试";

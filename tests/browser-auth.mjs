@@ -295,8 +295,8 @@ test("普通用户从首页草稿打开个人模型配置，返回后保留输�
   await settings.waitForURL(new URL("/settings", url).href);
   const base = new URL("/api/model-settings/", url);
   const saved = await settings.request.post(new URL("channels", base).href, { data: {
-    name: "测试", protocol: "openai-compatible", baseUrl: "https://1.1.1.1", apiKey: "fixture",
-    models: [{ id: "vision", capabilities: ["vision"] }],
+    name: "测试", baseUrl: "https://1.1.1.1", apiKey: "fixture",
+    models: [{ id: "vision", capability: "vision", protocol: "openai-chat" }],
   } });
   assert.equal(saved.status(), 201);
   const { data } = await saved.json();

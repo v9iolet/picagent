@@ -126,9 +126,8 @@ test("无默认模型、错误表单、非严格扩写输出在出图前拦截",
 
 test("默认渠道执行发布模板，方图模型通过文生图协议回退 1:1", async t => {
   const state: ModelSettingsState = {
-    channels: [{ id: "local", name: "离线", protocol: "openai-compatible", baseUrl: "https://offline.invalid/v1", apiKey: "local-test-key",
-      models: [{ id: "vision", capabilities: ["vision"] }, { id: "square", capabilities: ["image"],
-        imageOptions: { sizeMode: "pixels", sizes: ["1K"], aspectRatios: ["1:1"] } }] }],
+    channels: [{ id: "local", name: "离线", baseUrl: "https://offline.invalid/v1", apiKey: "local-test-key",
+      models: [{ id: "vision", capability: "vision", protocol: "openai-chat" }, { id: "square", capability: "image", protocol: "openai-images" }] }],
     preferences: { video: null, image: { channelId: "local", modelId: "square" }, vision: { channelId: "local", modelId: "vision" } },
   };
   const modelSettings = new ModelSettings({ async read() { return state; }, async update() { throw Error("unexpected update"); } });
@@ -143,7 +142,7 @@ test("默认渠道执行发布模板，方图模型通过文生图协议回退 1
       const fenced = ["```json", JSON.stringify({ prompt: "portrait", summary: "😀".repeat(301) }), "```"].join("\n");
       return Response.json({ choices: [{ message: { content: fenced } }] });
     }
-    assert.equal(body.size, "1024x1024");
+    assert.equal(body.size, "1K");
     assert.equal(body.prompt, "portrait");
     assert.equal(body.n, 1);
     assert.equal(body.image, undefined);

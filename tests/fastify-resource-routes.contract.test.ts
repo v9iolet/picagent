@@ -125,8 +125,8 @@ test("渠道拒绝私网和混合 DNS 应答，密钥与默认模型按工作区
   const network = createModelChannelNetwork({ allowPrivateBaseUrl: false, lookup: async () =>
     [{ address: "1.1.1.1", family: 4 }, { address: "10.0.0.1", family: 4 }] });
   const app = host(t, { authService: service, modelSettings: new ModelSettings(new MemoryModelSettingsRepository(), network) });
-  const channel = { name: "测试", protocol: "openai-compatible", apiKey: "private-test-key",
-    models: [{ id: "test", capabilities: ["image", "vision", "video"] }] };
+  const channel = { name: "测试", apiKey: "private-test-key",
+    models: [{ id: "test", capability: "image", protocol: "openai-images" }, { id: "test", capability: "vision", protocol: "openai-chat" }, { id: "test", capability: "video", protocol: "openai-videos" }] };
   const url = settings + "/channels";
   for (const baseUrl of ["http://127.0.0.1", "https://mixed.test"]) {
     const denied = await app.inject({ method: "POST", url, headers: reader, payload: { ...channel, baseUrl } });

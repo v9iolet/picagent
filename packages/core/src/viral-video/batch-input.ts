@@ -97,7 +97,7 @@ export async function prepareBatch(s: StudioServices, payload: unknown, keys: st
   const suiteId = randomUUID();
   const batch: ViralBatch = { suiteId, inputSnapshot: input, productCardSnapshot: card.snapshot && { ...card.snapshot },
     creatorSnapshot: creator && { ...creator }, hookSnapshot: hook && { ...hook }, planSnapshot: null };
-  if (!await s.deps.modelSettings?.resolve("vision")) throw new BatchError("VISION_MODEL_NOT_CONFIGURED", "请先配置默认视觉模型", 503);
+  if (!await s.deps.modelSettings?.resolve("vision")) throw new BatchError("VISION_MODEL_NOT_CONFIGURED", "请先配置默认文本模型", 503);
   const channel = await videoChannel(s, batch);
   const errors = validateViralVideoForm(input as unknown as ViralVideoForm, channel.videoOptions ?? defaultVideoOptions(channel.model));
   if (typeof input.needPostCopy !== "boolean" || errors.length) throw new BatchError("INVALID_VIDEO_FORM", errors[0] ?? "请选择是否生成社媒文案");

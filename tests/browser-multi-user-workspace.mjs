@@ -26,11 +26,11 @@ async function configureChannel(page, gateway) {
   await page.getByLabel("模型 ID").fill("local-model");
   await button(page, "添加").click();
   await button(page, "确定").click();
-  for (const label of ["生图", "多模态"]) await page.getByLabel(label, { exact: true }).check();
+  for (const label of ["生图", "文本"]) await page.getByLabel(label, { exact: true }).check();
   await button(page, "保存渠道").click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   await page.getByRole("tab", { name: "偏好设置" }).click();
-  for (const capability of ["生图", "多模态"]) {
+  for (const capability of ["生图", "文本"]) {
     await page.getByLabel("默认" + capability + "模型", { exact: true }).click();
     await page.getByRole("option", { name: "A 专属 · local-model", exact: true }).click();
   }
