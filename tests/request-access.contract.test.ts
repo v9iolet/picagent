@@ -130,10 +130,7 @@ test("普通用户无法读写模板与全局资源，管理员可读取、复�
   data(await request("PATCH", hook, { name: "内置开场" }));
   data(await request("DELETE", hook));
   data(await request("DELETE", base + "/" + seed.id));
-  const personal = data<{ id: string }>(await app.request("POST", hooks, { headers: reader, body: {
-    name: "个人钩子", categoryCode: "scene_transition", intro: "移开手掌", durationSeconds: 5,
-    videoSourceKind: "external_url", externalVideoUrl: "https://media.example.com/personal.mp4",
-  } }), 201);
+  const personal = data<{ id: string }>(await app.request("POST", hooks, { headers: reader, body: builtinHooks[0] }), 201);
   data(await app.request("PATCH", hooks + "/" + personal.id, { headers: reader, body: { name: "我的开场" } }));
   data(await app.request("DELETE", hooks + "/" + personal.id, { headers: reader }));
 

@@ -16,7 +16,8 @@ import { DashScopeLlmClient } from "@picagent/core/providers/dashscope-llm-clien
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
 import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
-import { hookMediaStorage } from "./viral-hook-media-fixture.mjs";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { mockMixkitMedia } from "./viral-hook-media-fixture.mjs";
 import { builtinHooks } from "@picagent/core/viral-video/hook-seeds";
 import { emptyProductCardFields } from "@picagent/shared/product-card";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
@@ -40,13 +41,15 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   }
   const viralVideoRepository = new MemoryViralVideoRepository();
   const [builtin] = await viralVideoRepository.listHooks("all", null, 1);
-  await viralVideoRepository.createHook({ ...builtin, id: randomUUID(), name: "日语开场",
+  await viralVideoRepository.createHook({ ...builtin, id: randomUUID(), name: "中文开场",
+    languages: ["zh-Hans"], speechMode: "on_camera", isBuiltin: false, sortOrder: -2, externalCoverUrl: null });
+  await viralVideoRepository.createHook({ ...builtin, id: randomUUID(), name: "日语开场", externalCoverUrl: null,
     videoSourceKind: "external_url", externalVideoUrl: "https://cdn.example.com/ja.mp4", videoObjectKey: null, coverObjectKey: null,
     languages: ["ja"], speechMode: "on_camera", isBuiltin: false, sortOrder: -1 });
   await viralVideoRepository.createHook({ ...builtin, id: randomUUID(), name: "本地上传开头", videoSourceKind: "upload",
     externalVideoUrl: null, externalCoverUrl: null, videoObjectKey: "offline/clip.mp4", isBuiltin: false, sortOrder: 999 });
   const clip = await readFile(new URL("./fixtures/viral-video-vertical.mp4", import.meta.url));
-  const storage = await hookMediaStorage(clip);
+  const storage = new MemoryStorage();
   await storage.put({ key: "offline/clip.mp4", contentType: "video/mp4", bytes: clip });
   const deps = { viralVideoRepository, productCardRepository, promptRepository: prompts, repository: new MemorySuiteRepository(), storage,
     llmClient: { isFake: true, model: "mock", provider: "offline", async generateViralAiWrite() { return "展示杯盖开合"; },
@@ -84,6 +87,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
     const service = url.pathname.endsWith("/ai-write") ? writer : app;
     return fulfillApi(service, route);
   });
+  await mockMixkitMedia(page, clip);
   const btn = name => page.getByRole("button", { name, exact: true });
   const tab = name => page.getByRole("tab", { name, exact: true });
   const choose = async (label, name) => {
@@ -153,7 +157,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await btn("林青").click();
   await checkPressedHover(btn("林青"), { borderTopColor: "rgb(34, 115, 84)", backgroundColor: "rgb(243, 250, 246)" });
   const grid = page.getByLabel("钩子列表");
-  const chinese = grid.getByText(builtinHooks.find(hook => hook.languages.includes("zh-Hans")).name);
+  const chinese = grid.getByText("中文开场", { exact: true });
   const japanese = grid.getByText("日语开场", { exact: true });
   await chinese.waitFor();
   await japanese.waitFor();
@@ -200,12 +204,12 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await page.getByLabel("钩子列表").getByRole("article").last().waitFor();
   await checkPressedHover(page.getByLabel("钩子分类").getByRole("button", { pressed: true }), activePillColors);
   assert.ok(await japanese.isVisible());
-  const sources = await grid.locator("video").evaluateAll(videos => videos.map(video => new URL(video.src).pathname));
-  for (const { id } of builtinHooks) {
-    assert.ok(sources.includes(`/api/viral-video/hooks/${id}/video`));
+  const sources = await grid.locator("video").evaluateAll(videos => videos.map(video => video.src));
+  for (const { externalVideoUrl } of builtinHooks) {
+    assert.ok(sources.includes(externalVideoUrl));
   }
-  for (const [index, { id }] of builtinHooks.slice(0, 2).entries()) {
-    const size = await grid.locator(`video[poster$="/${id}/cover"]`).evaluate(async video => {
+  for (const [index, { externalCoverUrl }] of builtinHooks.slice(0, 2).entries()) {
+    const size = await grid.locator(`video[poster="${externalCoverUrl}"]`).evaluate(async video => {
       const image = new Image();
       image.src = video.poster;
       await image.decode();
@@ -367,7 +371,7 @@ test("1440×900 爆款视频访客预览、登录认领、出镜达人、钩子�
     }],
   }));
   const { page, url, calls } = await fixture(t, {
-    storage: await hookMediaStorage(clip),
+    storage: new MemoryStorage(),
     authService: roles.service, viralVideoRepository: new MemoryViralVideoRepository(), promptRepository: prompts,
     modelSettings: new ModelSettings({ read: async () => ({
       channels: [{ id: "offline", name: "离线", apiKey: "fixture", baseUrl: "https://offline.invalid",
@@ -393,6 +397,7 @@ test("1440×900 爆款视频访客预览、登录认领、出镜达人、钩子�
     const { pathname, searchParams } = new URL(request.url());
     if (pathname.startsWith("/api/viral-video/hooks") || searchParams.get("scope") === "mine") privateRequests.push(pathname);
   });
+  await mockMixkitMedia(page, clip);
   await page.goto(path);
   const creator = button("陈默");
   await creator.locator("img").evaluate(image => image.decode());
@@ -432,9 +437,9 @@ test("1440×900 爆款视频访客预览、登录认领、出镜达人、钩子�
   for (const hook of builtinHooks) await grid.getByText(hook.name, { exact: true }).waitFor();
   const panel = page.getByRole("region", { name: "开头钩子库" });
   assert.equal(await panel.getByText(/钩子语言|口播模式|适用品类|跟随语言设置|清空筛选|无口播钩子适用于所有语言/).count(), 0);
-  assert.equal(await grid.getByRole("article").count(), 5);
-  assert.equal(await grid.getByText("无口播", { exact: true }).count(), 4);
-  assert.equal(await grid.getByText("出镜口播", { exact: true }).count(), 1);
+  assert.equal(await grid.getByRole("article").count(), 18);
+  assert.equal(await grid.getByText("无口播", { exact: true }).count(), 18);
+  assert.equal(await grid.getByText("出镜口播", { exact: true }).count(), 0);
   await check("config", submit, page.getByRole("combobox", { name: "目标市场" }), button("＋ 管理/新增钩子"));
   await button("查看全部出镜达人").click();
   const dialog = page.getByRole("dialog");
