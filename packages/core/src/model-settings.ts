@@ -2,8 +2,13 @@ import { requireAuthenticatedActor } from "./auth/request-actor.js";
 import { modelChannelNetwork, PrivateModelUrlError } from "./providers/model-channel-network.js";
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { capabilityLabels, defaultImageOptions, defaultVideoOptions, type VideoOptions, MODEL_CAPABILITIES, type ModelCapability, type ModelChannelInput, type ModelChannelSnapshot, type ModelPreferences, type ModelSettingsView } from "@picagent/shared/model-settings";
-import { videoOptionsSchema, type ModelDiscovery } from "@picagent/shared/model-settings-schemas";
+import {
+  capabilityLabels, inferModelProtocol, isModelProtocolFor, MODEL_CAPABILITIES, modelProtocols, resolveModelSpec,
+  type ChannelModel, type ModelCapability, type ModelChannelInput, type ModelChannelSnapshot, type ModelPreferences, type ModelSettingsView,
+} from "@picagent/shared/model-settings";
+import { modelChannelSchema, type ModelDiscovery } from "@picagent/shared/model-settings-schemas";
+import { resourceErrorMessages } from "@picagent/shared/resource-errors";
+import { validationError } from "@picagent/shared/validation";
 import { parseProviderJson } from "./providers/provider-json.js";
 
 interface StoredChannel extends ModelChannelInput { id: string }
@@ -11,6 +16,36 @@ interface StoredChannel extends ModelChannelInput { id: string }
 export interface ModelSettingsState {
   channels: StoredChannel[];
   preferences: ModelPreferences;
+}
+
+type StoredModel = (ChannelModel | { id: string; capabilities: readonly ModelCapability[] }) & {
+  imageOptions?: unknown;
+  videoOptions?: unknown;
+};
+
+/** 仅用于仓储读取；旧版渠道固定的 openai-compatible 字段不参与请求分派。 */
+export interface PersistedModelSettingsState {
+  channels: (Omit<StoredChannel, "models"> & { protocol?: string; models: StoredModel[] })[];
+  preferences: Partial<ModelPreferences>;
+}
+
+/** 只在读取 JSON 和进入写事务时转换；不回写、不复制旧规格或渠道级协议。 */
+export function normalizeModelSettingsState(state: PersistedModelSettingsState): ModelSettingsState {
+  const channels = state.channels.map(({ id, name, apiKey, baseUrl, models }) => {
+    const rows: ChannelModel[] = [];
+    for (const model of models) {
+      if ("capabilities" in model) {
+        for (const capability of new Set(model.capabilities)) {
+          const protocol = capability === "vision" ? "openai-chat" : inferModelProtocol(model.id, capability, baseUrl);
+          rows.push({ id: model.id, capability, protocol });
+        }
+      } else {
+        rows.push({ id: model.id, capability: model.capability, protocol: model.protocol });
+      }
+    }
+    return { id, name, apiKey, baseUrl, models: rows };
+  });
+  return { channels, preferences: { ...emptySettings().preferences, ...state.preferences } };
 }
 
 interface SettingsRepository {
@@ -36,18 +71,12 @@ function resolveApiKey(input: unknown, baseUrl: string, previous?: StoredChannel
   return apiKey;
 }
 
-export function validateVideoOptions(value: unknown): VideoOptions {
-  const result = videoOptionsSchema.safeParse(value);
-  if (!result.success) throw new SettingsError("INVALID_VIDEO_OPTIONS", "请填写有效的视频规格能力");
-  return result.data;
-}
-
 function assertReferences(state: ModelSettingsState, status: 400 | 409) {
   for (const capability of MODEL_CAPABILITIES) {
     const ref = state.preferences[capability];
     if (!ref) continue;
     const channel = state.channels.find((item) => item.id === ref.channelId);
-    if (!channel?.models.some((model) => model.id === ref.modelId && model.capabilities.includes(capability))) {
+    if (!channel?.models.some((model) => model.id === ref.modelId && model.capability === capability)) {
       const label = capabilityLabels[capability];
       throw new SettingsError("INVALID_DEFAULT_MODEL", status === 409
         ? `请先在偏好设置中切换或清除默认${label}模型`
@@ -90,16 +119,21 @@ async function readModelList(response: Response) {
 export class ModelSettings {
   constructor(private readonly repository: SettingsRepository, private readonly network = modelChannelNetwork) {}
 
-  async resolve(capability: ModelCapability, reference?: { channelId: string; modelId: string }) {
+  /** 按 ID 和能力定位唯一一行；适配器应直接使用返回的协议和规格。 */
+  async resolve<Capability extends ModelCapability>(capability: Capability, reference?: { channelId: string; modelId: string }) {
     const state = await this.repository.read();
     const ref = reference ?? state.preferences[capability];
     const channel = state.channels.find((item) => item.id === ref?.channelId);
-    if (!ref || !channel?.apiKey || !channel.models.some((model) => model.id === ref.modelId && model.capabilities.includes(capability))) return null;
+    if (!ref || !channel?.apiKey) return null;
+    const model = channel.models.find(item => item.id === ref.modelId && item.capability === capability);
+    if (!model) return null;
+    const { protocol } = model;
+    if (!isModelProtocolFor(protocol, capability) || modelProtocols[protocol].reserved) {
+      throw new SettingsError("MODEL_PROTOCOL_NOT_AVAILABLE", resourceErrorMessages.MODEL_PROTOCOL_NOT_AVAILABLE);
+    }
     const source: ModelChannelSnapshot = { channelId: channel.id, channelName: channel.name, baseUrl: channel.baseUrl };
-    const model = channel.models.find((model) => model.id === ref.modelId)!;
-    return { model: ref.modelId, apiKey: channel.apiKey, baseUrl: providerBaseUrl(channel.baseUrl), source,
-      ...(capability === "video" ? { videoOptions: model.videoOptions ?? defaultVideoOptions(model.id) } : {}),
-      ...(capability === "image" ? { imageOptions: model.imageOptions ?? defaultImageOptions(model.id) } : {}),
+    return { model: model.id, protocol, apiKey: channel.apiKey, baseUrl: providerBaseUrl(channel.baseUrl), source,
+      ...resolveModelSpec(model.id, capability, protocol),
     };
   }
 
@@ -164,7 +198,12 @@ export class ModelSettings {
   }
 
   async saveChannel(submitted: ModelChannelInput, channelId?: string) {
-    return this.changeChannel(submitted, channelId);
+    const result = modelChannelSchema.safeParse(submitted);
+    if (!result.success) {
+      const { code, message } = validationError(result.error, "INVALID_MODEL_SETTINGS");
+      throw new SettingsError(code, message);
+    }
+    return this.changeChannel(result.data, channelId);
   }
 
   async deleteChannel(channelId: string) {
@@ -205,11 +244,14 @@ function emptySettings(): ModelSettingsState {
 }
 
 export class MemoryModelSettingsRepository implements SettingsRepository {
-  private readonly states = new Map<string | null, ModelSettingsState>();
-  async read() { return structuredClone(this.states.get(settingsOwner()) ?? emptySettings()); }
+  private readonly states = new Map<string | null, PersistedModelSettingsState>();
+  constructor(offlineState?: PersistedModelSettingsState) {
+    if (offlineState) this.states.set(null, structuredClone(offlineState));
+  }
+  async read() { return normalizeModelSettingsState(structuredClone(this.states.get(settingsOwner()) ?? emptySettings())); }
   async update(change: (state: ModelSettingsState) => ModelSettingsState) {
     const owner = settingsOwner();
-    const state = change(structuredClone(this.states.get(owner) ?? emptySettings()));
+    const state = change(normalizeModelSettingsState(structuredClone(this.states.get(owner) ?? emptySettings())));
     this.states.set(owner, structuredClone(state));
     return state;
   }
@@ -221,9 +263,9 @@ export class PostgresModelSettingsRepository implements SettingsRepository {
   async read() {
     const owner = settingsOwner();
     const result = owner
-      ? await this.pool.query<{ state: ModelSettingsState }>("SELECT state FROM suite_workbench.user_model_settings WHERE user_id=$1", [owner])
-      : await this.pool.query<{ state: ModelSettingsState }>("SELECT state FROM suite_workbench.model_settings WHERE singleton");
-    return result.rows[0]?.state ?? emptySettings();
+      ? await this.pool.query<{ state: PersistedModelSettingsState }>("SELECT state FROM suite_workbench.user_model_settings WHERE user_id=$1", [owner])
+      : await this.pool.query<{ state: PersistedModelSettingsState }>("SELECT state FROM suite_workbench.model_settings WHERE singleton");
+    return normalizeModelSettingsState(result.rows[0]?.state ?? emptySettings());
   }
 
   async update(change: (state: ModelSettingsState) => ModelSettingsState) {
@@ -233,11 +275,11 @@ export class PostgresModelSettingsRepository implements SettingsRepository {
       await client.query("BEGIN");
       // RETURNING reads the current state while holding the inserted or conflicting row's lock.
       const result = owner
-        ? await client.query<{ state: ModelSettingsState }>(
+        ? await client.query<{ state: PersistedModelSettingsState }>(
           `INSERT INTO suite_workbench.user_model_settings (user_id,state) VALUES ($1,$2)
            ON CONFLICT (user_id) DO UPDATE SET user_id=excluded.user_id RETURNING state`, [owner, emptySettings()])
-        : await client.query<{ state: ModelSettingsState }>("SELECT state FROM suite_workbench.model_settings WHERE singleton FOR UPDATE");
-      const state = change(result.rows[0].state);
+        : await client.query<{ state: PersistedModelSettingsState }>("SELECT state FROM suite_workbench.model_settings WHERE singleton FOR UPDATE");
+      const state = change(normalizeModelSettingsState(result.rows[0].state));
       if (owner) await client.query("UPDATE suite_workbench.user_model_settings SET state=$2, updated_at=now() WHERE user_id=$1", [owner,state]);
       else await client.query("UPDATE suite_workbench.model_settings SET state=$1 WHERE singleton", [JSON.stringify(state)]);
       await client.query("COMMIT");

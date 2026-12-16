@@ -3,12 +3,15 @@ import test from "node:test";
 import { buffer } from "node:stream/consumers";
 import sharp from "sharp";
 import { randomUUID } from "node:crypto";
+import type { AuthService } from "@picagent/core/auth/auth-service";
 import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
 import { createSuiteStudioApp } from "@picagent/api/app";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryLibraryRepository } from "@picagent/core/repositories/memory-library-repository";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import { parseHookVideo } from "@picagent/core/viral-video/hook-media";
+import { builtinHooks } from "@picagent/core/viral-video/hook-seeds";
+import { createRoleSessions } from "./role-sessions-fixture.js";
 
 function box(type: string, ...data: Buffer[]) {
   const header = Buffer.alloc(8);
@@ -113,13 +116,14 @@ test("识别兼容品牌、拒绝音频品牌，并应用竖拍旋转矩阵", ()
 });
 
 const path = "/api/viral-video/hooks";
-function setup(isPublic = false) {
+function setup(isPublic = false, authService?: AuthService) {
   const storage = new MemoryStorage(isPublic);
   const viralVideoRepository = new MemoryViralVideoRepository();
   return {
     storage,
     viralVideoRepository,
     app: createSuiteStudioApp({
+      authService,
       viralVideoRepository,
       repository: new MemorySuiteRepository(),
       libraryRepository: new MemoryLibraryRepository(),
@@ -127,6 +131,16 @@ function setup(isPublic = false) {
     }),
   };
 }
+test("内存仓储更新钩子时跳过 undefined，保留显式清空和修改", async () => {
+  const repo = new MemoryViralVideoRepository();
+  const [seed] = await repo.listHooks("all", null, 1);
+  const hook = { ...seed, id: randomUUID(), isBuiltin: false, languages: ["zh-Hans"], revealAtMs: 1200 };
+  await repo.createHook(hook);
+  const updated = await repo.updateHook(hook.id, { languages: undefined, revealAtMs: null, name: "新名称" });
+  assert.deepEqual(updated, { ...hook, revealAtMs: null, name: "新名称" });
+  assert.deepEqual(await repo.getHook(hook.id), updated);
+});
+
 test("同序钩子按 UUID 字节序分页，游标接受大写 UUID", async () => {
   const { app, viralVideoRepository } = setup();
   const [base] = await viralVideoRepository.listHooks("all", null, 1);
@@ -167,19 +181,222 @@ test("上传拒绝越界时长、伪造文件、错误后缀、超限视频和�
   assert.deepEqual(storage.keys(), []);
 });
 const fields = { name: "测试钩子", intro: "桌面近景推入。", categoryCode: "sensory_impact" };
+const externalHook = {
+  ...fields, videoSourceKind: "external_url", externalVideoUrl: "https://cdn.example.com/a.mp4", durationSeconds: 3,
+};
+const metadata = {
+  techniques: ["反差", "遮镜"], productCategories: ["家居", "饮具"], requiredFeatures: ["可手持"],
+  markets: ["china", "north_america"], languages: ["en", "zh-Hans"], speechMode: "voiceover",
+  aspectRatio: "1:1", compatibleTypes: ["demo", "modern_drama"], revealAtMs: 1500,
+};
+
+function assertMetadata(hook: Record<string, unknown>, expected: Record<string, unknown>) {
+  for (const [key, value] of Object.entries(expected)) assert.deepEqual(hook[key], value, key);
+}
+
+test("旧版创建请求使用默认标注，编辑只改指定字段并允许清空", async t => {
+  const { app } = setup();
+  t.after(() => app.dispose());
+  const defaults = {
+    techniques: [], productCategories: [], requiredFeatures: [], markets: [], languages: [],
+    speechMode: "none", aspectRatio: "9:16", compatibleTypes: [], revealAtMs: null,
+  };
+  const legacy = await app.request("POST", path, { body: externalHook });
+  assert.equal(legacy.status, 201);
+  assertMetadata(legacy.body.data, defaults);
+
+  const created = await app.request("POST", path, { body: { ...externalHook, ...metadata } });
+  assert.equal(created.status, 201);
+  assertMetadata(created.body.data, metadata);
+  const id = created.body.data.id;
+  const patch = { languages: [], speechMode: "none", revealAtMs: null };
+  const updated = await app.request("PATCH", path + "/" + id, { body: patch });
+  assert.equal(updated.status, 200);
+  assert.deepEqual(updated.body.data, { ...created.body.data, ...patch });
+  const reloaded = (await app.request("GET", path)).body.data.items.find(h => h.id === id);
+  assert.deepEqual(reloaded, updated.body.data);
+});
+
+test("钩子标签每项最多 64 字、每组最多 32 项，去空白后按首次出现顺序去重", async t => {
+  const { app } = setup();
+  t.after(() => app.dispose());
+  const techniques = Array.from({ length: 32 }, (_, i) => "手法" + i);
+  const category = "杯".repeat(64);
+  const created = await app.request("POST", path, {
+    body: {
+      ...externalHook, techniques, productCategories: [category, " 饮具 ", category, "饮具"],
+      compatibleTypes: ["demo", "ugc", "demo"],
+    },
+  });
+  assert.equal(created.status, 201);
+  assertMetadata(created.body.data, { techniques, productCategories: [category, "饮具"], compatibleTypes: ["demo", "ugc"] });
+  const url = path + "/" + created.body.data.id;
+  const updated = await app.request("PATCH", url, { body: { languages: ["en", "zh-Hans", " en "] } });
+  assert.equal(updated.status, 200);
+  assert.deepEqual(updated.body.data.languages, ["en", "zh-Hans"]);
+  for (const body of [{ productCategories: [category + "子"] }, { techniques: [...techniques, "手法0"] }]) {
+    const invalid = await app.request("PATCH", url, { body });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.body.error.code, "HOOK_INPUT_INVALID");
+  }
+});
+
+test("语言筛选和分类计数始终包含无口播钩子，未标语言的口播不匹配", async t => {
+  const { app } = setup();
+  t.after(() => app.dispose());
+  const silent = builtinHooks.filter(hook => hook.speechMode === "none");
+  const zh = (await app.request("GET", path + "?language=zh-Hans")).body.data;
+  assert.deepEqual(zh.items.map(h => h.id), builtinHooks.map(h => h.id));
+  const ko = (await app.request("GET", path + "?language=ko")).body.data;
+  assert.deepEqual(ko.items.map(h => h.id), silent.map(h => h.id));
+  for (const page of [zh, ko]) {
+    for (const category of page.categories) {
+      assert.equal(category.count, page.items.filter(h => h.categoryCode === category.code).length);
+    }
+  }
+  const create = async (speechMode: string, languages: string[]) => {
+    const result = await app.request("POST", path, { body: {
+      ...externalHook, productCategories: ["测试配件"], speechMode, languages,
+    } });
+    assert.equal(result.status, 201);
+    return result.body.data.id;
+  };
+  const tagged = await create("none", ["en"]);
+  await create("voiceover", []);
+  await create("on_camera", ["en"]);
+  const query = new URLSearchParams({ language: "ko", productCategory: "测试配件" });
+  const page = (await app.request("GET", path + "?" + query)).body.data;
+  assert.deepEqual(page.items.map(h => h.id), [tagged]);
+  assert.deepEqual(page.categories.filter(c => c.count).map(c => [c.code, c.count]), [["sensory_impact", 1]]);
+  query.set("speechMode", "voiceover");
+  const spoken = (await app.request("GET", path + "?" + query)).body.data;
+  assert.deepEqual(spoken.items, []);
+  assert.ok(spoken.categories.every(c => c.count === 0));
+});
+
+test("语言、品类、口播和比例可组合筛选，分类计数不受当前分类和分页影响", async t => {
+  const { app } = setup();
+  t.after(() => app.dispose());
+  async function create(sortOrder: number, patch = {}) {
+    const result = await app.request("POST", path, { body: { ...externalHook, ...metadata, sortOrder, ...patch } });
+    assert.equal(result.status, 201);
+    return result.body.data.id;
+  }
+  const first = await create(1);
+  await create(2, { languages: [] });
+  await create(3, { productCategories: ["饮具配件"] });
+  await create(4, { speechMode: "on_camera" });
+  await create(5, { aspectRatio: "16:9" });
+  await create(6, { categoryCode: "talking_hook" });
+  const last = await create(7);
+  const query = new URLSearchParams({
+    language: "zh-Hans", productCategory: "饮具", speechMode: "voiceover", aspectRatio: "1:1",
+    category: fields.categoryCode, limit: "1",
+  });
+  const page = (await app.request("GET", path + "?" + query)).body.data;
+  assert.deepEqual(page.items.map(h => h.id), [first]);
+  assert.ok(page.nextCursor);
+  assert.deepEqual(page.categories.filter(c => c.count).map(c => [c.code, c.count]), [
+    ["sensory_impact", 2], ["talking_hook", 1],
+  ]);
+  query.set("cursor", page.nextCursor);
+  const next = (await app.request("GET", path + "?" + query)).body.data;
+  assert.deepEqual(next.items.map(h => h.id), [last]);
+  assert.equal(next.nextCursor, null);
+  assert.deepEqual(next.categories, page.categories);
+});
+
+test("语言和品类筛选下，管理员和普通账号的个人钩子列表与分类计数相互隔离", async t => {
+  const { service, admin, reader } = await createRoleSessions();
+  const { app } = setup(false, service);
+  t.after(() => app.dispose());
+  const query = new URLSearchParams({ language: "zh-Hans", productCategory: "测试饮具" });
+  const accounts = [
+    { headers: admin, categoryCode: "sensory_impact" },
+    { headers: reader, categoryCode: "talking_hook" },
+  ];
+  const hooks = [];
+  for (const { headers, categoryCode } of accounts) {
+    const created = await app.request("POST", path, {
+      headers, body: { ...externalHook, categoryCode, languages: ["zh-Hans"], productCategories: ["测试饮具"] },
+    });
+    assert.equal(created.status, 201);
+    hooks.push({ headers, categoryCode, id: created.body.data.id });
+  }
+  for (const { headers, categoryCode, id } of hooks) {
+    const response = await app.request("GET", path + "?" + query, { headers });
+    assert.equal(response.status, 200);
+    const { items, categories } = response.body.data;
+    assert.deepEqual(items.map(h => h.id), [id]);
+    assert.deepEqual(categories.filter(c => c.count).map(c => [c.code, c.count]), [[categoryCode, 1]]);
+  }
+});
+
+test("上传钩子按 MP4 实测时长校验揭晓时刻，忽略请求中虚报的时长", async t => {
+  const { app } = setup();
+  t.after(() => app.dispose());
+  const upload = await app.request("POST", path + "/upload", { body: videoForm(movie(4.25)) });
+  assert.equal(upload.status, 201);
+  const body = { ...fields, ...upload.body.data, videoSourceKind: "upload", durationSeconds: 14 };
+  const invalid = await app.request("POST", path, { body: { ...body, revealAtMs: 4251 } });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.error.code, "HOOK_INPUT_INVALID");
+  const valid = await app.request("POST", path, { body: { ...body, revealAtMs: 4250 } });
+  assert.equal(valid.status, 201);
+  assert.equal(valid.body.data.durationSeconds, 4.25);
+});
+
+test("创建、编辑和筛选拒绝非法标注，换片时按新时长校验揭晓时刻", async t => {
+  const { app } = setup();
+  t.after(() => app.dispose());
+  const created = await app.request("POST", path, { body: { ...externalHook, revealAtMs: 3000 } });
+  assert.equal(created.status, 201);
+  const url = path + "/" + created.body.data.id;
+  for (const patch of [
+    { techniques: "反差" }, { productCategories: [" "] }, { requiredFeatures: [null] },
+    { languages: [42] }, { markets: null }, { compatibleTypes: ["unknown"] },
+    { speechMode: "music" }, { aspectRatio: "4:3" }, { revealAtMs: -1 }, { revealAtMs: 1.5 }, { revealAtMs: 3001 },
+  ]) {
+    const post = await app.request("POST", path, { body: { ...externalHook, ...patch } });
+    const edit = await app.request("PATCH", url, { body: patch });
+    for (const result of [post, edit]) {
+      assert.equal(result.status, 400, JSON.stringify(patch));
+      assert.equal(result.body.error.code, "HOOK_INPUT_INVALID");
+    }
+  }
+  for (const filter of ["language=", "productCategory=%20", "speechMode=music", "aspectRatio=4:3"]) {
+    const result = await app.request("GET", path + "?" + filter);
+    assert.equal(result.status, 400);
+    assert.equal(result.body.error.code, "HOOK_INPUT_INVALID");
+  }
+  assert.equal((await app.request("PATCH", url, { body: { durationSeconds: 2 } })).status, 400);
+  const edited = await app.request("PATCH", url, { body: { durationSeconds: 2, revealAtMs: 0 } });
+  assert.equal(edited.status, 200);
+  assert.equal(edited.body.data.revealAtMs, 0);
+});
+
 test("种子分页、上传和 Range 与图片库隔离，软删除撤销预览", async () => {
   for (const publicMedia of [true, false]) {
     const { app, storage, viralVideoRepository } = setup(publicMedia);
     const first = (await app.request("GET", path + "?limit=2")).body.data;
     assert.equal(first.categories.length, 6);
-    assert.ok(first.categories.every((c) => c.count === 3));
+    assert.deepEqual(Object.fromEntries(first.categories.map(c => [c.code, c.count])), {
+      painpoint_strike: 0, suspense_reveal: 1, product_closeup: 0,
+      scene_transition: 1, sensory_impact: 2, talking_hook: 1,
+    });
     const seeds = (await app.request("GET", path + "?limit=24")).body.data.items;
-    assert.equal(seeds.length, 18);
-    for (const seed of seeds) {
-      assert.deepEqual([seed.width, seed.height], [720, 1280]);
-      assert.equal(seed.canPassVideoReference, true);
-      assert.match(seed.videoPreviewUrl, /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-720\.mp4$/);
-      assert.match(seed.coverPreviewUrl, /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-thumb-720-0\.jpg$/);
+    assert.equal(seeds.length, 5);
+    assert.deepEqual(seeds.map(seed => seed.id), builtinHooks.map(seed => seed.id));
+    for (const [index, seed] of seeds.entries()) {
+      assertMetadata(seed, builtinHooks[index]);
+      assert.deepEqual([seed.width, seed.height], [768, 1344]);
+      assert.ok(seed.durationSeconds >= 4 && seed.durationSeconds <= 6);
+      assert.equal(seed.videoSourceKind, "upload");
+      assert.equal(seed.canPassVideoReference, publicMedia);
+      assert.equal(seed.videoPreviewUrl, path + "/" + seed.id + "/video");
+      assert.equal(seed.coverPreviewUrl, path + "/" + seed.id + "/cover");
+      assert.ok(seed.techniques.length && seed.productCategories.length && seed.compatibleTypes.length);
+      assert.ok(seed.revealAtMs > 0 && seed.revealAtMs <= 3000);
     }
     const next = (await app.request("GET", path + "?limit=2&cursor=" + encodeURIComponent(first.nextCursor)))
       .body.data;
@@ -252,12 +469,7 @@ test("种子分页、上传和 Range 与图片库隔离，软删除撤销预览"
 });
 test("公网链接创建、编辑、分类筛选与字段校验", async () => {
   const { app } = setup();
-  const body = {
-    ...fields,
-    videoSourceKind: "external_url",
-    externalVideoUrl: "https://cdn.example.com/a.mp4",
-    durationSeconds: 3,
-  };
+  const body = externalHook;
   for (const url of [
     "http://example.com",
     "https://10.0.0.1",

@@ -33,7 +33,7 @@ export const suitePlanErrorMessages = {
   INVALID_CATEGORY_PROMPT_REQUEST: "类别提示词请求不存在",
   CATEGORY_PROMPT_INVALID: "类别提示词输出不符合类别或事实约束",
   CATEGORY_PROMPT_COUNT_MISMATCH: "类别提示词数量与确认数量不一致，请重试",
-  CATEGORY_PROMPT_LLM_NOT_CONFIGURED: "请前往配置 → 偏好设置，选择默认多模态模型",
+  CATEGORY_PROMPT_LLM_NOT_CONFIGURED: "请前往配置 → 偏好设置，选择默认文本模型",
   CATEGORY_PROMPTS_NOT_READY: "类别提示词尚未全部成功，请重试失败类别",
   LLM_PROVIDER_FAILED: "LLM 计划生成失败",
   LLM_TIMEOUT: "计划生成超时，请重试",

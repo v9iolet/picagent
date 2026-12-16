@@ -103,14 +103,14 @@ export function registerViralVideoScriptingRoutes(app: FastifyInstance, services
     if (!images) return fail("VIRAL_IMAGES_REQUIRED", 400, "请提供 1–5 张有效商品原图");
     if (!Array.isArray(images)) return images;
     const vision = await services.resolveVision();
-    if (!vision?.generateViralAiWrite) return fail("VISION_MODEL_NOT_CONFIGURED", 503, "请先配置默认视觉模型");
+    if (!vision?.generateViralAiWrite) return fail("VISION_MODEL_NOT_CONFIGURED", 503, "请先配置默认文本模型");
     const prompts = services.deps.promptRepository;
     if (!prompts) return fail("PROMPT_REPOSITORY_NOT_CONFIGURED", 503);
     const stage = "viral_video_ai_write";
     const published = (await prompts.listPublished(stage)).find(item => item.code === "viral-video.ai-write");
     const template = published && await prompts.getPublishedVersion(published.templateVersionId, stage);
     if (!template) return fail("PROMPT_TEMPLATE_NOT_FOUND", 404);
-    const failed = () => fail("VIRAL_AI_WRITE_FAILED", 502, "视觉模型未能生成有效的卖点建议");
+    const failed = () => fail("VIRAL_AI_WRITE_FAILED", 502, "文本模型未能生成有效的卖点建议");
     try {
       const output = await vision.generateViralAiWrite({
         templateVersionId: template.templateVersionId, templateBody: renderViralPrompt(template.body, fields),

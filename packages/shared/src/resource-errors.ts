@@ -19,7 +19,7 @@ export const productCardErrorMessages = {
   PRODUCT_ONBOARDING_TOO_MANY_IMAGES: "同一建档会话最多累计上传 6 张供应商参考图",
   PRODUCT_ONBOARDING_IMAGE_NOT_FOUND: "建档会话供应商参考图不存在",
   PRODUCT_ONBOARDING_TEMPLATE_NOT_FOUND: "商品建档提示词模板未发布或配置缺失",
-  PRODUCT_ONBOARDING_LLM_NOT_SUPPORTED: "当前多模态模型客户端不支持商品建档抽取",
+  PRODUCT_ONBOARDING_LLM_NOT_SUPPORTED: "当前文本模型客户端不支持商品建档抽取",
   PRODUCT_ONBOARDING_OUTPUT_INVALID: "建档模型输出不符合契约，请重试",
 };
 
@@ -34,10 +34,12 @@ export const resourceErrorMessages = {
   INVALID_PROMPT_STAGE: "提示词阶段无效",
   INVALID_PROMPT_STATUS: "提示词状态无效",
   INVALID_MODEL_SETTINGS: "请提交有效的配置",
-  INVALID_MODEL_CHANNEL: "请填写渠道名称并选择 OpenAI 兼容协议",
+  INVALID_MODEL_CHANNEL: "请填写渠道名称",
   INVALID_MODEL_CHANNEL_URL: "请填写不含凭据、查询参数和片段的 HTTP(S) 接口地址",
   INVALID_MODEL_CHANNEL_KEY: "API Key 格式无效",
-  INVALID_CHANNEL_MODELS: "同一渠道的模型 ID 必须非空且唯一，每个模型至少选择一种能力",
+  INVALID_CHANNEL_MODELS: "请填写模型 ID、能力和协议，同一渠道的模型 ID 与能力组合不能重复",
+  MODEL_PROTOCOL_CAPABILITY_MISMATCH: "协议与模型能力不匹配",
+  MODEL_PROTOCOL_NOT_AVAILABLE: "该模型协议尚未接通",
   INVALID_IMAGE_OPTIONS: "请配置有效的分辨率档位、比例、尺寸模式和出图质量",
   INVALID_VIDEO_OPTIONS: "请填写有效的视频规格能力",
   INVALID_DEFAULT_MODEL: "请选择有效的渠道模型",

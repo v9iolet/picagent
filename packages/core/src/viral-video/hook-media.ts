@@ -57,6 +57,38 @@ function supportsVideoBrand(ftyp: Buffer) {
   return false;
 }
 
+// mvhd and mdhd encode the time scale and tick count at the same offsets.
+function headerDuration(header: Buffer | null) {
+  if (!header || header[0] > 1 || header.length < (header[0] ? 32 : 20)) invalidVideo();
+  const scale = header.readUInt32BE(header[0] ? 20 : 12);
+  if (scale === 0) invalidVideo();
+  const ticks = header[0] ? Number(header.readBigUInt64BE(24)) : header.readUInt32BE(16);
+  return ticks / scale;
+}
+
+// Extra checks for offline production only. Personal uploads may still be MOV or use other codecs.
+export function readHookSeedTrack(bytes: Buffer) {
+  const brand = child(bytes, "ftyp")?.toString("latin1", 0, 4);
+  const moov = child(bytes, "moov");
+  if (!moov || !brand || brand === "qt  ") throw new Error("内置钩子需要 MP4 容器");
+  let duration: number | undefined;
+  for (const track of boxes(moov)) {
+    if (track.type !== "trak") continue;
+    const mdia = child(track.data, "mdia");
+    if (!mdia || child(mdia, "hdlr")?.toString("latin1", 8, 12) !== "vide") continue;
+    if (duration !== undefined) throw new Error("内置钩子只能有一条视频轨");
+    const minf = child(mdia, "minf");
+    const stbl = minf && child(minf, "stbl");
+    const stsd = stbl && child(stbl, "stsd");
+    if (!stsd || !["avc1", "avc3"].includes(stsd.toString("latin1", 12, 16))) {
+      throw new Error("内置钩子需要 H.264 视频轨");
+    }
+    duration = headerDuration(child(mdia, "mdhd"));
+  }
+  if (duration === undefined) invalidVideo();
+  return duration;
+}
+
 export function parseHookVideo(bytes: Buffer) {
   validateVideoSize(bytes.length);
   const first = boxes(bytes).next().value;
@@ -64,12 +96,7 @@ export function parseHookVideo(bytes: Buffer) {
   if (!supportsVideoBrand(first.data)) invalidVideo();
   const moov = child(bytes, "moov");
   if (!moov) invalidVideo();
-  const mvhd = child(moov, "mvhd");
-  if (!mvhd || mvhd[0] > 1 || mvhd.length < (mvhd[0] ? 32 : 20)) invalidVideo();
-  const scale = mvhd.readUInt32BE(mvhd[0] ? 20 : 12);
-  if (scale === 0) invalidVideo();
-  const ticks = mvhd[0] ? Number(mvhd.readBigUInt64BE(24)) : mvhd.readUInt32BE(16);
-  const durationSeconds = validDuration(ticks / scale);
+  const durationSeconds = validDuration(headerDuration(child(moov, "mvhd")));
   let best: { width: number; height: number } | undefined;
   for (const track of boxes(moov)) {
     if (track.type !== "trak") continue;

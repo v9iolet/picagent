@@ -11,7 +11,6 @@ import { createSuiteStudioApp } from "@picagent/api/app";
 import { dataOf, type AppResponse } from "@picagent/core/api-response";
 import { loadServerConfig } from "@picagent/core/config";
 import { VideoProviderError } from "@picagent/core/providers/video-protocol";
-import { defaultVideoOptions } from "@picagent/shared/model-settings";
 import { ModelSettings, type ModelSettingsState } from "@picagent/core/model-settings";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 import { emptyProductCardFields } from "@picagent/shared/product-card";
@@ -36,9 +35,9 @@ function data<T>(response: AppResponse, status: number) {
   return dataOf(response) as T;
 }
 async function fixture(count = 1, publicMedia = false, timeout = 3000) {
-  const settings: ModelSettingsState = { channels: [{ id: "local", name: "离线", protocol: "openai-compatible", apiKey: "offline-secret",
-    baseUrl: "https://offline.invalid/v1", models: [{id: "vision", capabilities: ["vision"]}, {id: "minimax-h3", capabilities:["video"]},
-    {id: "seedance", capabilities:["video"]}] }], preferences: {vision: {channelId:"local",modelId:"vision"}, image:null,video:{channelId:"local",modelId:"minimax-h3"}} };
+  const settings: ModelSettingsState = { channels: [{ id: "local", name: "离线", apiKey: "offline-secret",
+    baseUrl: "https://offline.invalid/v1", models: [{id: "vision", capability: "vision", protocol: "openai-chat"}, {id: "minimax-h3", capability: "video", protocol: "openai-videos"},
+    {id: "seedance", capability: "video", protocol: "openai-videos"}] }], preferences: {vision: {channelId:"local",modelId:"vision"}, image:null,video:{channelId:"local",modelId:"minimax-h3"}} };
   const modelSettings = new ModelSettings({ async read() {return settings;}, async update() {throw Error();} });
   const promptRepository = new MemoryPromptRepository();
   for (const name of ["script-plan", "rule-demo"]) {
@@ -50,7 +49,7 @@ async function fixture(count = 1, publicMedia = false, timeout = 3000) {
   const scripts: PlanLlmInput[] = [];
   const queries: string[] = [];
   let concurrent = 0;
-  const controls = { pending: false, invalidPlan: false, failed: "", peak: 0 };
+  const controls = { pending: false, invalidPlan: false, failed: "", peak: 0, videoPrompts: [] as string[] };
   const repo = new MemoryViralVideoRepository();
   const provider: VideoProvider = {
     async submitTask(req) {
@@ -74,20 +73,105 @@ async function fixture(count = 1, publicMedia = false, timeout = 3000) {
     llmClient: {provider:"offline",model:"offline",isFake:true, async generatePlan(input: PlanLlmInput) {
       scripts.push(input);
       return controls.invalidPlan ? "invalid" : {schemaVersion:"viral-video-plan-v1",batchTitle:"编剧批次",items:Array.from({length:count}, (_,slotIndex) =>
-        ({slotIndex,scriptType:"demo",title:"演示/"+slotIndex,storyboardSummary:"分镜",videoPrompt:"{{IMAGE_1}} " + slotIndex,
+        ({slotIndex,scriptType:"demo",title:"演示/"+slotIndex,storyboardSummary:"分镜",videoPrompt:controls.videoPrompts[slotIndex] ?? "{{IMAGE_1}} " + slotIndex,
           postCopy:{title:"标题",description:"文案",hashtags:["#杯子"]}}))};
     }} };
   const app = createSuiteStudioApp(deps);
   const post = (patch = {}, headers = {}) => app.request("POST", path, {body:{...form,viralTypes:{demo:count},...patch},headers});
   const until = (id: string,status: string) => waitUntil(() => deps.pipelineRepository.getLatestRun(id), r => r?.status === status, 2500);
-  return {app,deps,repo,post,until,settings,controls,scripts,submits,queries};
+  return {app,deps,repo,post,until,settings,modelSettings,controls,scripts,submits,queries};
 }
 
-test("并发幂等提交、单卡重试、改词重出、切换、Range 与 ZIP 导出", async t => {
+test("带视频的钩子逐条补齐编剧漏掉的引用，快照、版本和提交内容一致，手改重出只告警", async t => {
+  const f = await fixture(3, true);
+  t.after(() => f.app.dispose());
+  const warn = t.mock.method(console, "warn", () => {});
+  const hook = { ...builtinHooks[0], id: randomUUID(), videoSourceKind: "upload" as const,
+    videoObjectKey: "viral-hooks/local/video.mp4", externalVideoUrl: null };
+  await f.repo.createHook(hook);
+  f.controls.videoPrompts = ["Open the lid.", "Match the camera motion of {{VIDEO_1}}.", "😀".repeat(4000)];
+  const { suiteId } = data<{ suiteId: string }>(await f.post({ hookId: hook.id }), 201);
+  await f.until(suiteId, "completed");
+  const tasks = await f.repo.listTasks(suiteId);
+  const items = (await f.repo.getBatch(suiteId))!.planSnapshot!.items as { videoPrompt: string }[];
+  assert.equal(items.length, 3);
+  assert.match(items[0].videoPrompt, /^Open the lid\.\s+.*\{\{VIDEO_1\}\}/);
+  assert.equal(items[1].videoPrompt, f.controls.videoPrompts[1]);
+  assert.ok([...items[2].videoPrompt].length <= 4000);
+  assert.ok(items[2].videoPrompt.isWellFormed());
+  for (const [index, { videoPrompt }] of items.entries()) {
+    assert.equal(videoPrompt.split("{{VIDEO_1}}").length, 2);
+    const [version] = await f.repo.listVersions(tasks[index].id);
+    assert.equal(version.videoPrompt, videoPrompt);
+    assert.equal(f.submits[Number(version.providerTaskId) - 1].prompt, videoPrompt);
+  }
+  assert.equal(warn.mock.callCount(), 2);
+  const edited = "手改镜头，保留原文";
+  const url = path + "/" + suiteId + "/tasks/" + tasks[0].id + "/regenerate";
+  assert.equal((await f.app.request("POST", url, { body: { videoPrompt: edited } })).status, 202);
+  await f.until(suiteId, "completed");
+  const [, v2] = await f.repo.listVersions(tasks[0].id);
+  assert.equal(v2.videoPrompt, edited);
+  assert.equal(f.submits.at(-1)!.prompt, edited);
+  assert.equal(f.submits.at(-1)!.videos.length, 1);
+  assert.equal(warn.mock.callCount(), 3);
+  const logs = JSON.stringify(warn.mock.calls.map(call => call.arguments));
+  assert.ok(logs.includes(suiteId) && logs.includes(v2.id));
+  assert.ok(!logs.includes(edited) && !logs.includes(hook.videoObjectKey));
+});
+
+test("手改去掉钩子引用后生成失败，单卡重试仍保留原文并再次告警", async t => {
+  const f = await fixture(1, true);
+  t.after(() => f.app.dispose());
+  const warn = t.mock.method(console, "warn", () => {});
+  f.controls.videoPrompts = ["Match the opening of @Video01."];
+  f.controls.failed = "2";
+  const { suiteId } = data<{ suiteId: string }>(await f.post({ hookId: builtinHooks[0].id }), 201);
+  await f.until(suiteId, "completed");
+  assert.equal(f.submits[0].prompt, f.controls.videoPrompts[0]);
+  assert.equal(warn.mock.callCount(), 0);
+  const [task] = await f.repo.listTasks(suiteId);
+  const url = path + "/" + suiteId + "/tasks/" + task.id;
+  const edited = "改为杯盖特写";
+  assert.equal((await f.app.request("POST", url + "/regenerate", { body: { videoPrompt: edited } })).status, 202);
+  // The original version still counts as a success for the batch.
+  await f.until(suiteId, "completed");
+  assert.equal((await f.repo.listVersions(task.id))[1].status, "failed");
+  assert.equal((await f.app.request("POST", url + "/retry")).status, 202);
+  await f.until(suiteId, "completed");
+  const [, failed, retried] = await f.repo.listVersions(task.id);
+  assert.equal(retried.status, "completed");
+  assert.deepEqual([failed.videoPrompt, retried.videoPrompt], [edited, edited]);
+  assert.deepEqual(f.submits.slice(1).map(req => req.prompt), [edited, edited]);
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[1]), [
+    { suiteId, versionId: failed.id }, { suiteId, versionId: retried.id },
+  ]);
+});
+
+test("未选钩子或钩子没有视频时原样提交，不补引用也不告警", async t => {
+  const f = await fixture();
+  t.after(() => f.app.dispose());
+  const warn = t.mock.method(console, "warn", () => {});
+  const hook = { ...builtinHooks[0], id: randomUUID(), videoObjectKey: null, externalVideoUrl: null };
+  await f.repo.createHook(hook);
+  for (const patch of [{}, { hookId: hook.id }]) {
+    const { suiteId } = data<{ suiteId: string }>(await f.post(patch), 201);
+    await f.until(suiteId, "completed");
+    assert.deepEqual(f.submits.at(-1)!.videos, []);
+    assert.equal(f.submits.at(-1)!.prompt, "{{IMAGE_1}} 0");
+  }
+  assert.equal(warn.mock.callCount(), 0);
+});
+
+test("并发幂等提交、已删旧内置钩子的批次查看与重试、改词重出、切换、Range 与 ZIP 导出", async t => {
   const f = await fixture(3);
   t.after(() => f.app.dispose());
+  const legacy = { ...builtinHooks[0], id: "05700000-0000-4000-8000-000000000001",
+    videoSourceKind: "external_url" as const, externalVideoUrl: "https://media.example.com/legacy.mp4",
+    videoObjectKey: null, coverObjectKey: null };
+  await f.repo.createHook(legacy);
   f.controls.failed = "2";
-  const send = () => f.post({hookId: builtinHooks[0].id}, {"Idempotency-Key":"same"});
+  const send = () => f.post({hookId: legacy.id}, {"Idempotency-Key":"same"});
   const results = await Promise.all([send(), send()]);
   assert.deepEqual(results.map(r => r.status).sort(), [200,201]);
   const created = data<{suiteId:string;run:{currentPhase:string};productImages:{originalPreviewUrl:string}[]}>(results.find(r=>r.status===201)!,201);
@@ -101,9 +185,13 @@ test("并发幂等提交、单卡重试、改词重出、切换、Range 与 ZIP 
   assert.equal(f.submits.length,3);
   for (const request of f.submits) {
     assert.ok(request.images[0].startsWith("data:image/png;base64,"));
-    assert.deepEqual(request.videos, [builtinHooks[0].externalVideoUrl]);
+    assert.deepEqual(request.videos, [legacy.externalVideoUrl]);
+    assert.match(request.prompt, /\{\{VIDEO_1\}\}/);
   }
   assert.equal((await f.app.request("GET",created.productImages[0].originalPreviewUrl)).status,200);
+  assert.ok(await f.repo.deleteHook(legacy.id));
+  assert.equal(await f.repo.getHook(legacy.id), null);
+  assert.deepEqual(data<{ hookSnapshot: typeof legacy }>(await f.app.request("GET", url), 200).hookSnapshot, legacy);
   assert.deepEqual([...new Set(f.deps.storage.keys().map(k => k.split("/")[1]))],[id]);
   const tasks = await f.repo.listTasks(id);
   const failed = tasks.find(t => !t.currentVersionId)!;
@@ -113,6 +201,7 @@ test("并发幂等提交、单卡重试、改词重出、切换、Range 与 ZIP 
   assert.deepEqual(retries.map(r=>r.status).sort(),[202,409]);
   await f.until(id,"completed");
   const retried = await f.repo.listVersions(failed.id);
+  assert.deepEqual(f.submits.at(-1)?.videos, [legacy.externalVideoUrl]);
   assert.equal(retried[0].videoPrompt,retried[1].videoPrompt);
   const vid = taskUrl(good.id) + "/versions/" + good.currentVersionId + "/video";
   const range = await f.app.request("GET",vid+"?download=1",{headers:{range:"bytes=1-3"}});
@@ -149,10 +238,9 @@ test("未配置模型、不支持的选项与公网直链门禁在编剧前返�
     const res = await f.post(body);
     assert.equal(res.status,status); assert.ok("error" in res.body); assert.equal(res.body.error.code,code);
   }
-  const h3 = f.settings.channels[0].models.find(m => m.id === "minimax-h3")!;
-  h3.videoOptions = { ...defaultVideoOptions(h3.id), durations: [5, 30] };
   await check({durationSeconds:30},400,"VIDEO_OPTIONS_UNSUPPORTED");
   await check({hookId:hook.id},400,"PUBLIC_MEDIA_URL_REQUIRED");
+  await check({hookId:builtinHooks[0].id},400,"PUBLIC_MEDIA_URL_REQUIRED");
   f.settings.preferences.video!.modelId = "seedance";
   await check({resolution:"720p"},400,"PUBLIC_MEDIA_URL_REQUIRED");
   f.settings.preferences.video = null;
@@ -161,6 +249,108 @@ test("未配置模型、不支持的选项与公网直链门禁在编剧前返�
   await check({},503,"VISION_MODEL_NOT_CONFIGURED");
   assert.equal(f.scripts.length,0); assert.equal(f.submits.length,0);
   assert.deepEqual(f.deps.storage.keys(),[]);
+});
+
+test("预留视频协议在批次入口返回配置错误，轮询中切换协议则结束原任务", async context => {
+  const setup = await fixture();
+  context.after(() => setup.app.dispose());
+  const model = setup.settings.channels[0].models.find(row => row.id === "minimax-h3")!;
+  for (const protocol of ["grok-videos", "volcengine-ark"] as const) {
+    model.protocol = protocol;
+    const response = await setup.post();
+    assert.equal(response.status, 400);
+    assert.ok("error" in response.body);
+    assert.equal(response.body.error.code, "MODEL_PROTOCOL_NOT_AVAILABLE");
+  }
+  assert.equal(setup.scripts.length, 0);
+  assert.equal(setup.submits.length, 0);
+  model.protocol = "openai-videos";
+  setup.controls.pending = true;
+  const { suiteId } = data<{suiteId: string}>(await setup.post(), 201);
+  await waitUntil(async () => setup.queries.length, count => count > 0, 2000);
+  model.protocol = "grok-videos";
+  await setup.until(suiteId, "failed");
+  const [task] = await setup.repo.listTasks(suiteId);
+  const [version] = await setup.repo.listVersions(task.id);
+  assert.equal(version.errorCode, "MODEL_PROTOCOL_NOT_AVAILABLE");
+  assert.equal(setup.submits.length, 1);
+});
+
+for (const action of ["retry-script", "retry-failed", "retry", "regenerate"]) {
+  test(`${action} 仅将新版本收敛到当前模型唯一支持的分辨率`, async context => {
+    const setup = await fixture(1, true);
+    context.after(() => setup.app.dispose());
+    setup.settings.preferences.video!.modelId = "seedance";
+    setup.controls.invalidPlan = action === "retry-script";
+    if (action === "retry" || action === "retry-failed") setup.controls.failed = "1";
+    const { suiteId } = data<{ suiteId: string }>(await setup.post({ resolution: "720p" }), 201);
+    await setup.until(suiteId, action === "regenerate" ? "completed" : "failed");
+    const [initialTask] = await setup.repo.listTasks(suiteId);
+    const previous = initialTask && (await setup.repo.listVersions(initialTask.id))[0];
+    setup.controls.invalidPlan = false;
+    setup.settings.channels[0].models.push({ id: "magi-2", capability: "video", protocol: "openai-videos" });
+    setup.settings.preferences.video!.modelId = "magi-2";
+    assert.equal((await setup.post({ resolution: "720p" })).status, 400);
+    const suffix = action === "retry" || action === "regenerate" ? `/tasks/${initialTask.id}` : "";
+    const options = action === "regenerate" ? { body: { videoPrompt: "换个角度" } } : {};
+    const response = await setup.app.request("POST", `${path}/${suiteId}${suffix}/${action}`, options);
+    assert.equal(response.status, 202);
+    await setup.until(suiteId, "completed");
+    const [task] = await setup.repo.listTasks(suiteId);
+    const rows = await setup.repo.listVersions(task.id);
+    const latest = rows.at(-1)!;
+    assert.equal(latest.status, "completed");
+    assert.equal(latest.resolution, "1080p");
+    assert.equal(latest.inputSnapshot.resolution, "1080p");
+    assert.equal(setup.submits.at(-1)?.resolution, "1080p");
+    assert.equal(setup.submits.at(-1)?.channel.protocol, "openai-videos");
+    assert.equal((await setup.repo.getBatch(suiteId))?.inputSnapshot.resolution, "720p");
+    if (previous) {
+      assert.deepEqual(rows[0], previous);
+      assert.equal(rows[0].inputSnapshot.resolution, "720p");
+    } else {
+      assert.match(setup.scripts.at(-1)!.userPrompt, /1080p/);
+    }
+  });
+}
+
+test("批量重试先校验全部失败版本，后一个分辨率不兼容时不写入或提交前一个", async context => {
+  const setup = await fixture(2, true);
+  context.after(() => setup.app.dispose());
+  context.mock.method(setup.deps.videoProvider, "queryTask", async () => ({ status: "failed", errorCode: "OFFLINE_FAIL" }));
+  setup.settings.preferences.video!.modelId = "seedance";
+  const { suiteId } = data<{ suiteId: string }>(await setup.post({ resolution: "720p" }), 201);
+  await setup.until(suiteId, "failed");
+  const [first, second] = await setup.repo.listTasks(suiteId);
+  setup.settings.preferences.video!.modelId = "minimax-h3";
+  const url = `${path}/${suiteId}`;
+  assert.equal((await setup.app.request("POST", `${url}/tasks/${second.id}/retry`)).status, 202);
+  await setup.until(suiteId, "failed");
+  assert.equal((await setup.repo.listVersions(first.id)).at(-1)?.resolution, "720p");
+  assert.equal((await setup.repo.listVersions(second.id)).at(-1)?.resolution, "768P");
+
+  setup.settings.preferences.video!.modelId = "seedance";
+  const begin = context.mock.method(setup.repo, "beginNextVersion");
+  const response = await setup.app.request("POST", url + "/retry-failed");
+  assert.equal(response.status, 400);
+  assert.ok("error" in response.body && response.body.error.code === "VIDEO_OPTIONS_UNSUPPORTED");
+  assert.equal(begin.mock.callCount(), 0);
+  assert.equal(setup.submits.length, 3);
+  assert.equal((await setup.repo.listVersions(first.id)).length, 1);
+  assert.equal((await setup.repo.listVersions(second.id)).length, 2);
+});
+
+test("多分辨率模型不替历史版本猜选新档位", async context => {
+  const setup = await fixture(1, true);
+  context.after(() => setup.app.dispose());
+  const { suiteId } = data<{suiteId: string}>(await setup.post(), 201);
+  await setup.until(suiteId, "completed");
+  const [task] = await setup.repo.listTasks(suiteId);
+  setup.settings.preferences.video!.modelId = "seedance";
+  const response = await setup.app.request("POST", `${path}/${suiteId}/tasks/${task.id}/regenerate`, { body: { videoPrompt: "换个角度" } });
+  assert.equal(response.status, 400);
+  assert.ok("error" in response.body && response.body.error.code === "VIDEO_OPTIONS_UNSUPPORTED");
+  assert.equal((await setup.repo.listVersions(task.id)).length, 1);
 });
 
 test("透明大图内联为白底 JPEG，无法转换的参考图保留原始字节", async t => {
@@ -265,6 +455,7 @@ test("冻结商品卡与外部钩子，导出保留血缘并移除媒体签名",
   const f = await fixture();
   t.after(() => f.app.dispose());
   const hook = { ...builtinHooks[0], id: randomUUID(), videoSourceKind: "external_url" as const,
+    videoObjectKey: null, coverObjectKey: null,
     externalVideoUrl: "https://media.example.com/hook.mp4?signature=frozen-signature" };
   await f.repo.createHook(hook);
   const card = await f.deps.productCardRepository.create({ id: randomUUID(), status: "published", revision: 3, sourceSessionId: null,
@@ -290,10 +481,13 @@ test("冻结商品卡与外部钩子，导出保留血缘并移除媒体签名",
   assert.equal((await f.post({hookId:hook.id})).status,400);
 });
 
-test("错误商品图清理已写对象，选项上限拒绝超量参考素材", async () => {
+test("错误商品图清理已写对象，选项上限拒绝超量参考素材", async t => {
   const f = await fixture();
-  const [video] = f.settings.channels[0].models.filter(m=>m.capabilities.includes("video"));
-  video.videoOptions = { ...defaultVideoOptions(video.id), maxReferenceImages: 1, maxReferenceVideos: 0 };
+  const video = await f.modelSettings.resolve("video");
+  assert.ok(video?.videoOptions);
+  video.videoOptions.maxReferenceImages = 1;
+  const resolve = f.modelSettings.resolve.bind(f.modelSettings);
+  t.mock.method(f.modelSettings, "resolve", async capability => capability === "video" ? video : resolve(capability));
   for (const body of [{ productImages:[form.productImages[0],"invalid"] }, {creatorId:creatorSeeds[0].id}]) {
     const res = await f.post(body);
     assert.ok("error" in res.body);

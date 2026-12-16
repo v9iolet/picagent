@@ -270,20 +270,16 @@ async function startOfflineDownstreamApp(t) {
         id: "offline",
         name: "离线渠道",
         baseUrl: "https://example.invalid/v1",
-        protocol: "openai-compatible",
         hasApiKey: true,
         models: [
-          {
-            id: "offline-image",
-            capabilities: ["image", "vision"],
-            imageOptions: { sizes: ["1K", "2K", "4K"], aspectRatios: ["1:1", "3:4", "4:3"], sizeMode: "tier" },
-          },
+          { id: "gpt-image-2", capability: "image", protocol: "openai-images" },
+          { id: "gpt-image-2", capability: "vision", protocol: "openai-chat" },
         ],
       },
     ],
     preferences: {
-      image: { channelId: "offline", modelId: "offline-image" },
-      vision: { channelId: "offline", modelId: "offline-image" },
+      image: { channelId: "offline", modelId: "gpt-image-2" },
+      vision: { channelId: "offline", modelId: "gpt-image-2" },
       video: null,
     },
   };

@@ -16,17 +16,17 @@ import { DashScopeLlmClient } from "@picagent/core/providers/dashscope-llm-clien
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
 import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
-import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { hookMediaStorage } from "./viral-hook-media-fixture.mjs";
+import { builtinHooks } from "@picagent/core/viral-video/hook-seeds";
 import { emptyProductCardFields } from "@picagent/shared/product-card";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
-import { defaultVideoOptions } from "@picagent/shared/model-settings";
 
 test("首页、商品库与创作栏入口共享工作台，模型与市场联动，草稿保留原图、引用和条数", async t => {
   const mini = "MiniMax-H3", seed = "Seedance";
   const reference = modelId => ({ channelId: "offline", modelId });
   let settings = { channels: [{ id: "offline", name: "离线", baseUrl: "http://127.0.0.1:1", apiKey: "fake",
-    protocol: "openai-compatible", models: [{ id: "vision", capabilities: ["vision"] }, { id: mini, capabilities: ["video"] },
-      { id: seed, capabilities: ["video"], videoOptions: { ...defaultVideoOptions(seed), durations: [5, 8], aspectRatios: ["1:1"] } }] }],
+    models: [{ id: "vision", capability: "vision", protocol: "openai-chat" }, { id: mini, capability: "video", protocol: "openai-videos" },
+      { id: seed, capability: "video", protocol: "openai-videos" }] }],
     preferences: { video: null, vision: reference("vision"), image: null } };
   const productCardRepository = new MemoryProductCardRepository();
   const id = randomUUID(), name = "随行水杯", now = new Date().toISOString();
@@ -40,14 +40,19 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   }
   const viralVideoRepository = new MemoryViralVideoRepository();
   const [builtin] = await viralVideoRepository.listHooks("all", null, 1);
+  await viralVideoRepository.createHook({ ...builtin, id: randomUUID(), name: "日语开场",
+    videoSourceKind: "external_url", externalVideoUrl: "https://cdn.example.com/ja.mp4", videoObjectKey: null, coverObjectKey: null,
+    languages: ["ja"], speechMode: "on_camera", isBuiltin: false, sortOrder: -1 });
   await viralVideoRepository.createHook({ ...builtin, id: randomUUID(), name: "本地上传开头", videoSourceKind: "upload",
     externalVideoUrl: null, externalCoverUrl: null, videoObjectKey: "offline/clip.mp4", isBuiltin: false, sortOrder: 999 });
-  const deps = { viralVideoRepository, productCardRepository, promptRepository: prompts, repository: new MemorySuiteRepository(), storage: new MemoryStorage(),
+  const clip = await readFile(new URL("./fixtures/viral-video-vertical.mp4", import.meta.url));
+  const storage = await hookMediaStorage(clip);
+  await storage.put({ key: "offline/clip.mp4", contentType: "video/mp4", bytes: clip });
+  const deps = { viralVideoRepository, productCardRepository, promptRepository: prompts, repository: new MemorySuiteRepository(), storage,
     llmClient: { isFake: true, model: "mock", provider: "offline", async generateViralAiWrite() { return "展示杯盖开合"; },
       async generatePlan() { return { schemaVersion: "viral-video-plan-v1", batchTitle: "随行杯演示", items: [{
         slotIndex: 0, scriptType: "demo", title: "开合", storyboardSummary: "近景", videoPrompt: "{{IMAGE_1}} 开合",
         postCopy: { title: "开合", description: "随行杯", hashtags: ["#杯子"] } }] }; } } };
-  const clip = await readFile(new URL("./fixtures/viral-video-vertical.mp4", import.meta.url));
   const writer = createSuiteStudioApp(deps);
   let submitAttempts = 0;
   let ready = false;
@@ -69,21 +74,13 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(9000);
   const errors = [];
+  const hookQueries = [];
   page.on("pageerror", err => errors.push(err.message));
-  const posters = [
-    { id: 5096, width: 180, height: 320 },
-    { id: 40275, width: 320, height: 180 },
-  ];
-  const offlinePosters = new Map();
-  for (const { id, width, height } of posters) {
-    const url = `https://assets.mixkit.co/videos/${id}/${id}-thumb-720-0.jpg`;
-    offlinePosters.set(url, await sharp({ create: { width, height, channels: 3, background: "brown" } }).jpeg().toBuffer());
-  }
   await page.route("**/*", async route => {
     const req = route.request(), url = new URL(req.url());
-    if (offlinePosters.has(url.href)) return route.fulfill({ contentType: "image/jpeg", body: offlinePosters.get(url.href) });
     if (url.origin !== origin) return route.abort();
     if (!url.pathname.startsWith("/api/")) return route.continue();
+    if (url.pathname === "/api/viral-video/hooks" && req.method() === "GET") hookQueries.push(url.search);
     const service = url.pathname.endsWith("/ai-write") ? writer : app;
     return fulfillApi(service, route);
   });
@@ -155,11 +152,21 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   }
   await btn("林青").click();
   await checkPressedHover(btn("林青"), { borderTopColor: "rgb(34, 115, 84)", backgroundColor: "rgb(243, 250, 246)" });
+  const grid = page.getByLabel("钩子列表");
+  const chinese = grid.getByText(builtinHooks.find(hook => hook.languages.includes("zh-Hans")).name);
+  const japanese = grid.getByText("日语开场", { exact: true });
+  await chinese.waitFor();
+  await japanese.waitFor();
+  await choose("目标市场", "韩国");
+  assert.equal(await page.getByLabel("视频语言").innerText(), "韩语");
   await choose("目标市场", "日本");
   assert.equal(await page.getByLabel("视频语言").innerText(), "日语");
   await choose("视频语言", "纯音乐无口播");
   await choose("目标市场", "韩国");
   assert.equal(await page.getByLabel("视频语言").innerText(), "纯音乐无口播");
+  assert.ok(await chinese.isVisible());
+  assert.ok(await japanese.isVisible());
+  assert.deepEqual([...new Set(hookQueries)], ["?category=all"]);
   await page.getByRole("button", { name: /^带货短剧/ }).click();
   await page.getByRole("checkbox", { name: "霸总反转", exact: true }).check();
   for (let i = 0; i < 4; i++) await btn("增加霸总反转").click();
@@ -192,17 +199,19 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await checkViewTabs("开头钩子库", "当前结果");
   await page.getByLabel("钩子列表").getByRole("article").last().waitFor();
   await checkPressedHover(page.getByLabel("钩子分类").getByRole("button", { pressed: true }), activePillColors);
-  const grid = page.getByLabel("钩子列表");
-  const sources = await grid.locator("video").evaluateAll(videos => videos.map(video => video.src));
-  assert.equal(sources.filter(src => /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-720\.mp4$/.test(src)).length, 18);
-  for (const { id, width, height } of posters) {
-    const size = await grid.locator(`video[poster$="/${id}-thumb-720-0.jpg"]`).evaluate(async video => {
+  assert.ok(await japanese.isVisible());
+  const sources = await grid.locator("video").evaluateAll(videos => videos.map(video => new URL(video.src).pathname));
+  for (const { id } of builtinHooks) {
+    assert.ok(sources.includes(`/api/viral-video/hooks/${id}/video`));
+  }
+  for (const [index, { id }] of builtinHooks.slice(0, 2).entries()) {
+    const size = await grid.locator(`video[poster$="/${id}/cover"]`).evaluate(async video => {
       const image = new Image();
       image.src = video.poster;
       await image.decode();
       return [image.naturalWidth, image.naturalHeight];
     });
-    assert.deepEqual(size, [width, height]);
+    assert.deepEqual(size, index === 1 ? [320, 180] : [180, 320]);
   }
   const cardSizes = await grid.getByRole("article").evaluateAll(cards => cards.map(card => {
     const cover = card.querySelector('button[aria-label^="预览"]').getBoundingClientRect();
@@ -228,7 +237,7 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await page.getByLabel("钩子列表").getByRole("article").filter({ hasText: "本地上传开头" }).getByRole("button", { name: "使用此开头" }).click();
   await page.getByText(/所选钩子需要公网 HTTPS 直链/).waitFor();
   assert.ok(await btn("生成 5 条爆款视频（10s）").isDisabled());
-  await btn("使用此开头").first().click();
+  await grid.getByRole("article").filter({ hasText: builtin.name }).getByRole("button", { name: "使用此开头" }).click();
   await nav("/products"); await nav("/create/suite"); await tool();
   await page.reload();
   await page.getByRole("button", { name: "生成 5 条爆款视频（10s）" }).waitFor();
@@ -241,9 +250,9 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await nav("/create/suite"); await tool();
   await btn("1080p").click();
   assert.equal(await btn("1080p").getAttribute("aria-pressed"), "true");
-  assert.equal(await page.getByLabel("平台与比例").innerText(), "淘宝主图视频 · 1:1");
+  assert.equal(await page.getByLabel("平台与比例").innerText(), "抖音 · 9:16");
   await page.getByText(/当前视频模型需要公网 HTTPS 直链/).waitFor();
-  assert.ok(await btn("生成 5 条爆款视频（8s）").isDisabled());
+  assert.ok(await btn("生成 5 条爆款视频（10s）").isDisabled());
   await nav("/settings"); await page.getByRole("tab", { name: "偏好设置" }).click(); await settingsSelect(mini);
   await nav("/create/suite"); await tool();
   await page.getByRole("checkbox", { name: "霸总反转", exact: true }).uncheck();
@@ -251,6 +260,15 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await page.getByLabel("参考开头钩子").getByRole("button", { name: "移除" }).click();
   await btn("林青").click();
   await choose("平台与比例", "抖音 · 9:16");
+  const warning = page.getByRole("status").filter({ hasText: "引用的开头含口播" });
+  assert.equal(await warning.count(), 0);
+  await grid.getByRole("article").filter({ hasText: "日语开场" }).getByRole("button", { name: "使用此开头" }).click();
+  await warning.waitFor();
+  await choose("视频语言", "日语");
+  await warning.waitFor({ state: "hidden" });
+  await choose("视频语言", "纯音乐无口播");
+  await warning.waitFor();
+  assert.ok(await btn("生成 1 条爆款视频（10s）").isEnabled());
   await btn("生成 1 条爆款视频（10s）").click();
   await page.waitForURL(/\/create\/viral-video\/[0-9a-f-]+$/);
   await btn("原样重试").waitFor();
@@ -341,7 +359,6 @@ test("1440×900 爆款视频访客预览、登录认领、出镜达人、钩子�
     await prompts.publishVersion(row.templateVersionId);
   }
   const clip = await readFile(new URL("./fixtures/viral-video-vertical.mp4", import.meta.url));
-  const poster = await readFile("apps/web/public/assets/gan65-product.jpg");
   // Authenticated requests resolve the account's vision client instead of the offline actor's llmClient.
   t.mock.method(DashScopeLlmClient.prototype, "generatePlan", async () => ({
     schemaVersion: "viral-video-plan-v1", batchTitle: "随行杯演示", items: [{
@@ -350,10 +367,11 @@ test("1440×900 爆款视频访客预览、登录认领、出镜达人、钩子�
     }],
   }));
   const { page, url, calls } = await fixture(t, {
+    storage: await hookMediaStorage(clip),
     authService: roles.service, viralVideoRepository: new MemoryViralVideoRepository(), promptRepository: prompts,
     modelSettings: new ModelSettings({ read: async () => ({
       channels: [{ id: "offline", name: "离线", apiKey: "fixture", baseUrl: "https://offline.invalid",
-        protocol: "openai-compatible", models: [{ id: "vision", capabilities: ["vision"] }, { id: "MiniMax-H3", capabilities: ["video"] }] }],
+        models: [{ id: "vision", capability: "vision", protocol: "openai-chat" }, { id: "MiniMax-H3", capability: "video", protocol: "openai-videos" }] }],
       preferences: { vision: { channelId: "offline", modelId: "vision" }, video: { channelId: "offline", modelId: "MiniMax-H3" }, image: null },
     }) }),
     videoPollIntervalMs: 5, videoProvider: {
@@ -362,8 +380,6 @@ test("1440×900 爆款视频访客预览、登录认领、出镜达人、钩子�
       downloadVideo: async () => ({ bytes: clip, mimeType: "video/mp4" }),
     },
   }, "node_modules/.vite-viral-desktop");
-  await page.route("https://assets.mixkit.co/**", route => route.fulfill(route.request().url().endsWith(".mp4")
-    ? { contentType: "video/mp4", body: clip } : { contentType: "image/jpeg", body: poster }));
   const watch = watchDesktop(page);
   const check = async (state, ...controls) => {
     if (process.env.VIDEO_SCREENSHOTS) await page.screenshot({ path: process.env.VIDEO_SCREENSHOTS + "/" + state + ".png" });
@@ -412,6 +428,13 @@ test("1440×900 爆款视频访客预览、登录认领、出镜达人、钩子�
   assert.equal(await button("管理预设").count(), 0);
   assert.equal(await page.getByLabel(/商品卖点 & 视频要求/).inputValue(), "轻便随行杯");
   assert.equal(calls.filter(call => call.method === "POST" && call.path.startsWith("/api/viral-video")).length, 0);
+  const grid = page.getByLabel("钩子列表");
+  for (const hook of builtinHooks) await grid.getByText(hook.name, { exact: true }).waitFor();
+  const panel = page.getByRole("region", { name: "开头钩子库" });
+  assert.equal(await panel.getByText(/钩子语言|口播模式|适用品类|跟随语言设置|清空筛选|无口播钩子适用于所有语言/).count(), 0);
+  assert.equal(await grid.getByRole("article").count(), 5);
+  assert.equal(await grid.getByText("无口播", { exact: true }).count(), 4);
+  assert.equal(await grid.getByText("出镜口播", { exact: true }).count(), 1);
   await check("config", submit, page.getByRole("combobox", { name: "目标市场" }), button("＋ 管理/新增钩子"));
   await button("查看全部出镜达人").click();
   const dialog = page.getByRole("dialog");

@@ -8,6 +8,7 @@ import sharp from "sharp";
 import type { ProductCardSnapshot } from "@picagent/shared/product-card";
 import { parseViralPlatformRatio } from "@picagent/shared/viral-video";
 import { asRecord, now } from "../api-response.js";
+import { SettingsError } from "../model-settings.js";
 import type { PromptTemplateRuntime } from "../prompt-library.js";
 import type { ViralVersion, ViralVideoRepository } from "../repositories/viral-video-repository.js";
 import type { StudioDependencies } from "../app-dependencies.js";
@@ -15,7 +16,10 @@ import type { StudioJobs } from "../queue/studio-jobs.js";
 import type { PipelineRepository } from "../types.js";
 import type { createModelResolvers } from "../services/model-resolvers.js";
 import { BatchError, requiredObject, videoChannel } from "./batch-input.js";
-import { assembleViralVideoScriptPrompt, parseViralVideoScriptPlan, type ViralScriptInput } from "./scripting.js";
+import {
+  appendHookVideoReference, assembleViralVideoScriptPrompt, hasHookVideoReference,
+  parseViralVideoScriptPlan, type ViralScriptInput,
+} from "./scripting.js";
 
 function manualLeaseRemaining(jobKey: string) {
   return Number(jobKey.split(":")[1]) + 180_000 - Date.now();
@@ -118,9 +122,15 @@ export function createViralPipeline(s: {
     const expired = () => new BatchError("VIDEO_TASK_TIMEOUT", "视频任务超时，请重试");
     if (!(Date.now() < deadline)) return failVersion(v, expired());
     const provider = deps.videoProvider;
-    const channel = v.channelSnapshot && v.modelId && await deps.modelSettings?.resolve("video", {
-      channelId: String(v.channelSnapshot.channelId), modelId: v.modelId,
-    });
+    let channel;
+    try {
+      channel = v.channelSnapshot && v.modelId && await deps.modelSettings?.resolve("video", {
+        channelId: String(v.channelSnapshot.channelId), modelId: v.modelId,
+      });
+    } catch (error) {
+      if (error instanceof SettingsError) return failVersion(v, error);
+      throw error;
+    }
     if (!provider || !channel || channel.source.baseUrl !== v.channelSnapshot?.baseUrl) {
       return failVersion(v, new BatchError("VIDEO_MODEL_NOT_CONFIGURED", "任务原视频渠道不可用"));
     }
@@ -274,6 +284,10 @@ export function createViralPipeline(s: {
         }));
         const hook = batch.hookSnapshot;
         const video = hook?.videoObjectKey ? await signed(String(hook.videoObjectKey)) : hook?.externalVideoUrl;
+        // Frozen versions include manual edits and retries. Submit their exact text.
+        if (video && !hasHookVideoReference(v.videoPrompt)) {
+          console.warn("[viral-video] 已保存的提示词缺少钩子视频引用，按原文提交", { suiteId: v.suiteId, versionId: v.id });
+        }
         sent = true;
         const result = await deps.videoProvider!.submitTask({ channel, images, videos: video ? [String(video)] : [],
           durationSeconds: v.durationSeconds!, resolution: v.resolution!, aspectRatio: v.aspectRatio!, prompt: v.videoPrompt });
@@ -312,7 +326,9 @@ export function createViralPipeline(s: {
         const prompts = deps.promptRepository;
         const vision = (getCurrentActor().kind === "offline_test" ? deps.llmClient : undefined) ?? await s.resolveVision();
         if (!vision || !prompts) throw new BatchError("VIRAL_SCRIPT_UNAVAILABLE", "编剧模型或模板库不可用");
-        const input = batch.inputSnapshot as unknown as ViralScriptInput;
+        const inputSnapshot = typeof run.config.videoResolution === "string"
+          ? { ...batch.inputSnapshot, resolution: run.config.videoResolution } : batch.inputSnapshot;
+        const input = inputSnapshot as unknown as ViralScriptInput;
         const ruleCodes = Object.entries(input.viralTypes ?? {}).filter(([, count]) => count > 0).map(([code]) => "viral-video.rule." + code);
         async function templates(stage: "viral_video_script" | "viral_video_type_rule", codes: string[]) {
           const published = await prompts!.listPublished(stage);
@@ -325,10 +341,11 @@ export function createViralPipeline(s: {
         }
         const [[template], rules] = await Promise.all([templates("viral_video_script", ["viral-video.script-plan"]), templates("viral_video_type_rule", ruleCodes)]);
         const hook = batch.hookSnapshot;
+        const hasHookVideo = !!(hook?.videoObjectKey || hook?.externalVideoUrl);
         const prompt = assembleViralVideoScriptPrompt(template, rules, { ...input,
           productCardSnapshot: batch.productCardSnapshot as unknown as ProductCardSnapshot | null,
           creator: batch.creatorSnapshot && { profileSummary: String(batch.creatorSnapshot.profileSummary) },
-          hook: hook && { name: String(hook.name), intro: String(hook.intro), hasVideo: !!(hook.videoObjectKey || hook.externalVideoUrl) } });
+          hook: hook && { name: String(hook.name), intro: String(hook.intro), hasVideo: hasHookVideo } });
         const refs = (await repo.listProductImages(batch.suiteId)).map(i => ({ id: i.id, key: i.thumbnailObjectKey }));
         if (batch.creatorSnapshot) refs.push({ id: String(batch.creatorSnapshot.id), key: String(batch.creatorSnapshot.thumbnailObjectKey ?? batch.creatorSnapshot.objectKey) });
         const visionImages = await Promise.all(refs.map(async ({ id, key }) => {
@@ -340,6 +357,13 @@ export function createViralPipeline(s: {
         const decoded: unknown = typeof output === "string" ? JSON.parse(output) : output;
         const initialName = typeof run.config.initialName === "string" ? run.config.initialName : undefined;
         const plan = parseViralVideoScriptPlan(decoded, { ...prompt, needPostCopy: input.needPostCopy, productCardName: initialName });
+        if (hasHookVideo) {
+          for (const item of plan.items) {
+            if (hasHookVideoReference(item.videoPrompt)) continue;
+            item.videoPrompt = appendHookVideoReference(item.videoPrompt);
+            console.warn("[viral-video] 已补齐编剧遗漏的钩子视频引用", { suiteId: batch.suiteId, slotIndex: item.slotIndex });
+          }
+        }
         const snapshot = ({ code, templateVersionId, versionNo, sourceSha256 }: PromptTemplateRuntime) => ({ code, templateVersionId, versionNo, sourceSha256 });
         const cards = plan.items.map(item => {
           const { slotIndex, videoPrompt, ...content } = item;
@@ -347,7 +371,7 @@ export function createViralPipeline(s: {
           const version: ViralVersion = { id: randomUUID(), taskId: task.id, suiteId: batch.suiteId, versionNo: 1, status: "pending", videoPrompt,
             modelId: run.config.videoModel as string, channelSnapshot: run.config.videoChannel as Record<string, unknown>,
             durationSeconds: input.durationSeconds, resolution: input.resolution, aspectRatio: parseViralPlatformRatio(input.platformRatio)!.aspectRatio,
-            promptTemplateSnapshot: { ...snapshot(template), rules: rules.map(snapshot) }, inputSnapshot: batch.inputSnapshot };
+            promptTemplateSnapshot: { ...snapshot(template), rules: rules.map(snapshot) }, inputSnapshot };
           return { task, version };
         });
         const proposedTitle = asRecord(decoded).batchTitle;

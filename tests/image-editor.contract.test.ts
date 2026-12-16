@@ -632,7 +632,7 @@ test("regenerating a saved masked edit on Gemini records an actionable failure w
   });
   const fetcher = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected fetch"); });
   const model = "gemini-3-pro-image-preview";
-  const upstream = new GptImageProvider("https://example.test/v1", "test-key");
+  const upstream = new GptImageProvider("https://example.test/v1", "test-key", "gemini-generate-content");
   const selected = provider({ edit: (command, input) => requestImageEditorEdit(upstream, storage, model, defaultImageOptions(model), command, input) });
   const service = new ImageEditorService(repository, selected, storage, async () => source);
   const replay = await service.regenerate({ childTaskId: legacy.childTask.id, idempotencyKey: "legacy-mask-replay" });

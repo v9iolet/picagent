@@ -445,7 +445,7 @@ export async function runProductOnboardingExtraction(params: {
 }> {
   if (!params.llm.generateProductOnboarding) {
     throw new ProductOnboardingPromptError("PRODUCT_ONBOARDING_LLM_NOT_SUPPORTED", [
-      "当前多模态模型客户端不支持商品建档抽取",
+      "当前文本模型客户端不支持商品建档抽取",
     ]);
   }
 

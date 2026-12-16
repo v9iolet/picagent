@@ -48,7 +48,7 @@ export const errorMessages: Record<string, string> = mergeErrorCatalogs(
     VIRAL_INVALID_OPTION: "请检查视频文案生成选项",
     VIDEO_MODEL_NOT_CONFIGURED: "尚未配置默认视频模型",
     IMAGE_MODEL_NOT_CONFIGURED: "尚未配置默认生图模型",
-    VISION_MODEL_NOT_CONFIGURED: "尚未配置默认视觉模型",
+    VISION_MODEL_NOT_CONFIGURED: "尚未配置默认文本模型",
     NOT_FOUND: "请求不存在",
   },
 );
@@ -65,7 +65,7 @@ export function fail(
     if (code.endsWith("IMAGE_PROVIDER_NOT_CONFIGURED")) code = "IMAGE_MODEL_NOT_CONFIGURED";
     if (code === "VISION_MODEL_NOT_CONFIGURED" || code === "IMAGE_MODEL_NOT_CONFIGURED") {
       status = 503;
-      message = code === "VISION_MODEL_NOT_CONFIGURED" ? "尚未配置默认视觉模型" : "尚未配置默认生图模型";
+      message = code === "VISION_MODEL_NOT_CONFIGURED" ? "尚未配置默认文本模型" : "尚未配置默认生图模型";
     }
     if (/TEMPLATE_(NOT_FOUND|OUTDATED|NOT_PUBLISHED)$/.test(code)) {
       message = actor.role === "admin" ? "请前往模板库发布最新提示词模板" : "系统提示词模板暂未就绪，请联系管理员";

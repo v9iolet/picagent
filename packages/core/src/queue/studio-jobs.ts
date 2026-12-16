@@ -36,7 +36,7 @@ export function submit(queue: QueueRuntime, job: QueueJob) {
 // The upstream may already have billed a timed-out image. Leave ambiguous
 // outcomes to the explicit retry operation with its frozen input snapshot.
 export function retryImageRequest(error: unknown, last: boolean) {
-  return !last && isTransientError(error) && !(error instanceof Error && ["IMAGE_PROVIDER_TIMEOUT", "IMAGE_TIMEOUT"].includes(error.message));
+  return !last && isTransientError(error) && !(error instanceof Error && ["IMAGE_PROVIDER_TIMEOUT", "IMAGE_TIMEOUT", "IMAGE_TOO_MANY_PENDING_TASKS"].includes(error.message));
 }
 
 export function createStudioJobs(queue: QueueRuntime, suites: SuiteRepository, runs: PipelineRepository, worker = false) {

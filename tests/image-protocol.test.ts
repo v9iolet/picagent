@@ -6,9 +6,9 @@ import test, { after, before, type TestContext } from "node:test";
 import sharp from "sharp";
 import { errorMessages } from "@picagent/core/api-errors";
 import { GptImageProvider, ImageUrlDownloadError } from "@picagent/core/providers/gpt-image-provider";
-import { detectImageProtocol, imageEndpoint } from "@picagent/core/providers/image-protocol";
+import { imageEndpoint } from "@picagent/core/providers/image-protocol";
 import type { ImageEditRequest } from "@picagent/core/types";
-import { defaultImageOptions, resolveImageSize } from "@picagent/shared/model-settings";
+import { defaultImageOptions, inferModelProtocol, resolveImageSize } from "@picagent/shared/model-settings";
 
 const workspace = "https://ws-8odv4ivlr01vkob5.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
 const proxy = "https://relay.example.test";
@@ -94,11 +94,11 @@ test("detects the image protocol from official hosts or model IDs, with Gemini f
     [proxy, "nano-banana-pro", "gemini-generate-content"],
     [proxy, "NanoBanana", "gemini-generate-content"],
     ["https://generativelanguage.googleapis.com/v1beta", qwen, "gemini-generate-content"],
-    ["https://omyai.vip/v1", "gpt-image-2.5-flare-special", "openai-images-edits"],
-    ["https://dashscope.aliyuncs.com.example.test", "alias", "openai-images-edits"],
-    ["https://example.test/generativelanguage.googleapis.com", "gemini-3-pro", "openai-images-edits"],
+    ["https://omyai.vip/v1", "gpt-image-2.5-flare-special", "openai-images"],
+    ["https://dashscope.aliyuncs.com.example.test", "alias", "openai-images"],
+    ["https://example.test/generativelanguage.googleapis.com", "gemini-3-pro", "openai-images"],
   ]) {
-    assert.equal(detectImageProtocol(baseUrl, model), protocol, `${baseUrl} ${model}`);
+    assert.equal(inferModelProtocol(model, "image", baseUrl), protocol, `${baseUrl} ${model}`);
   }
 });
 
@@ -129,7 +129,7 @@ test("DashScope text-to-image converts the stored 1K tier and downloads the URL 
     assert.equal(new Headers(init.headers).has("authorization"), false);
     return new Response(png);
   });
-  const provider = new GptImageProvider(workspace, key);
+  const provider = new GptImageProvider(workspace, key, "dashscope-images");
   assert.deepEqual(await provider.edit(request({ image: Buffer.alloc(0) })), { bytes: png, mimeType: "image/png" });
   assert.equal(fetcher.mock.callCount(), 2);
 });
@@ -142,7 +142,7 @@ test("DashScope sends one legacy reference or all ordered references and accepts
     return Response.json({ data: [{ b64_json: b64 }] });
   });
   for (const [baseUrl, input] of [[proxy, request()], [proxy + "/v1/", request({ images: references })]] as const) {
-    assert.deepEqual(await new GptImageProvider(baseUrl, key).edit(input), { bytes: generated, mimeType: "image/png" });
+    assert.deepEqual(await new GptImageProvider(baseUrl, key, "dashscope-images").edit(input), { bytes: generated, mimeType: "image/png" });
   }
   const fields = { model: qwen, prompt: "保留商品", n: 1, size: "1024x1024" };
   assert.deepEqual(bodies, [
@@ -157,7 +157,7 @@ test("DashScope caps tiers and pixel area, rounds resized edges down to multiple
     bodies.push(jsonBody(init));
     return Response.json({ data: [{ b64_json: b64 }] });
   });
-  const provider = new GptImageProvider(workspace, key);
+  const provider = new GptImageProvider(workspace, key, "dashscope-images");
   const images = Array.from({ length: 10 }, (_, i) => ({ ...references[0], bytes: Buffer.from([i]) }));
   for (const size of ["2K", "4K", "512X1536", "4096x2048"]) await provider.edit(request({ size, images }));
   assert.deepEqual(bodies.map(({ size }) => size), ["2048x2048", "2048x2048", "512x1536", "2896x1440"]);
@@ -172,7 +172,7 @@ test("a DashScope 404 archives the empty response and logs http_status without a
   const log = captureImageLog(t);
   t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 404 }));
   const requestId = "dashscope-404";
-  await assert.rejects(new GptImageProvider(workspace, key).edit(request({ requestId })), { message: "IMAGE_PROVIDER_FAILED" });
+  await assert.rejects(new GptImageProvider(workspace, key, "dashscope-images").edit(request({ requestId })), { message: "IMAGE_PROVIDER_FAILED" });
   const event = log(requestId);
   assert.equal(event.event, "image.failed");
   assert.equal(event.http_status, 404);
@@ -208,7 +208,7 @@ test("Gemini uses the channel origin, sends text before images, and reads either
     return Response.json({ candidates: [{ content: { parts: [{ text: "result" }, inlineParts[index++]] } }] });
   });
   for (const [path, mimeType] of [["", "image/webp"], ["/v1", "image/jpeg"], ["/v1beta", "image/png"], ["/v1beta/", "image/gif"]]) {
-    const provider = new GptImageProvider(proxy + path, key);
+    const provider = new GptImageProvider(proxy + path, key, "gemini-generate-content");
     assert.deepEqual(await provider.edit(request({ model, images: references })), { bytes: generated, mimeType });
   }
   assert.equal(index, inlineParts.length);
@@ -234,7 +234,7 @@ test("official Gemini uses only the API key header and never falls back from a 4
     assert.deepEqual(Object.fromEntries(new Headers(init.headers)), { "content-type": "application/json", "x-goog-api-key": key });
     return new Response(null, { status: 404 });
   });
-  await assert.rejects(new GptImageProvider(url, key).edit(request({ model: gemini, requestId })), { message: "IMAGE_PROVIDER_FAILED" });
+  await assert.rejects(new GptImageProvider(url, key, "gemini-generate-content").edit(request({ model: gemini, requestId })), { message: "IMAGE_PROVIDER_FAILED" });
   assert.equal(fetcher.mock.callCount(), 1);
   const event = log(requestId);
   assert.equal(event.http_status, 404);
@@ -271,7 +271,7 @@ test("Gemini relay falls back on 404 to multipart edits and reports the actual p
     }
     return Response.json({ data: [{ b64_json: b64 }] }, { status: 201 });
   });
-  const provider = new GptImageProvider(yunfei + "/v1", key);
+  const provider = new GptImageProvider(yunfei + "/v1", key, "gemini-generate-content");
   assert.deepEqual(await provider.edit(request({ model, requestId, size: "1024x1824", images: references })), { bytes: generated, mimeType: "image/png" });
   assert.equal(fetcher.mock.callCount(), 2);
   assert.equal(firstBodyCancelled, true);
@@ -298,7 +298,7 @@ test("Gemini relay errors other than 404 keep their status and never fall back",
     assert.equal(String(url), `${yunfei}/v1beta/models/${gemini}:generateContent`);
     return new Response(null, { status: statuses[index++] });
   });
-  const provider = new GptImageProvider(yunfei + "/v1", key);
+  const provider = new GptImageProvider(yunfei + "/v1", key, "gemini-generate-content");
   for (const [i, status] of statuses.entries()) {
     const requestId = `gemini-relay-${status}`;
     await assert.rejects(provider.edit(request({ model: gemini, requestId })), { message: "IMAGE_PROVIDER_FAILED" });
@@ -318,7 +318,7 @@ test("Gemini relay archives and logs the final failure after falling back", asyn
   const editsEndpoint = yunfei + "/v1/images/edits";
   const fetcher = t.mock.method(globalThis, "fetch", async (url: URL) =>
     String(url) === editsEndpoint ? new Response(`unsupported size for ${key}`, { status: 400 }) : new Response("discarded first response", { status: 404 }));
-  const provider = new GptImageProvider(yunfei + "/v1", key);
+  const provider = new GptImageProvider(yunfei + "/v1", key, "gemini-generate-content");
   await assert.rejects(provider.edit(request({ model: gemini, requestId })), { message: "IMAGE_SIZE_UNSUPPORTED" });
   assert.equal(fetcher.mock.callCount(), 2);
   const event = log(requestId);
@@ -337,7 +337,7 @@ test("Gemini relay archives and logs the final failure after falling back", asyn
 
 test("Gemini relay does not fall back from a network error or timeout", async (t) => {
   const failedFetch = t.mock.method(globalThis, "fetch", async () => { throw new TypeError("network error"); });
-  const provider = new GptImageProvider(yunfei + "/v1", key, 25);
+  const provider = new GptImageProvider(yunfei + "/v1", key, "gemini-generate-content", 25);
   await assert.rejects(provider.edit(request({ model: gemini })), { message: "IMAGE_PROVIDER_FAILED" });
   assert.equal(failedFetch.mock.callCount(), 1);
   failedFetch.mock.restore();
@@ -357,7 +357,7 @@ test("a failed URL download after Gemini fallback preserves ImageUrlDownloadErro
     String(url).endsWith("/images/edits")
       ? Response.json({ data: [{ url: "file:///private/output.png" }] })
       : new Response(null, { status: 404 }));
-  const provider = new GptImageProvider(yunfei + "/v1", key);
+  const provider = new GptImageProvider(yunfei + "/v1", key, "gemini-generate-content");
   await assert.rejects(provider.edit(request({ model: gemini, requestId })), (error: unknown) =>
     error instanceof ImageUrlDownloadError && error.message === "INVALID_PROVIDER_RESPONSE");
   assert.equal(fetcher.mock.callCount(), 2);
@@ -374,7 +374,7 @@ test("Gemini maps tiers and the nearest aspect ratio for native and workbench pi
     configs.push(jsonBody(init).generationConfig.imageConfig);
     return Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: b64 } }] } }] });
   });
-  const provider = new GptImageProvider(proxy, key);
+  const provider = new GptImageProvider(proxy, key, "gemini-generate-content");
   const cases: ReadonlyArray<readonly [size: string, aspectRatio: string | undefined, imageSize: string]> = [
     ["1K", undefined, "1K"], ["2K", undefined, "2K"], ["4K", undefined, "4K"], ["850x1250", "2:3", "1K"],
     ["2752x1536", "16:9", "2K"], ["3168x1344", "21:9", "2K"], ["6336x2688", "21:9", "4K"],
@@ -398,7 +398,7 @@ test("Gemini downloads file_data and fileData and shares the URL retry and error
     assert.equal(new Headers(init.headers).has("x-goog-api-key"), false);
     return ++gets === 2 ? new Response(png) : new Response(null, { status: 503 });
   });
-  const provider = new GptImageProvider(proxy, key);
+  const provider = new GptImageProvider(proxy, key, "gemini-generate-content");
   assert.deepEqual(await provider.edit(request({ model: gemini })), { bytes: png, mimeType: "image/png" });
   await assert.rejects(provider.edit(request({ model: gemini })), (error: unknown) =>
     error instanceof ImageUrlDownloadError && error.message === "IMAGE_PROVIDER_FAILED");
@@ -407,12 +407,22 @@ test("Gemini downloads file_data and fileData and shares the URL retry and error
 
 test("DashScope and Gemini reject an actual mask before sending a request", async (t) => {
   const fetcher = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected fetch"); });
-  const provider = new GptImageProvider(proxy, key);
   for (const model of [qwen, gemini]) {
+    const provider = new GptImageProvider(proxy, key, inferModelProtocol(model, "image", proxy));
     await assert.rejects(provider.edit(request({ model, mask: Buffer.from("mask") })), { message: "IMAGE_MASK_UNSUPPORTED" });
   }
   assert.match(errorMessages.IMAGE_MASK_UNSUPPORTED, /当前生图渠道不支持蒙版/);
   assert.equal(fetcher.mock.callCount(), 0);
+});
+
+test("显式 OpenAI 协议覆盖 Gemini 模型名与百炼主机，不再由 provider 猜协议", async t => {
+  const fetcher = t.mock.method(globalThis, "fetch", async (url, init: RequestInit) => {
+    assert.equal(String(url), workspace + "/images/edits");
+    assert.equal((init.body as FormData).get("model"), gemini);
+    return Response.json({ data: [{ b64_json: b64 }] });
+  });
+  await new GptImageProvider(workspace, key, "openai-images").edit(request({ model: gemini }));
+  assert.equal(fetcher.mock.callCount(), 1);
 });
 
 test("OpenAI edits keeps the existing multipart fields, ordering, and mask", async (t) => {

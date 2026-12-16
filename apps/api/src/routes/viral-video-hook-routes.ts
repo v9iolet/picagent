@@ -3,7 +3,10 @@ import { builtinHookCovers } from "@picagent/core/viral-video/hook-seeds";
 import { randomUUID } from "node:crypto";
 import { buffer } from "node:stream/consumers";
 import { VIRAL_HOOK_CATEGORIES } from "@picagent/shared/viral-video";
-import type { HookCategory, HookFields, HookRecord, HookView } from "@picagent/shared/viral-video-hooks";
+import {
+  defaultHookMetadata, hookMetadataPatchSchema, type HookCategory, type HookFields, type HookMetadataFilters,
+  type HookRecord, type HookView,
+} from "@picagent/shared/viral-video-hooks";
 import { fail } from "@picagent/core/api-errors";
 import { ok, type AppResponse } from "@picagent/core/api-response";
 import type { FastifyInstance } from "fastify";
@@ -114,10 +117,12 @@ export function registerHookRoutes(app: FastifyInstance, repo: HookRepository, s
       ),
     };
   }
-  app.get(path, { schema: { querystring: schemas.hookQuerySchema } }, respond(withValidation(async ({ query }) => {
-      const filter = query.get("category") ?? "all";
+  app.get(path, { attachValidation: true, schema: { querystring: schemas.hookQuerySchema } }, respond(withValidation(async ({ query, request }) => {
+      if (request.validationError) invalid("钩子筛选参数无效");
+      const filters = request.query as HookMetadataFilters;
+      const categoryCode = query.get("category") ?? "all";
       const limit = Number(query.get("limit") ?? 24);
-      if ((filter !== "all" && !category(filter)) || !Number.isInteger(limit) || limit < 1 || limit > 50)
+      if ((categoryCode !== "all" && !category(categoryCode)) || !Number.isInteger(limit) || limit < 1 || limit > 50)
         invalid("分类或分页数量无效");
       let after = null;
       if (query.has("cursor")) {
@@ -126,7 +131,9 @@ export function registerHookRoutes(app: FastifyInstance, repo: HookRepository, s
           invalid("分页游标无效");
         after = { sortOrder: Number(match[1]), id: match[2].toLowerCase() };
       }
-      const [rows, counts] = await Promise.all([repo.listHooks(filter, after, limit + 1), repo.hookCounts()]);
+      const [rows, counts] = await Promise.all([
+        repo.listHooks(categoryCode, after, limit + 1, filters), repo.hookCounts(filters),
+      ]);
       const items = rows.slice(0, limit).map(view);
       const last = items[items.length - 1];
       return ok({
@@ -150,7 +157,10 @@ export function registerHookRoutes(app: FastifyInstance, repo: HookRepository, s
     if (existing?.isBuiltin) requireAdminActor();
     if (!isPlainObject(body)) invalid("钩子字段无效");
     if (params.hookId && !existing) return missing();
-    const patch: Partial<HookFields> = {};
+    const patch: Partial<HookFields> = {
+      ...(existing ? {} : defaultHookMetadata()),
+      ...hookMetadataPatchSchema.parse(body),
+    };
     if (!existing || "name" in body) patch.name = textField(body.name, 40, "名称");
     if (!existing || "intro" in body) patch.intro = textField(body.intro, 200, "手法说明");
     if (!existing || "categoryCode" in body) {
@@ -181,6 +191,10 @@ export function registerHookRoutes(app: FastifyInstance, repo: HookRepository, s
       }
       Object.assign(patch, await mediaFields(storage, { ...(sameSource ? existing : {}), ...body }));
     }
+    const revealAtMs = patch.revealAtMs === undefined ? existing?.revealAtMs : patch.revealAtMs;
+    const durationSeconds = patch.durationSeconds ?? existing?.durationSeconds;
+    if (revealAtMs != null && durationSeconds != null && revealAtMs / 1000 > durationSeconds)
+      invalid("揭晓时刻不能超过钩子视频时长");
     if (existing) {
       const updated = await repo.updateHook(existing.id, patch);
       return updated ? ok(view(updated)) : missing();

@@ -290,13 +290,13 @@ test("普通用户从首页草稿打开个人模型配置，返回后保留输�
   await page.goto(url);
   const draft = page.getByPlaceholder(/^输入商品名称/);
   await draft.fill("水杯草稿");
-  const notice = page.getByRole("status").filter({ hasText: "尚未配置默认视觉模型" });
+  const notice = page.getByRole("status").filter({ hasText: "尚未配置默认文本模型" });
   const [settings] = await Promise.all([page.waitForEvent("popup"), notice.getByRole("link").click()]);
   await settings.waitForURL(new URL("/settings", url).href);
   const base = new URL("/api/model-settings/", url);
   const saved = await settings.request.post(new URL("channels", base).href, { data: {
-    name: "测试", protocol: "openai-compatible", baseUrl: "https://1.1.1.1", apiKey: "fixture",
-    models: [{ id: "vision", capabilities: ["vision"] }],
+    name: "测试", baseUrl: "https://1.1.1.1", apiKey: "fixture",
+    models: [{ id: "vision", capability: "vision", protocol: "openai-chat" }],
   } });
   assert.equal(saved.status(), 201);
   const { data } = await saved.json();
@@ -757,9 +757,9 @@ test("访客预览仅访问公开接口，五个入口刷新、登录认领与�
   // without opening an upload suite until the user explicitly retries.
   await goto("/create/suite");
   await image.waitFor();
-  await page.getByText(/尚未配置默认视觉与生图模型/).waitFor();
+  await page.getByText(/尚未配置默认文本与生图模型/).waitFor();
   await page.getByRole("button", { name: "AI 帮写" }).click();
-  await page.getByText("请先配置默认视觉模型", { exact: false }).waitFor();
+  await page.getByText("请先配置默认文本模型", { exact: false }).waitFor();
   assert.deepEqual(writes, []);
   await page.getByRole("button", { name: /一键生成套图/ }).click();
   assert.deepEqual(writes, []);
@@ -768,14 +768,14 @@ test("访客预览仅访问公开接口，五个入口刷新、登录认领与�
   await image.waitFor();
   await page.getByText(/尚未配置默认.*模型/).waitFor();
   await page.getByRole("button", { name: "生成策划方案" }).click();
-  await page.getByText("请先配置默认视觉模型", { exact: false }).waitFor();
+  await page.getByText("请先配置默认文本模型", { exact: false }).waitFor();
   await page.getByRole("button", { name: "关闭提示" }).click();
   await page.getByRole("button", { name: /选择商品信息卡/ }).click();
   const picker = page.getByRole("dialog", { name: "选择商品信息卡" });
   await picker.locator(`[data-picker-card-id="${card.id}"]`).click();
   await picker.getByRole("button", { name: "确认选择" }).click();
   await page.getByRole("button", { name: "AI 帮写" }).click();
-  await page.getByText("请先配置默认视觉模型", { exact: false }).waitFor();
+  await page.getByText("请先配置默认文本模型", { exact: false }).waitFor();
   assert.deepEqual(writes, []);
   const reference = { channelId: "test", modelId: "offline" };
   for (const [path, action, endpoint] of [
@@ -1045,7 +1045,7 @@ test("1440×900 认证、管理页与账号弹窗的布局、图片快照和模�
   await button("拉取模型列表").click();
   await page.getByRole("checkbox", { name: "example-model" }).check();
   await button("确定").click();
-  await page.getByLabel("生图", { exact: true }).check();
+  await page.getByRole("radio", { name: "生图" }).check();
   await button("保存渠道").click();
   await page.getByText("API Key 已配置").waitFor();
   assert.ok(!(await page.content()).includes("fixture-key"));

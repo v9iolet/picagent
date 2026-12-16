@@ -6,6 +6,7 @@ import { REDRAW_MODES, SUITE_REPAIR_PRESETS } from "./suite-repair-presets.js";
 import { nonEmptyStringSchema, UUID_RE } from "./validation.js";
 import { ADDITIONAL_PROMPT_MAX_LENGTH } from "./workbench-delivery.js";
 import { VIRAL_CREATOR_ATTRIBUTES, VIRAL_HOOK_CATEGORIES, VIRAL_MARKETS } from "./viral-video.js";
+import { hookMetadataFiltersSchema, hookMetadataPatchSchema } from "./viral-video-hooks.js";
 
 const text = z.string();
 const fields = z.record(text, z.unknown());
@@ -177,6 +178,7 @@ export const creatorGenerationSchema = z.object({
   market: z.enum(Object.keys(VIRAL_MARKETS)).optional(), appearanceDetail: text.optional(),
 });
 export const hookSchema = z.looseObject({
+  ...hookMetadataPatchSchema.shape,
   name: nonEmptyStringSchema, intro: nonEmptyStringSchema, categoryCode: z.enum(Object.keys(VIRAL_HOOK_CATEGORIES)),
   sortOrder: z.int().nullish(), videoSourceKind: z.enum(["external_url", "upload"]),
   videoObjectKey: text.nullish(), coverObjectKey: text.nullish(), externalVideoUrl: text.nullish(), externalCoverUrl: text.nullish(),
@@ -186,6 +188,8 @@ export const hookPatchSchema = hookSchema.partial();
 export const creatorQuerySchema = z.object({
   scope: z.enum(["system", "mine"]).optional(), market: text.optional(), cursor: text.optional(), limit: text.optional(),
 });
-export const hookQuerySchema = z.object({ category: text.optional(), cursor: text.optional(), limit: text.optional() });
+export const hookQuerySchema = hookMetadataFiltersSchema.extend({
+  category: text.optional(), cursor: text.optional(), limit: text.optional(),
+});
 export const suiteParamsSchema = z.object({ suiteId: uuid });
 export const taskParamsSchema = z.object({ taskId: uuid });

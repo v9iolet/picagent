@@ -3,11 +3,15 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { emptyProductCardFields } from "@picagent/shared/product-card";
 import { createSuiteStudioApp } from "@picagent/api/app";
+import { renderVideoPromptPlaceholders } from "@picagent/core/providers/video-protocol";
 import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import { parseNormalizedPromptMarkdown, validatePromptTemplateContract, ViralPromptContractError } from "@picagent/core/prompt-library";
-import { assembleViralVideoScriptPrompt, parseViralVideoScriptPlan, type ViralScriptInput } from "@picagent/core/viral-video/scripting";
+import {
+  appendHookVideoReference, assembleViralVideoScriptPrompt, hasHookVideoReference,
+  parseViralVideoScriptPlan, type ViralScriptInput,
+} from "@picagent/core/viral-video/scripting";
 
 async function load(name: string) {
   const file = "prompt/normalized/viral-video-" + name + ".md";
@@ -27,8 +31,63 @@ test("编剧按所选类型和数量排序，只拼入各自规则一次，并�
   assert.ok(systemPrompt.includes(ugc.body));
   assert.ok(!systemPrompt.includes(talking.body));
   assert.match(systemPrompt, /本批纯音乐无口播/);
+  assert.match(systemPrompt, /每条 videoPrompt 都必须引用 \{\{VIDEO_1\}\}/);
+  assert.match(systemPrompt, /只迁移.*动作节奏与镜头手法/);
+  assert.match(systemPrompt, /商品外形以商品原图为准/);
+  assert.match(systemPrompt, /沿用所选出镜达人/);
+  assert.match(systemPrompt, /不得带入钩子中的道具、人物或包装/);
   for (const slot of ["{{IMAGE_1}} 商品图 1（主商品图）", "{{IMAGE_2}} 商品图 2（补充角度）", "{{IMAGE_3}} 商品图 3（补充角度）",
     "{{IMAGE_4}} 出镜达人形象图：短发达人", "{{VIDEO_1}} 仅参考前 3 秒运镜与开场动作节奏：推近"]) assert.ok(userPrompt.includes(slot));
+});
+
+test("只有手法说明的钩子不要求引用视频", () => {
+  const result = assembleViralVideoScriptPrompt(template, [demo, ugc], {
+    ...input, hook: { name: "推近", intro: "快速推向桌面", hasVideo: false },
+  });
+  assert.match(result.userPrompt, /开头运镜手法参考：推近/);
+  assert.doesNotMatch(result.userPrompt, /VIDEO_1/);
+  assert.doesNotMatch(result.systemPrompt, /每条 videoPrompt 都必须引用/);
+});
+
+test("有视频钩子但未选出镜达人时只要求引用钩子，不指定达人", () => {
+  const { systemPrompt } = assembleViralVideoScriptPrompt(template, [demo, ugc], { ...input, creator: null });
+  assert.match(systemPrompt, /每条 videoPrompt 都必须引用 \{\{VIDEO_1\}\}/);
+  assert.doesNotMatch(systemPrompt, /人物沿用所选出镜达人/);
+});
+
+test("识别内部与两种视频模型的钩子引用和前导零，忽略邮箱和其他编号", () => {
+  for (const slot of ["{{VIDEO_1}}", "<Video 1>", "@Video1", "{{VIDEO_01}}", "<Video 01>", "@Video001"]) {
+    assert.ok(hasHookVideoReference("Match the opening of " + slot + "."));
+  }
+  assert.ok(!hasHookVideoReference("{{IMAGE_1}} {{VIDEO_2}} <Video 10> @Video10 @Video010 name@Video01.example"));
+});
+
+test("长提示词为钩子引用留出空间时保留末尾的商品图和达人图槽位", () => {
+  const slots = "{{IMAGE_1}} and {{IMAGE_2}}";
+  const prompt = appendHookVideoReference("😀".repeat(4000 - slots.length) + slots);
+  assert.ok(prompt.includes("{{IMAGE_1}}") && prompt.includes("{{IMAGE_2}}"));
+  assert.ok(hasHookVideoReference(prompt));
+  assert.equal([...prompt].length, 4000);
+  assert.ok(prompt.isWellFormed());
+});
+
+test("英文正文裁短后两个图片槽位仍能分别渲染到 MiniMax-H3 和 Seedance", () => {
+  const slots = " @Image1 and @Image2";
+  const prompt = appendHookVideoReference("A".repeat(4000 - slots.length) + slots);
+  assert.ok([...prompt].length <= 4000);
+  assert.match(renderVideoPromptPlaceholders(prompt, "MiniMax-H3", 2, 1), /A <Picture 1> <Picture 2>\n.*<Video 1>/);
+  assert.match(renderVideoPromptPlaceholders(prompt, "doubao-seedance-2-0", 2, 1), /A @Image1 @Image2\n.*@Video1/);
+});
+
+test("裁短正文时邮箱中的 @Image1 不会被单独保留成图片槽位", () => {
+  const tail = " support@Image1.example @Image2";
+  const prompt = appendHookVideoReference("A".repeat(4000 - tail.length) + tail);
+  assert.doesNotMatch(prompt, /@Image1/);
+  assert.match(renderVideoPromptPlaceholders(prompt, "MiniMax-H3", 2, 1), /A <Picture 2>\n/);
+});
+
+test("只有媒体槽位且没有空间补齐钩子引用时拒绝分镜", () => {
+  assert.throws(() => appendHookVideoReference("{{IMAGE_1}}".repeat(360)), { message: "INVALID_VIRAL_SCRIPT_PLAN" });
 });
 
 test("自定义脚本保留原文并要求多条变体", () => {

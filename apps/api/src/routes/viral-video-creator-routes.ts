@@ -41,7 +41,7 @@ function parseForm(body: Record<string, unknown>): CreatorForm | null {
 
 async function generate(services: StudioServices, form: CreatorForm) {
   const vision = await services.resolveVision();
-  if (!vision) return fail("VISION_MODEL_NOT_CONFIGURED", 503, "请先配置默认视觉模型");
+  if (!vision) return fail("VISION_MODEL_NOT_CONFIGURED", 503, "请先配置默认文本模型");
   const { provider, model, imageOptions } = await services.resolveImage();
   if (!provider) return fail("IMAGE_MODEL_NOT_CONFIGURED", 503, "请先配置默认生图模型");
   const ratio = imageOptions.aspectRatios.includes("3:4") ? "3:4" : "1:1";
@@ -70,7 +70,10 @@ async function generate(services: StudioServices, form: CreatorForm) {
     });
     return savePortrait(services, image.bytes, { sourceKind: "ai_generated", name: [...result.summary.trim()].slice(0, 40).join(""),
       profileSummary: [...result.summary.trim()].slice(0, 300).join(""), formSnapshot: form, regionKeys: form.market ? [form.market] : [] });
-  } catch { return fail("CREATOR_GENERATION_FAILED", 502, "生成达人失败，请检查模型响应后重试"); }
+  } catch (error) {
+    if (error instanceof Error && error.message === "IMAGE_TOO_MANY_PENDING_TASKS") return fail(error.message, 429);
+    return fail("CREATOR_GENERATION_FAILED", 502, "生成达人失败，请检查模型响应后重试");
+  }
 }
 
 export function registerCreatorRoutes(app: FastifyInstance, services: StudioServices) {

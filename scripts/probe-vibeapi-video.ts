@@ -3,7 +3,6 @@ import { runWithRequestActor } from "@picagent/core/auth/request-actor";
 import { setTimeout as wait } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { Pool } from "pg";
-import { defaultVideoOptions } from "@picagent/shared/model-settings";
 import { loadServerConfig } from "@picagent/core/config";
 import { ModelSettings, PostgresModelSettingsRepository } from "@picagent/core/model-settings";
 import { VibeApiVideoProvider } from "@picagent/core/providers/vibeapi-video-provider";
@@ -20,7 +19,7 @@ async function probe() {
   });
   try {
     const channel = await runWithRequestActor({ kind: "offline_test" }, () => new ModelSettings(new PostgresModelSettingsRepository(pool)).resolve("video"));
-    const videoOptions = channel ? (channel.videoOptions ?? defaultVideoOptions(channel.model)) : null;
+    const videoOptions = channel?.videoOptions ?? null;
     const summary = JSON.stringify({
       mode: values.execute ? "execute" : "dry-run",
       channelName: channel?.source.channelName ?? null,

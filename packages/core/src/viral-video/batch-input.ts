@@ -1,7 +1,7 @@
 import { workspaceOwnerId } from "../auth/request-actor.js";
 import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
-import { defaultVideoOptions } from "@picagent/shared/model-settings";
+import type { VideoOptions } from "@picagent/shared/model-settings";
 import { parseViralPlatformRatio, validateViralVideoForm, type ViralVideoForm } from "@picagent/shared/viral-video";
 import { asRecord } from "../api-response.js";
 import { isUuid } from "../http/validators.js";
@@ -17,7 +17,14 @@ export class BatchError extends Error {
   constructor(readonly code: string, message: string, readonly status = 400) { super(message); }
 }
 
-export async function videoChannel(s: { deps: StudioDependencies }, batch: ViralBatch, version?: ViralVersion) {
+export function retryVideoResolution(options: VideoOptions, previous: unknown) {
+  if (typeof previous === "string" && options.resolutions.includes(previous)) return previous;
+  if (options.resolutions.length === 1) return options.resolutions[0];
+  throw new BatchError("VIDEO_OPTIONS_UNSUPPORTED", "原分辨率不在当前视频模型支持范围内");
+}
+
+export async function videoChannel(s: { deps: StudioDependencies }, batch: ViralBatch, target: "new" | "retry" | ViralVersion = "new") {
+  const version = typeof target === "object" ? target : undefined;
   const selection = version?.channelSnapshot && version.modelId
     ? { channelId: String(version.channelSnapshot.channelId), modelId: version.modelId } : undefined;
   const channel = await s.deps.modelSettings?.resolve("video", selection);
@@ -25,14 +32,15 @@ export async function videoChannel(s: { deps: StudioDependencies }, batch: Viral
     throw new BatchError("VIDEO_MODEL_NOT_CONFIGURED", "任务原视频渠道不可用", 503);
   }
   if (!channel || !s.deps.videoProvider) throw new BatchError("VIDEO_MODEL_NOT_CONFIGURED", "请先配置默认视频模型", 503);
-  const options = channel.videoOptions ?? defaultVideoOptions(channel.model);
+  const options = channel.videoOptions;
   const input = batch.inputSnapshot;
+  const resolution = version ? version.resolution : input.resolution;
   const ratio = parseViralPlatformRatio(String(input.platformRatio));
   const imageCount = Number(input.productImageCount) + Number(!!batch.creatorSnapshot);
   const hook = batch.hookSnapshot;
   const videoCount = Number(!!(hook?.videoObjectKey || hook?.externalVideoUrl));
   if (!ratio || !options.aspectRatios.includes(ratio.aspectRatio) || !options.durations.includes(Number(input.durationSeconds)) ||
-      !options.resolutions.includes(String(input.resolution)) || imageCount > options.maxReferenceImages ||
+      (target !== "retry" && !options.resolutions.includes(String(resolution))) || imageCount > options.maxReferenceImages ||
       videoCount > options.maxReferenceVideos || (/^minimax-h3/i.test(channel.model) && (imageCount + videoCount > 12 || Number(input.durationSeconds) > 15))) {
     throw new BatchError("VIDEO_OPTIONS_UNSUPPORTED", "素材数量、画面比例、时长或分辨率超出当前视频模型支持范围");
   }
@@ -97,9 +105,9 @@ export async function prepareBatch(s: StudioServices, payload: unknown, keys: st
   const suiteId = randomUUID();
   const batch: ViralBatch = { suiteId, inputSnapshot: input, productCardSnapshot: card.snapshot && { ...card.snapshot },
     creatorSnapshot: creator && { ...creator }, hookSnapshot: hook && { ...hook }, planSnapshot: null };
-  if (!await s.deps.modelSettings?.resolve("vision")) throw new BatchError("VISION_MODEL_NOT_CONFIGURED", "请先配置默认视觉模型", 503);
+  if (!await s.deps.modelSettings?.resolve("vision")) throw new BatchError("VISION_MODEL_NOT_CONFIGURED", "请先配置默认文本模型", 503);
   const channel = await videoChannel(s, batch);
-  const errors = validateViralVideoForm(input as unknown as ViralVideoForm, channel.videoOptions ?? defaultVideoOptions(channel.model));
+  const errors = validateViralVideoForm(input as unknown as ViralVideoForm, channel.videoOptions);
   if (typeof input.needPostCopy !== "boolean" || errors.length) throw new BatchError("INVALID_VIDEO_FORM", errors[0] ?? "请选择是否生成社媒文案");
   const images: ViralProductImage[] = [];
   const put = async (key: string, bytes: Buffer, contentType: string) => {

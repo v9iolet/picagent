@@ -1,26 +1,16 @@
-import { GEMINI_IMAGE_ASPECT_RATIOS, isGeminiImageModel, isQwenImageModel, matchNearestAspectRatio, resolveImageSize } from "@picagent/shared/model-settings";
+import { GEMINI_IMAGE_ASPECT_RATIOS, isGoogleAiStudioHost, type ImageProtocol, matchNearestAspectRatio, resolveImageSize } from "@picagent/shared/model-settings";
 import type { ImageEditRequest } from "../types.js";
 
-export type ImageProtocol = "gemini-generate-content" | "dashscope-images" | "openai-images-edits";
-
-export function isGoogleAiStudioHost(hostname: string): boolean {
-  return hostname.toLowerCase().replace(/\.$/, "") === "generativelanguage.googleapis.com";
-}
-
-export function detectImageProtocol(baseUrl: string, modelId: string): ImageProtocol {
-  const host = URL.parse(baseUrl)?.hostname ?? "";
-  // Gemini 的原生协议优先，避免转发多个厂商模型的渠道把 Gemini 发到兼容接口。
-  if (isGeminiImageModel(modelId) || isGoogleAiStudioHost(host)) return "gemini-generate-content";
-  // 百炼既可通过官方域名识别，也可在中转域名上按阿里系模型名识别。
-  if (/^(?:dashscope[a-z0-9.-]*|.+\.maas)\.aliyuncs\.com$/.test(host.replace(/\.$/, ""))
-    || isQwenImageModel(modelId) || /\bwan(?:x|2(?=[.-]|$))/i.test(modelId)) return "dashscope-images";
-  // 其余模型沿用 OpenAI 兼容的 multipart edits。
-  return "openai-images-edits";
-}
+type SyncImageProtocol = Exclude<ImageProtocol, "async-image-task">;
 
 type InputImages = NonNullable<ImageEditRequest["images"]>;
 
 export function imageEndpoint(protocol: ImageProtocol, base: URL, model: string, textOnly = false): URL {
+  if (protocol === "async-image-task") {
+    const prefix = base.pathname.replace(/\/+$/, "").replace(/\/v1$/, "");
+    base.pathname = `${prefix}/v1/task/submit`;
+    return base;
+  }
   if (protocol === "gemini-generate-content") {
     const prefix = base.pathname.replace(/\/+$/, "").replace(/\/(?:v1beta\/openai|v1beta|v1)$/, "");
     const modelId = model.replace(/^models\//i, "");
@@ -92,9 +82,13 @@ function geminiImageConfig(size: string) {
   return { aspectRatio, imageSize };
 }
 
+function dataUri(bytes: Buffer, mimeType: string) {
+  return `data:${mimeType};base64,${bytes.toString("base64")}`;
+}
+
 export function buildImageRequest(protocol: ImageProtocol, endpoint: URL, request: ImageEditRequest, images: InputImages, apiKey: string): { headers: Record<string, string>; body: string | FormData } {
   const authorization = `Bearer ${apiKey}`;
-  if (protocol === "openai-images-edits") {
+  if (protocol === "openai-images") {
     if (request.endpoint === "/v1/images/generations") {
       return { headers: { authorization, "content-type": "application/json" }, body: JSON.stringify({
         model: request.model, prompt: request.prompt, size: request.size, quality: request.quality, n: 1,
@@ -114,8 +108,21 @@ export function buildImageRequest(protocol: ImageProtocol, endpoint: URL, reques
     return { headers: { authorization }, body: form };
   }
 
-  if (request.mask) throw new Error("IMAGE_MASK_UNSUPPORTED");
   const contentType = { "content-type": "application/json" };
+  if (protocol === "async-image-task") {
+    if (images.length > 16) throw new Error("IMAGE_REFERENCE_LIMIT_EXCEEDED");
+    const config = geminiImageConfig(request.size);
+    const aspectRatio = request.aspectRatio ?? config.aspectRatio ?? "1:1";
+    const body = JSON.stringify({ model: request.model, input: {
+      prompt: request.prompt,
+      ...(images.length && { images: images.map(({ bytes, mimeType }) => dataUri(bytes, mimeType)) }),
+      ...(request.mask && { mask: dataUri(request.mask, request.maskMimeType ?? "image/png") }),
+      size: isImageTier(request.size) ? resolveImageSize(request.size, aspectRatio, "pixels") : request.size,
+      quality: request.quality, aspect_ratio: aspectRatio, image_size: config.imageSize, n: request.n,
+    } });
+    return { headers: { ...contentType, authorization }, body };
+  }
+  if (request.mask) throw new Error("IMAGE_MASK_UNSUPPORTED");
   if (protocol === "dashscope-images") {
     if (images.length > 10) throw new Error("IMAGE_REFERENCE_LIMIT_EXCEEDED");
     const body = JSON.stringify({
@@ -124,7 +131,7 @@ export function buildImageRequest(protocol: ImageProtocol, endpoint: URL, reques
       n: 1,
       size: dashScopeSize(isImageTier(request.size) && request.aspectRatio
         ? resolveImageSize(request.size, request.aspectRatio, "pixels") : request.size),
-      ...(images.length && { image: images.map(({ bytes, mimeType }) => `data:${mimeType};base64,${bytes.toString("base64")}`) }),
+      ...(images.length && { image: images.map(({ bytes, mimeType }) => dataUri(bytes, mimeType)) }),
     });
     return { headers: { ...contentType, authorization }, body };
   }
@@ -158,7 +165,7 @@ interface ImagePayload {
 
 type ImageResponse = { base64: string; mimeType: string; dataCount?: number } | { url: string; dataCount?: number };
 
-export function readImageResult(protocol: ImageProtocol, payload: ImagePayload): ImageResponse {
+export function readImageResult(protocol: SyncImageProtocol, payload: ImagePayload): ImageResponse {
   if (protocol === "gemini-generate-content") {
     const parts = payload?.candidates?.[0]?.content?.parts;
     if (Array.isArray(parts)) {

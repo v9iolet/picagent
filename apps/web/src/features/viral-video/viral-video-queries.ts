@@ -58,7 +58,7 @@ export function useHookPages(category: HookFilter, visible: boolean) {
     queryKey: [...videoKeys.hooks(scope), "pages", category],
     enabled: visible && scope !== "guest",
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ signal, pageParam }) => hookApi.list(category, pageParam, signal),
+    queryFn: ({ signal, pageParam }) => hookApi.list(category, {}, pageParam, signal),
     getNextPageParam: page => page.nextCursor,
     staleTime: 0,
     retry: false,
@@ -74,7 +74,7 @@ export function useHookChoices() {
       const hooks: HookView[] = [];
       let cursor: string | undefined;
       do {
-        const page = await hookApi.list("all", cursor, signal);
+        const page = await hookApi.list("all", {}, cursor, signal);
         hooks.push(...page.items);
         cursor = page.nextCursor ?? undefined;
       } while (cursor && !signal.aborted);

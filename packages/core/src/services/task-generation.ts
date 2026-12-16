@@ -528,6 +528,7 @@ export function createTaskGeneration(deps: StudioDependencies, {
       case "IMAGE_SIZE_UNSUPPORTED":
       case "IMAGE_MASK_UNSUPPORTED":
       case "IMAGE_REFERENCE_LIMIT_EXCEEDED":
+      case "IMAGE_TOO_MANY_PENDING_TASKS":
         return error.message;
       default:
         return error.message.includes("TIMEOUT") ? "TASK_IMAGE_PROVIDER_TIMEOUT" : "TASK_IMAGE_PROVIDER_FAILED";

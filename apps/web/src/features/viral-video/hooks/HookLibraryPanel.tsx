@@ -7,9 +7,9 @@ import { Button } from "../../../components/shadcn/button";
 import { Card } from "../../../components/shadcn/card";
 import { Switch } from "../../../components/shadcn/switch";
 import { useHookPages } from "../viral-video-queries";
+import { speechModes } from "./hook-metadata";
 import { HookManageModal } from "./HookManageModal";
 import { HookPreviewModal } from "./HookPreviewModal";
-
 
 function HookCard({
   hook,
@@ -55,6 +55,7 @@ function HookCard({
           hook.coverPreviewUrl && <img src={hook.coverPreviewUrl} alt="" loading="lazy" />
         )}
         <Badge className="absolute top-2 right-2 bg-black/70 text-white">{formatHookDuration(hook.durationSeconds)}</Badge>
+        <Badge className="absolute bottom-2 left-2 bg-black/70 text-white">{speechModes[hook.speechMode]}</Badge>
         {selected && <Badge className="absolute top-2 left-2 bg-emerald-800 text-white">已引用</Badge>}
       </button>
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 p-2.5">
@@ -155,7 +156,9 @@ export function HookLibraryPanel({
         <Button variant="outline" onClick={() => page.isFetchNextPageError ? void page.fetchNextPage() : void page.refetch()}>重试</Button>
       </p>}
       {page.isFetching ? <p role="status">正在加载钩子…</p> :
-        !page.error && (items.length === 0 ? <p>当前分类暂无钩子</p> :
+        !page.error && (items.length === 0 ? <p role="status" className="py-8 text-center text-sm text-muted-foreground">
+          {category === "all" ? "暂无钩子" : "该分类暂无内置钩子"}，可通过「管理/新增钩子」上传自己的钩子。
+        </p> :
           page.hasNextPage && <Button variant="outline" className="mt-3" onClick={() => void page.fetchNextPage()}>加载更多</Button>)}
       {preview && (
         <HookPreviewModal

@@ -49,6 +49,15 @@ test("本机有 TUN DNS 或网卡时，保存渠道和实际连接均允许公�
   }
 });
 
+test("TUN 同时返回 IPv4 与 IPv4-translated IPv6 形式的 Fake-IP 时允许，嵌入本机或边界地址时拒绝", async () => {
+  const lookupOf = (rows: { address: string; family: number }[]) =>
+    createModelChannelNetwork({ allowPrivateBaseUrl: false, network: tunNetwork, lookup: async () => rows });
+  await lookupOf([{ address: "198.18.0.48", family: 4 }, { address: "::ffff:0:c612:30", family: 6 }]).validate("https://www.vibeapi.cn/v1");
+  for (const embedded of ["::ffff:0:c612:1", "::ffff:0:c612:0", "::ffff:0:a00:1", "::1:ffff:0:c612:30"]) {
+    await assert.rejects(lookupOf([{ address: "198.18.0.48", family: 4 }, { address: embedded, family: 6 }]).validate("https://www.vibeapi.cn/v1"), forbidden, embedded);
+  }
+});
+
 test("TUN 环境下拒绝 Fake-IP 字面量和本地域名，连接时也复检本地域名", async context => {
   const { url } = await modelServer(context);
   const channel = createModelChannelNetwork({ allowPrivateBaseUrl: false, network: tunNetwork,

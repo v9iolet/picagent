@@ -67,7 +67,7 @@ export async function suiteAiWrite(
   const card = await resolvePublishedProductCardSnapshot(body.productCardId, productCardRepository);
   if (!card.ok) return card.response;
   const vision = await resolveVision();
-  if (!vision) return fail("VISION_MODEL_NOT_CONFIGURED", 503, "请先配置默认视觉模型");
+  if (!vision) return fail("VISION_MODEL_NOT_CONFIGURED", 503, "请先配置默认文本模型");
   const prompts = deps.promptRepository;
   const active = (await prompts?.listPublished("suite_ai_write"))?.find(item => item.code === "suite.ai-write");
   const template = active && await prompts?.getPublishedVersion(active.templateVersionId, "suite_ai_write");
