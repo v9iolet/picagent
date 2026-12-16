@@ -12,7 +12,7 @@ import { isUuid } from "@picagent/core/http/validators";
 import type { ViralVersion } from "@picagent/core/repositories/viral-video-repository";
 import type { StudioServices } from "@picagent/core/services/studio-services";
 import type { SuitePipelineRun } from "@picagent/core/types";
-import { BatchError, prepareBatch, resolveVideoReferences, requiredObject, videoChannel } from "@picagent/core/viral-video/batch-input";
+import { BatchError, prepareBatch, resolveVideoReferences, requiredObject, retryVideoResolution, videoChannel } from "@picagent/core/viral-video/batch-input";
 import { zipResponse, type ZipEntryInput } from "@picagent/core/zip";
 
 const base = "/api/viral-video";
@@ -111,8 +111,9 @@ export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices
     const { batch, run } = await load(params.suiteId);
     if (run.status !== "failed" || run.currentPhase !== "viral_scripting" || (await repo.listTasks(batch.suiteId)).length) return fail("INVALID_SCRIPT_RETRY", 409);
     if (!await deps.modelSettings?.resolve("vision")) return fail("VISION_MODEL_NOT_CONFIGURED", 503);
-    const channel = await videoChannel(s, batch);
-    const next = await runs.resumeRun(run, randomUUID(), "viral_scripting", { ...run.config, videoModel: channel.model, videoChannel: channel.source });
+    const channel = await videoChannel(s, batch, "retry");
+    const videoResolution = retryVideoResolution(channel.videoOptions, batch.inputSnapshot.resolution);
+    const next = await runs.resumeRun(run, randomUUID(), "viral_scripting", { ...run.config, videoModel: channel.model, videoChannel: channel.source, videoResolution });
     if (!next) return fail("INVALID_SCRIPT_RETRY", 409);
     await pipeline.startScript(next);
     return ok(next, 202);
@@ -159,11 +160,12 @@ export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices
     return ok(reopened, 202);
   })));
   async function startNextVersion(prev: ViralVersion, channel: Awaited<ReturnType<typeof videoChannel>>, videoPrompt: string) {
+    const resolution = retryVideoResolution(channel.videoOptions, prev.resolution ?? prev.inputSnapshot.resolution);
     const next: ViralVersion = {
       id: randomUUID(), suiteId: prev.suiteId, taskId: prev.taskId, versionNo: prev.versionNo + 1, status: "pending",
       modelId: channel.model, channelSnapshot: { ...channel.source },
-      videoPrompt, inputSnapshot: prev.inputSnapshot, promptTemplateSnapshot: prev.promptTemplateSnapshot,
-      durationSeconds: prev.durationSeconds, aspectRatio: prev.aspectRatio, resolution: prev.resolution,
+      videoPrompt, inputSnapshot: { ...prev.inputSnapshot, resolution }, promptTemplateSnapshot: prev.promptTemplateSnapshot,
+      durationSeconds: prev.durationSeconds, aspectRatio: prev.aspectRatio, resolution,
     };
     if (!await repo.beginNextVersion(next, runs)) return null;
     await pipeline.enqueue(next);
@@ -173,7 +175,7 @@ export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices
   app.post(item + "/retry-failed", respond(guarded(async ({ params: p }) => {
     const { batch, run } = await load(p.suiteId);
     if (run.currentPhase === "viral_scripting") return fail("INVALID_VIDEO_RETRY", 409, "请先完成编剧规划");
-    const channel = await videoChannel(s, batch);
+    const channel = await videoChannel(s, batch, "retry");
     const retried: ViralVersion[] = [];
     let skippedUnknownCount = 0;
     for (const task of await repo.listTasks(p.suiteId)) {
@@ -205,7 +207,7 @@ export function registerViralVideoRoutes(app: FastifyInstance, s: StudioServices
       }
       const text = action === "retry" ? prev.videoPrompt : asRecord(body).videoPrompt;
       if (typeof text !== "string" || !text.trim() || [...text].length > 4000) return fail("INVALID_VIDEO_PROMPT", 400);
-      const channel = await videoChannel(s, batch);
+      const channel = await videoChannel(s, batch, "retry");
       const next = await startNextVersion(prev, channel, text.trim());
       if (!next) return fail("INVALID_VIDEO_RETRY", 409);
       return ok(next, 202);

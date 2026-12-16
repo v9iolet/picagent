@@ -16,6 +16,7 @@ export const taskGenerationErrorMessages = {
   STORAGE_WRITE_FAILED: "生成图片保存失败",
   GENERATION_PERSIST_FAILED: "生成结果保存失败",
   IMAGE_PROVIDER_TIMEOUT: "图像生成服务响应超时",
+  IMAGE_TOO_MANY_PENDING_TASKS: "生图渠道排队中和进行中的任务已满，请等已有任务完成后再提交",
   TASK_REPOSITORY_NOT_CONFIGURED: "套图任务仓储未配置",
   NO_TASKS_TO_GENERATE: "没有可生成的套图任务",
   INVALID_SUITE_TASK: "套图任务不存在",

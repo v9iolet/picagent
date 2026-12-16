@@ -124,6 +124,27 @@ test("无默认模型、错误表单、非严格扩写输出在出图前拦截",
   assert.deepEqual(f.calls, ["vision"]);
 });
 
+test("达人生图按配置走异步协议，渠道队列满时返回明确提示", async context => {
+  const state: ModelSettingsState = {
+    channels: [{ id: "local", name: "离线", baseUrl: "https://offline.invalid/v1", apiKey: randomUUID(),
+      models: [{ id: "gpt-image-2", capability: "image", protocol: "async-image-task" }] }],
+    preferences: { video: null, vision: null, image: { channelId: "local", modelId: "gpt-image-2" } },
+  };
+  const modelSettings = new ModelSettings({ async read() { return state; }, async update() { throw Error("unexpected update"); } });
+  const { app } = await creatorFixture({ modelSettings });
+  context.after(() => app.dispose());
+  const gateway = context.mock.method(globalThis, "fetch", async (url: URL) => {
+    assert.equal(url.pathname, "/v1/task/submit");
+    return Response.json({ error: { code: "too_many_pending_tasks" } }, { status: 429 });
+  });
+  const response = await app.request("POST", base + "/generate", { body: form });
+  assert.equal(response.status, 429);
+  assert.ok("error" in response.body);
+  assert.equal(response.body.error.code, "IMAGE_TOO_MANY_PENDING_TASKS");
+  assert.match(response.body.error.message, /任务已满/);
+  assert.equal(gateway.mock.callCount(), 1);
+});
+
 test("默认渠道执行发布模板，方图模型通过文生图协议回退 1:1", async t => {
   const state: ModelSettingsState = {
     channels: [{ id: "local", name: "离线", baseUrl: "https://offline.invalid/v1", apiKey: "local-test-key",

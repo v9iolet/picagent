@@ -5,6 +5,7 @@ import { PRODUCT_CARD_ALL_FIELDS, productCardFieldFailure } from "@picagent/shar
 import { validationError } from "@picagent/shared/validation";
 import { errorMessages } from "@picagent/core/api-errors";
 import { AuthError } from "@picagent/core/errors/auth";
+import { SettingsError } from "@picagent/core/model-settings";
 
 export function notFound(request: FastifyRequest, reply: FastifyReply) {
   return reply.code(404).send({ error: { code: "NOT_FOUND", message: "请求不存在" }, requestId: request.id });
@@ -18,6 +19,7 @@ export function errorHandler(error: FastifyError, request: FastifyRequest, reply
     reply.header("cache-control", "no-store");
     return send(error.status, error.code, error.message, error.details);
   }
+  if (error instanceof SettingsError) return send(error.status, error.code, error.message);
   if (error.statusCode === 413 || error.code === "FST_ERR_CTP_BODY_TOO_LARGE" || error.code === "FST_REQ_FILE_TOO_LARGE") {
     return send(413, "PAYLOAD_TOO_LARGE");
   }

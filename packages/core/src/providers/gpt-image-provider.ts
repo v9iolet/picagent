@@ -2,6 +2,7 @@ import { modelChannelNetwork } from "./model-channel-network.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { downloadImageUrl } from "./download-image-url.js";
+import { waitForImageTask } from "./async-image-task.js";
 import { buildImageRequest, imageEndpoint, readImageResult } from "./image-protocol.js";
 import { isGoogleAiStudioHost, type ImageProtocol } from "@picagent/shared/model-settings";
 import type { ImageEditRequest, ImageProvider } from "../types.js";
@@ -53,6 +54,7 @@ const PROVIDER_NAMES = {
   "openai-images": "openai-compatible-image",
   "dashscope-images": "dashscope-image",
   "gemini-generate-content": "gemini-image",
+  "async-image-task": "async-image-task",
 } as const;
 const GEMINI_404_FALLBACK = { fallbackFromProvider: PROVIDER_NAMES["gemini-generate-content"], fallbackFromHttpStatus: 404 } as const;
 
@@ -64,12 +66,11 @@ export class GptImageProvider implements ImageProvider {
     private readonly baseUrl: string,
     private readonly apiKey: string,
     private readonly protocol: ImageProtocol = "openai-images",
-    private readonly timeoutMs = 600_000,
+    private readonly timeoutMs = protocol === "async-image-task" ? 300_000 : 600_000,
   ) {}
 
   async edit(request: ImageEditRequest) {
     const protocol = this.protocol;
-    if (protocol === "async-image-task") throw new Error("MODEL_PROTOCOL_NOT_AVAILABLE");
     const textOnly = request.endpoint === "/v1/images/generations";
     const endpoint = imageEndpoint(protocol, new URL(this.baseUrl), request.model, textOnly);
     const provider = PROVIDER_NAMES[protocol];
@@ -134,15 +135,16 @@ export class GptImageProvider implements ImageProvider {
         response = await post("openai-images", fallbackEndpoint);
         httpStatus = response.status;
       }
-      if (!response.ok) {
+      if (!response.ok && protocol !== "async-image-task") {
         const errorBody = await readErrorBody(response, this.apiKey);
         responseSummary = { httpStatus: response.status, errorBody };
         // 保守启发式，01 未实测到超限错误；仅在 4xx 且响应提到尺寸时识别。
         const sizeUnsupported = response.status >= 400 && response.status < 500 && /\bsize\b|resolution|分辨率|尺寸/i.test(errorBody);
         throw new Error(sizeUnsupported ? "IMAGE_SIZE_UNSUPPORTED" : "IMAGE_PROVIDER_FAILED");
       }
-      const payload = await response.json().catch(() => null);
-      const result = readImageResult(fallbackEndpoint ? "openai-images" : protocol, payload);
+      const result = protocol === "async-image-task"
+        ? await waitForImageTask(response, endpoint, this.apiKey, controller.signal)
+        : readImageResult(fallbackEndpoint ? "openai-images" : protocol, await response.json().catch(() => null));
       let image;
       if ("base64" in result) {
         responseFormatUsed = "b64_json";
@@ -150,12 +152,13 @@ export class GptImageProvider implements ImageProvider {
       } else {
         responseFormatUsed = "url";
         responseSummary = { httpStatus: response.status, responseFormatUsed };
+        const download = () => downloadImageUrl(result.url, controller.signal, undefined, protocol === "async-image-task");
         try {
-          image = await downloadImageUrl(result.url, controller.signal);
+          image = await download();
         } catch (error) {
           if (controller.signal.aborted || (error instanceof Error && error.message === "INVALID_PROVIDER_RESPONSE")) throw error;
           await delay(300, undefined, { signal: controller.signal });
-          image = await downloadImageUrl(result.url, controller.signal);
+          image = await download();
         }
       }
       const { bytes, mimeType } = image;
@@ -171,7 +174,7 @@ export class GptImageProvider implements ImageProvider {
     } catch (error) {
       const normalized = controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")
         ? new Error("IMAGE_PROVIDER_TIMEOUT")
-        : error instanceof Error && ["INVALID_PROVIDER_RESPONSE", "IMAGE_SIZE_UNSUPPORTED", "IMAGE_MASK_UNSUPPORTED", "IMAGE_REFERENCE_LIMIT_EXCEEDED"].includes(error.message)
+        : error instanceof Error && ["INVALID_PROVIDER_RESPONSE", "IMAGE_SIZE_UNSUPPORTED", "IMAGE_MASK_UNSUPPORTED", "IMAGE_REFERENCE_LIMIT_EXCEEDED", "IMAGE_TOO_MANY_PENDING_TASKS"].includes(error.message)
           ? error
           : new Error("IMAGE_PROVIDER_FAILED");
       const responseAttributes = { ...(httpStatus !== undefined && { http_status: httpStatus }), ...(responseFormatUsed && { responseFormatUsed }) };

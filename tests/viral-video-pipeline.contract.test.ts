@@ -251,6 +251,82 @@ test("未配置模型、不支持的选项与公网直链门禁在编剧前返�
   assert.deepEqual(f.deps.storage.keys(),[]);
 });
 
+test("预留视频协议在批次入口返回配置错误，轮询中切换协议则结束原任务", async context => {
+  const setup = await fixture();
+  context.after(() => setup.app.dispose());
+  const model = setup.settings.channels[0].models.find(row => row.id === "minimax-h3")!;
+  for (const protocol of ["grok-videos", "volcengine-ark"] as const) {
+    model.protocol = protocol;
+    const response = await setup.post();
+    assert.equal(response.status, 400);
+    assert.ok("error" in response.body);
+    assert.equal(response.body.error.code, "MODEL_PROTOCOL_NOT_AVAILABLE");
+  }
+  assert.equal(setup.scripts.length, 0);
+  assert.equal(setup.submits.length, 0);
+  model.protocol = "openai-videos";
+  setup.controls.pending = true;
+  const { suiteId } = data<{suiteId: string}>(await setup.post(), 201);
+  await waitUntil(async () => setup.queries.length, count => count > 0, 2000);
+  model.protocol = "grok-videos";
+  await setup.until(suiteId, "failed");
+  const [task] = await setup.repo.listTasks(suiteId);
+  const [version] = await setup.repo.listVersions(task.id);
+  assert.equal(version.errorCode, "MODEL_PROTOCOL_NOT_AVAILABLE");
+  assert.equal(setup.submits.length, 1);
+});
+
+for (const action of ["retry-script", "retry-failed", "retry", "regenerate"]) {
+  test(`${action} 仅将新版本收敛到当前模型唯一支持的分辨率`, async context => {
+    const setup = await fixture(1, true);
+    context.after(() => setup.app.dispose());
+    setup.settings.preferences.video!.modelId = "seedance";
+    setup.controls.invalidPlan = action === "retry-script";
+    if (action === "retry" || action === "retry-failed") setup.controls.failed = "1";
+    const { suiteId } = data<{ suiteId: string }>(await setup.post({ resolution: "720p" }), 201);
+    await setup.until(suiteId, action === "regenerate" ? "completed" : "failed");
+    const [initialTask] = await setup.repo.listTasks(suiteId);
+    const previous = initialTask && (await setup.repo.listVersions(initialTask.id))[0];
+    setup.controls.invalidPlan = false;
+    setup.settings.channels[0].models.push({ id: "magi-2", capability: "video", protocol: "openai-videos" });
+    setup.settings.preferences.video!.modelId = "magi-2";
+    assert.equal((await setup.post({ resolution: "720p" })).status, 400);
+    const suffix = action === "retry" || action === "regenerate" ? `/tasks/${initialTask.id}` : "";
+    const options = action === "regenerate" ? { body: { videoPrompt: "换个角度" } } : {};
+    const response = await setup.app.request("POST", `${path}/${suiteId}${suffix}/${action}`, options);
+    assert.equal(response.status, 202);
+    await setup.until(suiteId, "completed");
+    const [task] = await setup.repo.listTasks(suiteId);
+    const rows = await setup.repo.listVersions(task.id);
+    const latest = rows.at(-1)!;
+    assert.equal(latest.status, "completed");
+    assert.equal(latest.resolution, "1080p");
+    assert.equal(latest.inputSnapshot.resolution, "1080p");
+    assert.equal(setup.submits.at(-1)?.resolution, "1080p");
+    assert.equal(setup.submits.at(-1)?.channel.protocol, "openai-videos");
+    assert.equal((await setup.repo.getBatch(suiteId))?.inputSnapshot.resolution, "720p");
+    if (previous) {
+      assert.deepEqual(rows[0], previous);
+      assert.equal(rows[0].inputSnapshot.resolution, "720p");
+    } else {
+      assert.match(setup.scripts.at(-1)!.userPrompt, /1080p/);
+    }
+  });
+}
+
+test("多分辨率模型不替历史版本猜选新档位", async context => {
+  const setup = await fixture(1, true);
+  context.after(() => setup.app.dispose());
+  const { suiteId } = data<{suiteId: string}>(await setup.post(), 201);
+  await setup.until(suiteId, "completed");
+  const [task] = await setup.repo.listTasks(suiteId);
+  setup.settings.preferences.video!.modelId = "seedance";
+  const response = await setup.app.request("POST", `${path}/${suiteId}/tasks/${task.id}/regenerate`, { body: { videoPrompt: "换个角度" } });
+  assert.equal(response.status, 400);
+  assert.ok("error" in response.body && response.body.error.code === "VIDEO_OPTIONS_UNSUPPORTED");
+  assert.equal((await setup.repo.listVersions(task.id)).length, 1);
+});
+
 test("透明大图内联为白底 JPEG，无法转换的参考图保留原始字节", async t => {
   const f = await fixture();
   t.after(() => f.app.dispose());
