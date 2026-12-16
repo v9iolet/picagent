@@ -2,7 +2,7 @@ import { cn } from "../lib/utils";
 import { Link } from "@tanstack/react-router";
 import { useOptionalAuth } from "../context/AuthContext";
 import { useModelSettings } from "../context/AppConfigContext";
-import type { ModelCapability } from "@picagent/shared/model-settings";
+import { capabilityLabels, type ModelCapability } from "@picagent/shared/model-settings";
 import { useEffect, useState } from "react";
 
 export function Icon({ name }: { name: string }) {
@@ -74,7 +74,6 @@ export function MissingModelNotice({ required }: { required: ModelCapability[] }
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
   }, [needsRefresh, refreshModelSettings]);
-  const labels = { image: "生图", vision: "视觉", video: "视频" };
   return !loading && !error && missing.length > 0 ? <p role="status" className="shrink-0 bg-amber-50 px-4 py-2 text-sm text-amber-900 [&_a]:underline"><ModelSettingsMessage
-    message={`尚未配置默认${missing.map(capability => labels[capability]).join("与")}模型`} /></p> : null;
+    message={`尚未配置默认${missing.map(capability => capabilityLabels[capability]).join("与")}模型`} /></p> : null;
 }

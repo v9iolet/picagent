@@ -4,7 +4,6 @@ import { PostgresViralVideoRepository } from "../repositories/postgres-viral-vid
 import { PostgresListingRepository } from "../repositories/postgres-listing-copy-repository.js";
 import { GptImageProvider } from "../providers/gpt-image-provider.js";
 import { ModelSettings, PostgresModelSettingsRepository } from "../model-settings.js";
-import { defaultImageOptions } from "@picagent/shared/model-settings";
 import { requestImageEditorEdit, supportedImageEditorOutpaintRatios } from "../providers/image-editor-provider.js";
 import { PostgresPlanRepository } from "../repositories/postgres-plan-repository.js";
 import { PostgresCategoryPromptRepository } from "../repositories/postgres-category-prompt-repository.js";
@@ -34,7 +33,7 @@ export function createPostgresStudio(pool: Pool, storage: StorageAdapter) {
     const selected = await modelSettings.resolve("image", reference);
     if (!selected) return null;
     const imageProvider = new GptImageProvider(selected.baseUrl, selected.apiKey, selected.protocol);
-    const imageOptions = selected.imageOptions ?? defaultImageOptions(selected.model);
+    const { imageOptions } = selected;
     return {
       name: "openai-compatible-image",
       version: selected.model,

@@ -174,10 +174,14 @@ export interface ModelSpec {
   videoOptions?: VideoOptions;
 }
 
+export type ModelSpecFor<Capability extends ModelCapability> = {
+  image: { imageOptions: ImageOptions };
+  video: { videoOptions: VideoOptions };
+  vision: Record<never, never>;
+}[Capability];
+
 /** 模型 ID 决定规格，只有未收录的模型才使用协议默认值。文本没有生成规格。 */
-export function resolveModelSpec(modelId: string, capability: "image", protocol: ModelProtocol): { imageOptions: ImageOptions };
-export function resolveModelSpec(modelId: string, capability: "video", protocol: ModelProtocol): { videoOptions: VideoOptions };
-export function resolveModelSpec(modelId: string, capability: ModelCapability, protocol: ModelProtocol): ModelSpec;
+export function resolveModelSpec<Capability extends ModelCapability>(modelId: string, capability: Capability, protocol: ModelProtocol): ModelSpecFor<Capability>;
 export function resolveModelSpec(modelId: string, capability: ModelCapability, protocol: ModelProtocol): ModelSpec {
   if (capability === "video") {
     const entry = modelCatalog.video.find(item => item.matches(modelId));

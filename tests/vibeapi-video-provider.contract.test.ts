@@ -46,12 +46,17 @@ async function fixture(t: TestContext, handler: RequestListener, downloadTimeout
 process.env.MODEL_ALLOW_PRIVATE_BASE_URL = "true";
 
 test("预留视频协议不会向兼容网关发送请求", async t => {
+  const logs = t.mock.method(process.stdout, "write");
   const { provider, channel } = await fixture(t, () => assert.fail("unexpected request"));
   for (const protocol of ["grok-videos", "volcengine-ark"] as const) {
     await assert.rejects(provider.submitTask({ channel: { ...channel, protocol }, prompt: "shot",
       aspectRatio: "9:16", durationSeconds: 5, resolution: "768P", images: [], videos: [],
     }), { code: "MODEL_PROTOCOL_NOT_AVAILABLE" });
+    const task = { channel: { ...channel, protocol }, providerTaskId: "task" };
+    await assert.rejects(provider.queryTask(task), { code: "MODEL_PROTOCOL_NOT_AVAILABLE" });
+    await assert.rejects(provider.downloadVideo(task), { code: "MODEL_PROTOCOL_NOT_AVAILABLE" });
   }
+  assert.equal(logs.mock.calls.filter(call => String(call.arguments[0]).includes("MODEL_PROTOCOL_NOT_AVAILABLE")).length, 6);
 });
 
 test("submit and poll using the gateway wire protocol, normalize all states and failures", async t => {

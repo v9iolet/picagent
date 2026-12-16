@@ -5,7 +5,12 @@ type SyncImageProtocol = Exclude<ImageProtocol, "async-image-task">;
 
 type InputImages = NonNullable<ImageEditRequest["images"]>;
 
-export function imageEndpoint(protocol: SyncImageProtocol, base: URL, model: string, textOnly = false): URL {
+export function imageEndpoint(protocol: ImageProtocol, base: URL, model: string, textOnly = false): URL {
+  if (protocol === "async-image-task") {
+    const prefix = base.pathname.replace(/\/+$/, "").replace(/\/v1$/, "");
+    base.pathname = `${prefix}/v1/task/submit`;
+    return base;
+  }
   if (protocol === "gemini-generate-content") {
     const prefix = base.pathname.replace(/\/+$/, "").replace(/\/(?:v1beta\/openai|v1beta|v1)$/, "");
     const modelId = model.replace(/^models\//i, "");
@@ -77,7 +82,11 @@ function geminiImageConfig(size: string) {
   return { aspectRatio, imageSize };
 }
 
-export function buildImageRequest(protocol: SyncImageProtocol, endpoint: URL, request: ImageEditRequest, images: InputImages, apiKey: string): { headers: Record<string, string>; body: string | FormData } {
+function dataUri(bytes: Buffer, mimeType: string) {
+  return `data:${mimeType};base64,${bytes.toString("base64")}`;
+}
+
+export function buildImageRequest(protocol: ImageProtocol, endpoint: URL, request: ImageEditRequest, images: InputImages, apiKey: string): { headers: Record<string, string>; body: string | FormData } {
   const authorization = `Bearer ${apiKey}`;
   if (protocol === "openai-images") {
     if (request.endpoint === "/v1/images/generations") {
@@ -99,8 +108,21 @@ export function buildImageRequest(protocol: SyncImageProtocol, endpoint: URL, re
     return { headers: { authorization }, body: form };
   }
 
-  if (request.mask) throw new Error("IMAGE_MASK_UNSUPPORTED");
   const contentType = { "content-type": "application/json" };
+  if (protocol === "async-image-task") {
+    if (images.length > 16) throw new Error("IMAGE_REFERENCE_LIMIT_EXCEEDED");
+    const config = geminiImageConfig(request.size);
+    const aspectRatio = request.aspectRatio ?? config.aspectRatio ?? "1:1";
+    const body = JSON.stringify({ model: request.model, input: {
+      prompt: request.prompt,
+      ...(images.length && { images: images.map(({ bytes, mimeType }) => dataUri(bytes, mimeType)) }),
+      ...(request.mask && { mask: dataUri(request.mask, request.maskMimeType ?? "image/png") }),
+      size: isImageTier(request.size) ? resolveImageSize(request.size, aspectRatio, "pixels") : request.size,
+      quality: request.quality, aspect_ratio: aspectRatio, image_size: config.imageSize, n: request.n,
+    } });
+    return { headers: { ...contentType, authorization }, body };
+  }
+  if (request.mask) throw new Error("IMAGE_MASK_UNSUPPORTED");
   if (protocol === "dashscope-images") {
     if (images.length > 10) throw new Error("IMAGE_REFERENCE_LIMIT_EXCEEDED");
     const body = JSON.stringify({
@@ -109,7 +131,7 @@ export function buildImageRequest(protocol: SyncImageProtocol, endpoint: URL, re
       n: 1,
       size: dashScopeSize(isImageTier(request.size) && request.aspectRatio
         ? resolveImageSize(request.size, request.aspectRatio, "pixels") : request.size),
-      ...(images.length && { image: images.map(({ bytes, mimeType }) => `data:${mimeType};base64,${bytes.toString("base64")}`) }),
+      ...(images.length && { image: images.map(({ bytes, mimeType }) => dataUri(bytes, mimeType)) }),
     });
     return { headers: { ...contentType, authorization }, body };
   }

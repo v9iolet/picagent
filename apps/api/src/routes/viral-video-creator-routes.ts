@@ -70,7 +70,10 @@ async function generate(services: StudioServices, form: CreatorForm) {
     });
     return savePortrait(services, image.bytes, { sourceKind: "ai_generated", name: [...result.summary.trim()].slice(0, 40).join(""),
       profileSummary: [...result.summary.trim()].slice(0, 300).join(""), formSnapshot: form, regionKeys: form.market ? [form.market] : [] });
-  } catch { return fail("CREATOR_GENERATION_FAILED", 502, "生成达人失败，请检查模型响应后重试"); }
+  } catch (error) {
+    if (error instanceof Error && error.message === "IMAGE_TOO_MANY_PENDING_TASKS") return fail(error.message, 429);
+    return fail("CREATOR_GENERATION_FAILED", 502, "生成达人失败，请检查模型响应后重试");
+  }
 }
 
 export function registerCreatorRoutes(app: FastifyInstance, services: StudioServices) {

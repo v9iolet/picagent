@@ -22,11 +22,13 @@ async function configureChannel(page, gateway) {
   await page.getByLabel("渠道名称").fill("A 专属");
   await page.getByLabel("接口地址").fill(gateway.url);
   await page.getByLabel("API Key").fill("user-a-test-key");
-  await button(page, "添加模型").click();
-  await page.getByLabel("模型 ID").fill("local-model");
-  await button(page, "添加").click();
-  await button(page, "确定").click();
-  for (const label of ["生图", "文本"]) await page.getByLabel(label, { exact: true }).check();
+  for (const label of ["文本", "生图"]) {
+    await button(page, "添加模型").click();
+    await page.getByLabel("模型 ID").fill("local-model");
+    await button(page, "添加").click();
+    await button(page, "确定").click();
+    assert.ok(await page.getByRole("radio", { name: label, checked: true }).isChecked());
+  }
   await button(page, "保存渠道").click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   await page.getByRole("tab", { name: "偏好设置" }).click();
@@ -181,7 +183,7 @@ test("访客注册后配置个人渠道出图，换号隔离工作区，管理�
   await image.waitFor();
   const missingModels = page.getByRole("status").filter({ hasText: "尚未配置默认" });
   await missingModels.waitFor();
-  const notice = page.getByRole("alert").filter({ hasText: "请先配置默认视觉与生图模型" });
+  const notice = page.getByRole("alert").filter({ hasText: "请先配置默认文本与生图模型" });
   assert.equal(await notice.count(), 0);
   await generate.click();
   await notice.waitFor();

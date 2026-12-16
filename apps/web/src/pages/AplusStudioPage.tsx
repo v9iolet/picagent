@@ -303,7 +303,7 @@ function AplusWorkspace({
 
   function hasVisionModel() {
     if (scope === "offline") return true;
-    const reason = modelSettingsReadNotice(settings) || (!modelSettings?.preferences.vision ? "请先配置默认视觉模型" : "");
+    const reason = modelSettingsReadNotice(settings) || (!modelSettings?.preferences.vision ? "请先配置默认文本模型" : "");
     if (reason) {
       setNotice(reason);
       if (settings.error) void settings.refreshModelSettings();

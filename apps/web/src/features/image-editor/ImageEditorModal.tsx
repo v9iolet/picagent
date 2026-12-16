@@ -885,7 +885,7 @@ export function ImageEditorModal({
                   </button>
                 </div>
                 <div className="grid gap-1 text-xs text-muted-foreground empty:hidden" role="status">
-                  {capabilities?.ocr === false ? <span>当前未配置多模态识字模型。可以框选补充文字。</span>
+                  {capabilities?.ocr === false ? <span>当前未配置文本模型，无法自动识字。可以框选补充文字。</span>
                     : checkingCapabilities ? <span>正在检查文字识别能力…</span>
                     : ocrLoading ? <span>正在识别整张图的文字…</span>
                     : !hasRecognizedText && (

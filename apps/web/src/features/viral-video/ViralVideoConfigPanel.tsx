@@ -107,7 +107,7 @@ export function ViralVideoConfigPanel({
     if (error) return "读取模型设置失败";
     if (!model) return "请先配置默认视频模型";
     if (!durations.length) return "当前视频模型未配置可用时长";
-    if (!modelSettings?.preferences.vision) return "请先配置默认视觉模型";
+    if (!modelSettings?.preferences.vision) return "请先配置默认文本模型";
     if (storageEnabled === undefined) return "正在确认公网存储配置…";
     if (!storageEnabled && options.requiresPublicMediaUrl === "all_media") {
       return "当前视频模型需要公网 HTTPS 直链，请配置公网存储。";
