@@ -1,5 +1,5 @@
 import { VIRAL_LANGUAGES } from "@picagent/shared/viral-video";
-import { hookMetadataPatchSchema, type HookMetadata, type HookMetadataFilters } from "@picagent/shared/viral-video-hooks";
+import { hookMetadataPatchSchema, type HookMetadata } from "@picagent/shared/viral-video-hooks";
 
 export const speechModes = {
   none: "无口播", voiceover: "画外音", on_camera: "出镜口播",
@@ -8,11 +8,6 @@ export const speechModes = {
 export const hookLanguages = Object.fromEntries(
   Object.entries(VIRAL_LANGUAGES).filter(([code]) => code !== "pure_music"),
 );
-
-export function suggestedHookFilters(language?: string): HookMetadataFilters {
-  if (!language) return {};
-  return language === "pure_music" ? { speechMode: "none" } : { language };
-}
 
 export function readHookMetadata(data: FormData, original?: HookMetadata) {
   function tags(name: "techniques" | "productCategories" | "requiredFeatures") {
