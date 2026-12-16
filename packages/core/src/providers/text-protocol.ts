@@ -1,4 +1,4 @@
-import type { TextProtocol } from "@picagent/shared/model-settings";
+import { isGoogleAiStudioHost, type TextProtocol } from "@picagent/shared/model-settings";
 import { modelChannelNetwork, PrivateModelUrlError } from "./model-channel-network.js";
 import { parseProviderJson } from "./provider-json.js";
 
@@ -35,14 +35,14 @@ export function buildTextRequest(input: TextInput, archiveLabels?: string[]) {
     imageIndex += 1;
     return `[archive-input-${imageIndex}:${label}]`;
   }
-  const options = { model, temperature, ...(stream && { stream }) };
+  const options = { model, ...(stream && { stream }) };
   switch (protocol) {
     case "openai-chat": {
       endpoint.pathname = `${prefix}/chat/completions`;
       const content = typeof user === "string" ? user : user.map(part => part.type === "text" ? part :
         { type: "image_url", image_url: { url: imageData(part.image_url.url) } });
       return { endpoint, body: {
-        ...options, ...(stream && { stream_options: { include_usage: true } }),
+        ...options, temperature, ...(stream && { stream_options: { include_usage: true } }),
         ...(json && { response_format: { type: "json_object" } }),
         messages: [{ role: "system", content: system }, { role: "user", content }],
       } };
@@ -51,6 +51,9 @@ export function buildTextRequest(input: TextInput, archiveLabels?: string[]) {
       endpoint.pathname = `${prefix || "/v1"}/responses`;
       const content = parts.map(part => part.type === "text" ? { type: "input_text", text: part.text } :
         { type: "input_image", image_url: imageData(part.image_url.url) });
+      if (json && !parts.some(part => part.type === "text" && /json/i.test(part.text))) {
+        content.push({ type: "input_text", text: "请仅返回合法 JSON 对象。" });
+      }
       return { endpoint, body: {
         ...options, instructions: system, input: [{ role: "user", content }],
         ...(json && { text: { format: { type: "json_object" } } }),
@@ -86,10 +89,13 @@ export function buildTextRequest(input: TextInput, archiveLabels?: string[]) {
   }
 }
 
-function textHeaders(protocol: TextProtocol, apiKey: string): Record<string, string> {
+function textHeaders(protocol: TextProtocol, endpoint: URL, apiKey: string): Record<string, string> {
   const headers: Record<string, string> = { "content-type": "application/json" };
-  if (protocol === "gemini-generate-content") headers["x-goog-api-key"] = apiKey;
-  else headers.authorization = `Bearer ${apiKey}`;
+  if (protocol === "gemini-generate-content") {
+    headers["x-goog-api-key"] = apiKey;
+    if (isGoogleAiStudioHost(endpoint.hostname)) return headers;
+  }
+  headers.authorization = `Bearer ${apiKey}`;
   if (protocol === "anthropic-messages") {
     headers["x-api-key"] = apiKey;
     headers["anthropic-version"] = "2023-06-01";
@@ -188,7 +194,8 @@ function collect(protocol: TextProtocol, result: TextResult, payload: Fields, st
       for (const part of list(fields(candidate?.content).parts)) if (!part.thought) append(part.text);
       if (candidate?.finishReason) result.done = true;
       const tokens = fields(payload.usageMetadata);
-      usage(tokens.promptTokenCount, tokens.candidatesTokenCount);
+      const thoughts = typeof tokens.thoughtsTokenCount === "number" ? tokens.thoughtsTokenCount : 0;
+      usage(tokens.promptTokenCount, typeof tokens.candidatesTokenCount === "number" ? tokens.candidatesTokenCount + thoughts : undefined);
       break;
     }
   }
@@ -203,7 +210,7 @@ export async function requestText(input: TextInput, apiKey: string, signal: Abor
   let response: Response;
   try {
     response = await modelChannelNetwork.fetch(endpoint, {
-      method: "POST", redirect: "error", signal, headers: textHeaders(input.protocol, apiKey), body: JSON.stringify(body),
+      method: "POST", redirect: "error", signal, headers: textHeaders(input.protocol, endpoint, apiKey), body: JSON.stringify(body),
     });
   } catch (error) {
     if (error instanceof PrivateModelUrlError) throw error;
@@ -243,7 +250,7 @@ export async function requestText(input: TextInput, apiKey: string, signal: Abor
   let parsed: unknown = content;
   if (input.format === "json") {
     const invalidJson = `${scope}_INVALID_JSON_RESPONSE`;
-    try { parsed = parseProviderJson(content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""), apiKey, invalidJson); }
+    try { parsed = parseProviderJson(content.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""), apiKey, invalidJson); }
     catch { throw new TextResponseError(invalidJson, httpStatus); }
   }
   return { httpStatus, content, parsed, usage };

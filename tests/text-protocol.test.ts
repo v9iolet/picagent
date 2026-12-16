@@ -93,8 +93,11 @@ const cases: Array<{ protocol: TextProtocol; path: string; body: object; events:
   },
   {
     protocol: "openai-responses", path: "/v1/responses",
-    body: { model, temperature: 0, instructions: system, text: { format: { type: "json_object" } }, input: [
-      { role: "user", content: [{ type: "input_text", text: prompt }, { type: "input_image", image_url: url }] },
+    body: { model, instructions: system, text: { format: { type: "json_object" } }, input: [
+      { role: "user", content: [
+        { type: "input_text", text: prompt }, { type: "input_image", image_url: url },
+        { type: "input_text", text: "请仅返回合法 JSON 对象。" },
+      ] },
     ] },
     events: [
       { type: "response.reasoning_text.delta", delta: "跳过" }, { type: "response.output_text.delta", delta: first },
@@ -105,7 +108,7 @@ const cases: Array<{ protocol: TextProtocol; path: string; body: object; events:
   },
   {
     protocol: "anthropic-messages", path: "/v1/messages",
-    body: { model, temperature: 0, max_tokens: 8192, system: `${system}\n只返回一个合法 JSON 对象，不要使用 Markdown 或附加说明。`,
+    body: { model, max_tokens: 8192, system: `${system}\n只返回一个合法 JSON 对象，不要使用 Markdown 或附加说明。`,
       messages: [{ role: "user", content: [{ type: "text", text: prompt }, { type: "image", source: { type: "base64", media_type: "image/png", data } }] }],
     },
     events: [
@@ -115,7 +118,7 @@ const cases: Array<{ protocol: TextProtocol; path: string; body: object; events:
       ...[first, last].map(text => ({ type: "content_block_delta", delta: { type: "text_delta", text } })),
       { type: "message_delta", usage: { output_tokens: 4 } }, { type: "message_stop" },
     ],
-    reply: { content: [{ type: "thinking" }, { type: "text", text: "```json\n" + content + "\n```" }], usage: tokens },
+    reply: { content: [{ type: "thinking" }, { type: "text", text: " \n```json\n" + content + "\n```\n " }], usage: tokens },
   },
   {
     protocol: "gemini-generate-content", path: `/v1beta/models/${model}:generateContent`,
@@ -124,7 +127,8 @@ const cases: Array<{ protocol: TextProtocol; path: string; body: object; events:
     },
     events: [
       { candidates: [{ content: { parts: [{ thought: true, text: "跳过" }, { text: first }] } }] },
-      { candidates: [{ content: { parts: [{ text: last }] }, finishReason: "STOP" }], usageMetadata: geminiTokens },
+      { candidates: [{ content: { parts: [{ text: last }] }, finishReason: "STOP" }],
+        usageMetadata: { promptTokenCount: 9, candidatesTokenCount: 3, thoughtsTokenCount: 1 } },
     ],
     reply: { candidates: [{ content: { parts: [{ text: first }, { text: last }] } }], usageMetadata: geminiTokens },
   },
@@ -142,7 +146,7 @@ for (const { protocol, path, body, events, reply } of cases) {
     assert.deepEqual(result.parsed, output);
     assert.deepEqual(result.usage, usage);
     const google = protocol === "gemini-generate-content";
-    const expected = { method: "POST", path, bearer: !google, anthropic: protocol === "anthropic-messages", google, body };
+    const expected = { method: "POST", path, bearer: true, anthropic: protocol === "anthropic-messages", google, body };
     assert.deepEqual(calls[0], expected);
     stream = true;
     const streamed = await requestText({ ...request, stream }, credential, AbortSignal.timeout(5000));
@@ -165,7 +169,7 @@ for (const { protocol, path, body, events, reply } of cases) {
     assert.match(text.content, /水杯/);
     const plain = JSON.stringify(calls.at(-1)?.body);
     assert.match(plain, /帮写卖点/);
-    assert.doesNotMatch(plain, /json_object|responseMimeType|只返回一个合法 JSON/);
+    assert.doesNotMatch(plain, /json/i);
   });
 
   test(`${protocol}：HTTP 错误、超时和断流不返回半截结果`, async context => {
@@ -184,6 +188,33 @@ for (const { protocol, path, body, events, reply } of cases) {
     }
   });
 }
+
+test("Responses 仅在用户文本没有提及 JSON 时补充格式要求", async context => {
+  const { calls, baseUrl } = await gateway(context, response => response.end(JSON.stringify({ output: responseOutput })));
+  const request = input(baseUrl, "openai-responses", false);
+  const text = "请按 Json 格式回答";
+  await requestText({ ...request, user: prompt }, credential, AbortSignal.timeout(5000));
+  await requestText({ ...request, user: [{ type: "text", text: prompt }, { type: "text", text }] }, credential, AbortSignal.timeout(5000));
+  assert.deepEqual(calls.map(call => (call.body as { input: unknown }).input), [
+    [{ role: "user", content: [{ type: "input_text", text: prompt }, { type: "input_text", text: "请仅返回合法 JSON 对象。" }] }],
+    [{ role: "user", content: [{ type: "input_text", text: prompt }, { type: "input_text", text }] }],
+  ]);
+});
+
+test("Gemini 直连 Google AI Studio 时仅使用 x-goog-api-key 鉴权", async context => {
+  let hasBearer = false;
+  let hasGoogleKey = false;
+  context.mock.method(globalThis, "fetch", async (_url: URL, options: RequestInit) => {
+    const headers = new Headers(options.headers);
+    hasBearer = headers.has("authorization");
+    hasGoogleKey = headers.get("x-goog-api-key") === credential;
+    return Response.json({ candidates: [{ content: { parts: [{ text: content }] } }] });
+  });
+  const request = input("https://generativelanguage.googleapis.com/v1beta", "gemini-generate-content", false);
+  await requestText(request, credential, AbortSignal.timeout(5000));
+  assert.ok(hasGoogleKey);
+  assert.ok(!hasBearer);
+});
 
 test("Gemini OCR 使用配置的路径前缀，翻译和 AI 帮写分别请求 JSON 和纯文本", async context => {
   const replies = [JSON.stringify({ blocks: [] }), JSON.stringify({ translations: [{ id: "word", translatedText: "Cup" }] }), "杯子"];
