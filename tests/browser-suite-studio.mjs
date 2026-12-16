@@ -291,6 +291,53 @@ test("配置读取失败可重试，创作页切换复用平台与模型设置�
   }
 });
 
+test("渠道弹窗可滚动到底部选择视频规格，新增渠道也能通过子弹窗添加模型", async t => {
+  const fixture = await offlineStudio();
+  t.after(fixture.close);
+  const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  await page.goto(fixture.url + "settings");
+
+  async function checkVideoOptions(dialog) {
+    const { width, height } = page.viewportSize();
+    const save = dialog.getByRole("button", { name: "保存渠道" });
+    const box = await save.boundingBox();
+    assert.ok(box.y >= 0 && box.y + box.height <= height, "保存渠道应在视口内");
+
+    // 点击会自动滚动到目标，先验证仅靠滚轮就能看到并操作最后一个下拉框。
+    const requirement = dialog.getByRole("combobox", { name: "公网直链要求" });
+    await page.mouse.move(width / 2, height / 2);
+    await page.mouse.wheel(0, 2000);
+    await page.waitForFunction(el => {
+      const rect = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+    }, await requirement.elementHandle());
+    await selectSetting(page, "公网直链要求", "仅参考视频需公网 HTTPS");
+    assert.equal(await requirement.innerText(), "仅参考视频需公网 HTTPS");
+    assert.equal((await save.boundingBox()).y, box.y, "滚动表单时保存按钮应保持原位");
+    await dialog.getByRole("button", { name: "取消" }).click();
+  }
+
+  for (const [width, height] of [[1440, 900], [1280, 720]]) {
+    await page.setViewportSize({ width, height });
+    await page.getByRole("button", { name: "编辑 离线测试" }).click();
+    await selectSetting(page, "协议", "OpenAI 兼容");
+    await checkVideoOptions(page.getByRole("dialog", { name: "编辑渠道" }));
+  }
+
+  await page.getByRole("button", { name: "新增渠道" }).click();
+  const create = page.getByRole("dialog", { name: "新增渠道" });
+  await create.getByRole("button", { name: "添加模型" }).click();
+  const picker = page.getByRole("dialog", { name: "选择渠道模型" });
+  await picker.getByLabel("模型 ID").fill("video-model");
+  await picker.getByRole("button", { name: "添加", exact: true }).click();
+  await picker.getByRole("button", { name: "确定" }).click();
+  await create.getByRole("checkbox", { name: "视频" }).check();
+  await checkVideoOptions(create);
+});
+
 test("视频规格能力按模型填充，支持保存修改与取消视频能力", async (t) => {
   const fixture = await offlineStudio();
   t.after(fixture.close);
