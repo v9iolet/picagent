@@ -47,7 +47,7 @@ function ChannelDialog({ channel, close, saved }: { channel: ModelChannel | null
   const { errors } = form.formState;
   const setModels = (next: ModelChannelInput["models"]) => form.setValue("models", next, { shouldDirty: true, shouldValidate: !!errors.models });
   return <Dialog open onOpenChange={open => { if (!open && !save.isPending) close(); }}>
-    <DialogContent aria-describedby={undefined} className="w-[min(680px,94vw)] grid-cols-1 overflow-hidden">
+    <DialogContent aria-describedby={undefined} className="w-[min(680px,94vw)] grid-cols-1 grid-rows-[auto_minmax(0,1fr)] overflow-hidden">
       <header className="flex items-center justify-between">
         <DialogTitle className="text-lg">{channel ? "编辑渠道" : "新增渠道"}</DialogTitle>
         <DialogClose asChild><Button variant="ghost" size="icon" disabled={save.isPending} aria-label="关闭"><X /></Button></DialogClose>
