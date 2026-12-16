@@ -1,12 +1,21 @@
-import { modelChannelNetwork } from "./model-channel-network.js";
-import { parseProviderJson } from "./provider-json.js";
-import type { ModelChannelSnapshot } from "@picagent/shared/model-settings";
+import { buildTextRequest, requestText, TextResponseError, type TextInput, type VisionContent } from "./text-protocol.js";
+import type { ModelChannelSnapshot, TextProtocol } from "@picagent/shared/model-settings";
 import { randomUUID } from "node:crypto";
 import type { AiWriteLlmInput, CategoryPromptLlmInput, LlmClient, PlanLlmInput, VisualQcLlmInput, ProductOnboardingLlmInput, ReplicaPromptLlmInput } from "../types.js";
-import { failModelArchive, finishModelArchive, startModelArchive } from "../prompt-archive.js";
+import { failModelArchive, finishModelArchive, startModelArchive, type ModelArchiveType } from "../prompt-archive.js";
 import { failObservation, finishObservation, logObservation, recordModelFailure, recordModelSuccess, startGeneration } from "../observability.js";
 
-type VisionContent = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+interface VisionRequest {
+  flow: string;
+  type: ModelArchiveType;
+  requestId?: string;
+  templateVersionId: string;
+  system: string;
+  user: VisionContent[];
+  format: TextInput["format"];
+  files: Array<{ label: string; placeholder: string; mimeType: string; bytes: Buffer }>;
+  images?: unknown[];
+}
 
 const DEFAULT_REPLICA_USER_PROMPT_TEMPLATE = [
   "复刻模式：{{cloneLevel}}",
@@ -131,8 +140,8 @@ export function buildPlanUserContent(input: PlanLlmInput): VisionContent[] {
 export class DashScopeLlmClient implements LlmClient {
   readonly provider: string;
   readonly isFake = false;
-  constructor(private readonly baseUrl: string, private readonly apiKey: string, readonly model: string, private readonly timeoutMs = 600_000, readonly channel?: ModelChannelSnapshot) {
-    this.provider = channel ? "openai-compatible" : "dashscope";
+  constructor(private readonly baseUrl: string, private readonly apiKey: string, readonly model: string, private readonly timeoutMs = 600_000, readonly channel?: ModelChannelSnapshot, private readonly protocol: TextProtocol = "openai-chat") {
+    this.provider = protocol !== "openai-chat" ? protocol : channel ? "openai-compatible" : "dashscope";
   }
   generatePlan(input: PlanLlmInput): Promise<unknown> {
     return this.completeVision(input, input.flow ?? "plan", "json");
@@ -180,106 +189,70 @@ export class DashScopeLlmClient implements LlmClient {
   }
 
   private async completeVision(input: PlanLlmInput, flow: NonNullable<PlanLlmInput["flow"]> | "aplus-ai-write" | "viral-video-ai-write" | "visual-qc", format: "json" | "text"): Promise<unknown> {
-    const startedAt = Date.now();
-    const requestId = input.requestId ?? randomUUID();
-    const userContent = buildPlanUserContent(input);
-    const observation = startGeneration(`llm.${flow}`, {
-      system: input.templateBody,
-      user: userContent.filter((item) => item.type === "text"),
-    }, { flow, provider: this.provider, model: this.model, template_version_id: input.templateVersionId, request_id: requestId });
-    const controller = new AbortController();
-    const timeoutMs = flow === "visual-qc" ? Math.min(this.timeoutMs, 45_000) : this.timeoutMs;
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const system = input.templateBody;
-    const userPrompt = userContent[0].type === "text" ? userContent[0].text : "";
-    const requestOptions = {
-      model: this.model,
-      temperature: 0,
-      ...(format === "json" ? { response_format: { type: "json_object" } } : {}),
-    };
-    const archive = await startModelArchive({
+    return this.complete({
+      flow, format, requestId: input.requestId, templateVersionId: input.templateVersionId,
+      system: input.templateBody, user: buildPlanUserContent(input),
       type: flow === "visual-qc" ? "multimodal-visual-qc"
         : flow === "viral-video-ai-write" ? "multimodal-viral-video-ai-write"
         : flow === "aplus-ai-write" ? "multimodal-aplus-ai-write"
         : flow === "listing-copy" ? "multimodal-listing-copy"
         : flow === "category-prompt" ? "multimodal-category-prompt" : "multimodal-plan",
-      flow,
-      requestId,
-      provider: this.provider,
-      model: this.model,
-      request: {
-        endpoint: new URL("chat/completions", this.baseUrl.endsWith("/") ? this.baseUrl : `${this.baseUrl}/`).toString(),
-        templateVersionId: input.templateVersionId,
-        body: { ...requestOptions, messages: [
-          { role: "system", content: system },
-          { role: "user", content: [{ type: "text", text: userPrompt }, ...(input.visionImages ?? []).map((image, index) => ({ type: "image_url", image_url: { url: `[archive-input-${index + 1}:${image.id}:${image.sourceKind}]` } }))] },
-        ] },
-      },
-      inputFiles: (input.visionImages ?? []).map((image) => ({ label: `${image.id}-${image.sourceKind}`, mimeType: image.mimeType, bytes: image.bytes })),
+      files: (input.visionImages ?? []).map(image => ({
+        label: `${image.id}-${image.sourceKind}`, placeholder: `${image.id}:${image.sourceKind}`, mimeType: image.mimeType, bytes: image.bytes,
+      })),
     });
-    let archived = false;
+  }
+
+  private async complete(request: VisionRequest): Promise<unknown> {
+    const { flow, type, system, user, format, files, images } = request;
+    const startedAt = Date.now();
+    const model = this.safeText(this.model);
+    const requestId = this.safeText(request.requestId ?? randomUUID());
+    const templateVersionId = this.safeText(request.templateVersionId);
+    const provider = this.provider;
+    const input: TextInput = {
+      baseUrl: this.baseUrl, protocol: this.protocol, model: this.model, temperature: 0, system, user, format,
+      stream: format === "json" && flow !== "visual-qc",
+    };
+    const { endpoint, body } = buildTextRequest(input, files.map(file => file.placeholder));
+    const text = user.filter(part => part.type === "text");
+    const observation = startGeneration(`llm.${flow}`, this.redact({ system, user: images ? text[0]?.text : text, images }),
+      { flow, provider, model, template_version_id: templateVersionId, request_id: requestId });
+    const controller = new AbortController();
+    const timeoutMs = flow === "visual-qc" ? Math.min(this.timeoutMs, 45_000) : this.timeoutMs;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let archive = null;
     try {
-      const response = await modelChannelNetwork.fetch(new URL("chat/completions", this.baseUrl.endsWith("/") ? this.baseUrl : `${this.baseUrl}/`), {
-        method: "POST", redirect: "error", signal: controller.signal,
-        headers: { authorization: `Bearer ${this.apiKey}`, "content-type": "application/json" },
-        body: JSON.stringify({ ...requestOptions, messages: [
-          { role: "system", content: system },
-          { role: "user", content: userContent },
-        ] }),
+      archive = await startModelArchive({
+        type, flow, requestId, provider, model, inputFiles: files.map(file => ({ ...file, label: this.safeText(file.label) })),
+        request: { endpoint: this.safeText(endpoint.origin + endpoint.pathname) + endpoint.search, templateVersionId, body: this.redact(body) },
       });
-      if (!response.ok) {
-        const error = new Error(`LLM_HTTP_${response.status}`);
-        await failModelArchive(archive, error, { httpStatus: response.status });
-        archived = true;
-        throw error;
-      }
-      let payload: { choices?: Array<{ message?: { content?: string } }>; [key: string]: unknown };
-      try { payload = parseProviderJson(await response.text(), this.apiKey, "LLM_INVALID_HTTP_RESPONSE") as typeof payload; }
-      catch {
-        const error = new Error("LLM_INVALID_HTTP_RESPONSE");
-        await failModelArchive(archive, error, { httpStatus: response.status });
-        archived = true;
-        throw error;
-      }
-      const content = payload.choices?.[0]?.message?.content;
-      if (typeof content !== "string" || (format === "json" && !content)) {
-        const error = new Error("LLM_EMPTY_RESPONSE");
-        await failModelArchive(archive, error, { httpStatus: response.status, payload });
-        archived = true;
-        throw error;
-      }
-      let parsed: unknown = content;
-      if (format === "json") {
-        try { parsed = parseProviderJson(content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""), this.apiKey, "LLM_INVALID_JSON_RESPONSE"); }
-        catch {
-          const error = new Error("LLM_INVALID_JSON_RESPONSE");
-          await failModelArchive(archive, error, { httpStatus: response.status });
-          archived = true;
-          throw error;
-        }
-      }
-      await finishModelArchive(archive, { httpStatus: response.status, payload, content, parsed });
-      const usage = payload.usage as { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined;
-      finishObservation(observation, { content: captureText(content), status: "succeeded" }, { http_status: response.status });
-      recordModelSuccess(flow, this.provider, this.model, Date.now() - startedAt, { input: usage?.prompt_tokens, output: usage?.completion_tokens });
-      logObservation("model.completed", { request_id: requestId, flow, provider: this.provider, model: this.model, duration_ms: Date.now() - startedAt, status: "success" });
-      archived = true;
-      return parsed;
+      const result = await requestText(input, this.apiKey, controller.signal);
+      if (archive) await finishModelArchive(archive, this.redact(result));
+      finishObservation(observation, { content: captureText(this.safeText(result.content)), status: "succeeded" }, { http_status: result.httpStatus });
+      recordModelSuccess(flow, provider, model, Date.now() - startedAt, result.usage);
+      logObservation("model.completed", { request_id: requestId, flow, provider, model, duration_ms: Date.now() - startedAt, status: "success" });
+      return result.parsed;
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") {
-        const timeoutError = new Error("LLM_TIMEOUT");
-        if (!archived) await failModelArchive(archive, timeoutError);
-        failObservation(observation, timeoutError);
-        recordModelFailure(flow, this.provider, this.model, Date.now() - startedAt, timeoutError.message);
-        logObservation("model.failed", { request_id: requestId, flow, provider: this.provider, model: this.model, duration_ms: Date.now() - startedAt, status: "error", error_code: timeoutError.message });
-        throw timeoutError;
-      }
-      if (!archived) await failModelArchive(archive, error);
+      const code = error instanceof Error ? error.message : "LLM_FAILED";
+      await failModelArchive(archive, error, error instanceof TextResponseError ? { httpStatus: error.responseStatus } : undefined);
       failObservation(observation, error);
-      recordModelFailure(flow, this.provider, this.model, Date.now() - startedAt, error instanceof Error ? error.message : "LLM_FAILED");
-      logObservation("model.failed", { request_id: requestId, flow, provider: this.provider, model: this.model, duration_ms: Date.now() - startedAt, status: "error", error_code: error instanceof Error ? error.message : "LLM_FAILED" });
+      recordModelFailure(flow, provider, model, Date.now() - startedAt, code);
+      logObservation("model.failed", { request_id: requestId, flow, provider, model, duration_ms: Date.now() - startedAt, status: "error", error_code: code });
       throw error;
     } finally { clearTimeout(timer); }
+  }
+
+  private safeText(value: string) {
+    const text = this.apiKey ? value.replaceAll(this.apiKey, "[redacted]") : value;
+    return text.replace(/https?:\/\/[^\s"<>?]+\?[^\s"<>]+/gi, "[redacted URL]");
+  }
+
+  private redact(value: unknown): unknown {
+    if (typeof value === "string") return this.safeText(value);
+    if (Array.isArray(value)) return value.map(item => this.redact(item));
+    if (!value || typeof value !== "object") return value;
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [this.safeText(key), this.redact(item)]));
   }
 
   async generateCategoryPrompt(input: CategoryPromptLlmInput): Promise<unknown> {
@@ -296,234 +269,32 @@ export class DashScopeLlmClient implements LlmClient {
   }
 
   async generateReplicaPrompts(input: ReplicaPromptLlmInput): Promise<unknown> {
-    const startedAt = Date.now();
-    const flow = "replica-prompt";
-    const requestId = input.requestId ?? randomUUID();
     const orderedReferences = [...input.references].sort((a, b) => a.ordinal - b.ordinal);
     const orderedProducts = [...input.productImages].sort((a, b) => a.ordinal - b.ordinal);
     const orderedImages = [
       ...orderedReferences.map((image) => ({ id: image.referenceId, role: "reference" as const, ordinal: image.ordinal, mimeType: image.mimeType, bytes: image.bytes })),
       ...orderedProducts.map((image) => ({ id: image.id, role: "product" as const, ordinal: image.ordinal, mimeType: image.mimeType, bytes: image.bytes })),
     ];
-    const system = input.template.body;
-    const userContent = buildReplicaPromptUserContent(input);
-    const userPrompt = userContent[0].type === "text" ? userContent[0].text : "";
-    const observation = startGeneration(`llm.${flow}`, {
-      system,
-      user: userPrompt,
+    return this.complete({
+      flow: "replica-prompt", type: "multimodal-replica-prompt", requestId: input.requestId, format: "json",
+      templateVersionId: input.template.templateVersionId, system: input.template.body, user: buildReplicaPromptUserContent(input),
       images: orderedImages.map(({ id, role, ordinal, mimeType, bytes }) => ({ id, role, ordinal, mimeType, byteLength: bytes.length })),
-    }, { flow, provider: this.provider, model: this.model, template_version_id: input.template.templateVersionId, request_id: requestId });
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    const endpoint = new URL("chat/completions", this.baseUrl.endsWith("/") ? this.baseUrl : `${this.baseUrl}/`).toString();
-    const archive = await startModelArchive({
-      type: "multimodal-replica-prompt",
-      flow,
-      requestId,
-      provider: this.provider,
-      model: this.model,
-      request: {
-        endpoint,
-        templateVersionId: input.template.templateVersionId,
-        body: {
-          model: this.model,
-          temperature: 0,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: [{ type: "text", text: userPrompt }, ...orderedImages.map((image, index) => ({ type: "image_url", image_url: { url: `[archive-input-${index + 1}:${image.role}:${image.ordinal}:${image.id}]` } }))] },
-          ],
-        },
-      },
-      inputFiles: orderedImages.map((image) => ({ label: `${image.role}-${image.ordinal}-${image.id}`, mimeType: image.mimeType, bytes: image.bytes })),
+      files: orderedImages.map(({ role, ordinal, id, mimeType, bytes }) => ({
+        label: `${role}-${ordinal}-${id}`, placeholder: `${role}:${ordinal}:${id}`, mimeType, bytes,
+      })),
     });
-    let archived = false;
-    try {
-      const response = await modelChannelNetwork.fetch(endpoint, {
-        method: "POST",
-        redirect: "error",
-        signal: controller.signal,
-        headers: { authorization: `Bearer ${this.apiKey}`, "content-type": "application/json" },
-        body: JSON.stringify({
-          model: this.model,
-          temperature: 0,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: userContent },
-          ],
-        }),
-      });
-      if (!response.ok) {
-        const error = new Error(`LLM_HTTP_${response.status}`);
-        await failModelArchive(archive, error, { httpStatus: response.status });
-        archived = true;
-        throw error;
-      }
-      let payload: { choices?: Array<{ message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }; [key: string]: unknown };
-      try {
-        payload = parseProviderJson(await response.text(), this.apiKey, "LLM_INVALID_HTTP_RESPONSE") as typeof payload;
-      } catch {
-        const error = new Error("LLM_INVALID_HTTP_RESPONSE");
-        await failModelArchive(archive, error, { httpStatus: response.status });
-        archived = true;
-        throw error;
-      }
-      const content = payload.choices?.[0]?.message?.content;
-      if (!content) {
-        const error = new Error("LLM_EMPTY_RESPONSE");
-        await failModelArchive(archive, error, { httpStatus: response.status, payload });
-        archived = true;
-        throw error;
-      }
-      let parsed: unknown;
-      try {
-        parsed = parseProviderJson(content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""), this.apiKey, "LLM_INVALID_JSON_RESPONSE");
-      } catch {
-        const error = new Error("LLM_INVALID_JSON_RESPONSE");
-        await failModelArchive(archive, error, { httpStatus: response.status });
-        archived = true;
-        throw error;
-      }
-      await finishModelArchive(archive, { httpStatus: response.status, payload, content, parsed });
-      finishObservation(observation, { content: captureText(content), status: "succeeded" }, { http_status: response.status });
-      recordModelSuccess(flow, this.provider, this.model, Date.now() - startedAt, { input: payload.usage?.prompt_tokens, output: payload.usage?.completion_tokens });
-      logObservation("model.completed", { request_id: requestId, flow, provider: this.provider, model: this.model, duration_ms: Date.now() - startedAt, status: "success" });
-      archived = true;
-      return parsed;
-    } catch (error) {
-      const normalized = error instanceof DOMException && error.name === "AbortError" ? new Error("LLM_TIMEOUT") : error;
-      if (!archived) await failModelArchive(archive, normalized);
-      failObservation(observation, normalized);
-      recordModelFailure(flow, this.provider, this.model, Date.now() - startedAt, normalized instanceof Error ? normalized.message : "LLM_FAILED");
-      logObservation("model.failed", { request_id: requestId, flow, provider: this.provider, model: this.model, duration_ms: Date.now() - startedAt, status: "error", error_code: normalized instanceof Error ? normalized.message : "LLM_FAILED" });
-      throw normalized;
-    } finally {
-      clearTimeout(timer);
-    }
   }
 
   async generateProductOnboarding(input: ProductOnboardingLlmInput): Promise<unknown> {
-    const startedAt = Date.now();
-    const flow = "product-onboarding";
-    const requestId = input.requestId ?? randomUUID();
-    const orderedImages = [...input.supplierImages].sort((a, b) => a.ordinal - b.ordinal);
-    const system = input.template.body;
-    const userContent = buildProductOnboardingUserContent(input);
-    const userPrompt = userContent[0].type === "text" ? userContent[0].text : "";
-    const observation = startGeneration(`llm.${flow}`, {
-      system,
-      user: userPrompt,
-      images: orderedImages.map(({ id, ordinal, filename, mimeType, bytes }) => ({
-        id,
-        ordinal,
-        filename,
-        mimeType,
-        byteLength: bytes.length,
-      })),
-    }, { flow, provider: this.provider, model: this.model, template_version_id: input.template.templateVersionId, request_id: requestId });
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-    const endpoint = new URL("chat/completions", this.baseUrl.endsWith("/") ? this.baseUrl : `${this.baseUrl}/`).toString();
-    const archive = await startModelArchive({
-      type: "multimodal-product-onboarding",
-      flow,
-      requestId,
-      provider: this.provider,
-      model: this.model,
-      request: {
-        endpoint,
-        templateVersionId: input.template.templateVersionId,
-        body: {
-          model: this.model,
-          temperature: 0,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: system },
-            {
-              role: "user",
-              content: [
-                { type: "text", text: userPrompt },
-                ...orderedImages.map((image, index) => ({
-                  type: "image_url",
-                  image_url: { url: `[archive-input-${index + 1}:supplier:${image.ordinal}:${image.id}]` },
-                })),
-              ],
-            },
-          ],
-        },
-      },
-      inputFiles: orderedImages.map((image) => ({
-        label: `supplier-${image.ordinal}-${image.id}`,
-        mimeType: image.mimeType,
-        bytes: image.bytes,
-        filename: image.filename,
+    const orderedImages = [...input.supplierImages].sort((left, right) => left.ordinal - right.ordinal);
+    return this.complete({
+      flow: "product-onboarding", type: "multimodal-product-onboarding", requestId: input.requestId, format: "json",
+      templateVersionId: input.template.templateVersionId, system: input.template.body, user: buildProductOnboardingUserContent(input),
+      images: orderedImages.map(({ id, ordinal, filename, mimeType, bytes }) => ({ id, ordinal, filename, mimeType, byteLength: bytes.length })),
+      files: orderedImages.map(({ ordinal, id, mimeType, bytes }) => ({
+        label: `supplier-${ordinal}-${id}`, placeholder: `supplier:${ordinal}:${id}`, mimeType, bytes,
       })),
     });
-    let archived = false;
-    try {
-      const response = await modelChannelNetwork.fetch(endpoint, {
-        method: "POST",
-        redirect: "error",
-        signal: controller.signal,
-        headers: { authorization: `Bearer ${this.apiKey}`, "content-type": "application/json" },
-        body: JSON.stringify({
-          model: this.model,
-          temperature: 0,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: userContent },
-          ],
-        }),
-      });
-      if (!response.ok) {
-        const error = new Error(`LLM_HTTP_${response.status}`);
-        await failModelArchive(archive, error, { httpStatus: response.status });
-        archived = true;
-        throw error;
-      }
-      let payload: { choices?: Array<{ message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number }; [key: string]: unknown };
-      try {
-        payload = parseProviderJson(await response.text(), this.apiKey, "LLM_INVALID_HTTP_RESPONSE") as typeof payload;
-      } catch {
-        const error = new Error("LLM_INVALID_HTTP_RESPONSE");
-        await failModelArchive(archive, error, { httpStatus: response.status });
-        archived = true;
-        throw error;
-      }
-      const content = payload.choices?.[0]?.message?.content;
-      if (!content) {
-        const error = new Error("LLM_EMPTY_RESPONSE");
-        await failModelArchive(archive, error, { httpStatus: response.status, payload });
-        archived = true;
-        throw error;
-      }
-      let parsed: unknown;
-      try {
-        parsed = parseProviderJson(content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""), this.apiKey, "LLM_INVALID_JSON_RESPONSE");
-      } catch {
-        const error = new Error("LLM_INVALID_JSON_RESPONSE");
-        await failModelArchive(archive, error, { httpStatus: response.status });
-        archived = true;
-        throw error;
-      }
-      await finishModelArchive(archive, { httpStatus: response.status, payload, content, parsed });
-      finishObservation(observation, { content: captureText(content), status: "succeeded" }, { http_status: response.status });
-      recordModelSuccess(flow, this.provider, this.model, Date.now() - startedAt, { input: payload.usage?.prompt_tokens, output: payload.usage?.completion_tokens });
-      logObservation("model.completed", { request_id: requestId, flow, provider: this.provider, model: this.model, duration_ms: Date.now() - startedAt, status: "success" });
-      archived = true;
-      return parsed;
-    } catch (error) {
-      const normalized = error instanceof DOMException && error.name === "AbortError" ? new Error("LLM_TIMEOUT") : error;
-      if (!archived) await failModelArchive(archive, normalized);
-      failObservation(observation, normalized);
-      recordModelFailure(flow, this.provider, this.model, Date.now() - startedAt, normalized instanceof Error ? normalized.message : "LLM_FAILED");
-      logObservation("model.failed", { request_id: requestId, flow, provider: this.provider, model: this.model, duration_ms: Date.now() - startedAt, status: "error", error_code: normalized instanceof Error ? normalized.message : "LLM_FAILED" });
-      throw normalized;
-    } finally {
-      clearTimeout(timer);
-    }
   }
 
   async translateTexts(input: { targetLanguage: string; items: Array<{ id: string; text: string }>; preserveBrandTerms?: boolean }): Promise<Array<{ id: string; originalText: string; translatedText: string }>> {
@@ -539,43 +310,27 @@ export class DashScopeLlmClient implements LlmClient {
       "3. 保持精炼短句风格，避免破坏原图排版长度。",
       '4. 仅返回严格 JSON 对象：{"translations":[{"id":"原id","translatedText":"译文"}]}，禁止任何额外说明。',
     ].join("\n");
-    const observation = startGeneration("llm.image-translate", { system: systemPrompt, items: input.items, targetLanguage: input.targetLanguage }, { flow: "image-translate", provider: this.provider, model: this.model });
+    const model = this.safeText(this.model);
+    const observation = startGeneration("llm.image-translate", this.redact({ system: systemPrompt, items: input.items, targetLanguage: input.targetLanguage }), { flow: "image-translate", provider: this.provider, model });
     try {
-      const response = await modelChannelNetwork.fetch(new URL("chat/completions", this.baseUrl.endsWith("/") ? this.baseUrl : `${this.baseUrl}/`), {
-        method: "POST",
-        redirect: "error",
-        signal: controller.signal,
-        headers: { authorization: `Bearer ${this.apiKey}`, "content-type": "application/json" },
-        body: JSON.stringify({
-          model: this.model,
-          temperature: 0.1,
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: JSON.stringify({ targetLanguage: input.targetLanguage, items: input.items }) },
-          ],
-        }),
-      });
-      const rawBody = await response.text();
-      if (!response.ok) throw new Error(`LLM_HTTP_${response.status}`);
-      const payload = parseProviderJson(rawBody, this.apiKey, "LLM_INVALID_HTTP_RESPONSE") as { choices?: Array<{ message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
-      const content = payload.choices?.[0]?.message?.content;
-      if (!content) throw new Error("LLM_EMPTY_RESPONSE");
-      const parsed = parseProviderJson(content.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, ""), this.apiKey, "LLM_INVALID_JSON_RESPONSE") as { translations?: Array<{ id?: unknown; translatedText?: unknown }> };
+      const response = await requestText({
+        baseUrl: this.baseUrl, protocol: this.protocol, model: this.model, temperature: 0.1, format: "json", stream: false,
+        system: systemPrompt, user: JSON.stringify({ targetLanguage: input.targetLanguage, items: input.items }),
+      }, this.apiKey, controller.signal);
+      const parsed = response.parsed as { translations?: Array<{ id?: unknown; translatedText?: unknown }> };
       const byId = new Map((parsed.translations ?? []).map((row) => [String(row.id ?? ""), String(row.translatedText ?? "").trim()]));
       const result = input.items.map((item) => ({
         id: item.id,
         originalText: item.text,
         translatedText: byId.get(item.id) || item.text,
       }));
-      finishObservation(observation, { status: "succeeded", count: result.length }, { http_status: response.status });
-      recordModelSuccess("image-translate", this.provider, this.model, Date.now() - startedAt, { input: payload.usage?.prompt_tokens, output: payload.usage?.completion_tokens });
+      finishObservation(observation, { status: "succeeded", count: result.length }, { http_status: response.httpStatus });
+      recordModelSuccess("image-translate", this.provider, model, Date.now() - startedAt, response.usage);
       return result;
     } catch (error) {
-      const normalized = error instanceof DOMException && error.name === "AbortError" ? new Error("LLM_TIMEOUT") : error;
-      failObservation(observation, normalized);
-      recordModelFailure("image-translate", this.provider, this.model, Date.now() - startedAt, normalized instanceof Error ? normalized.message : "LLM_FAILED");
-      throw normalized;
+      failObservation(observation, error);
+      recordModelFailure("image-translate", this.provider, model, Date.now() - startedAt, error instanceof Error ? error.message : "LLM_FAILED");
+      throw error;
     } finally {
       clearTimeout(timer);
     }

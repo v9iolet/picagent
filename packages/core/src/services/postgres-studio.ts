@@ -27,7 +27,7 @@ export function createPostgresStudio(pool: Pool, storage: StorageAdapter) {
   const modelSettings = new ModelSettings(new PostgresModelSettingsRepository(pool));
   const resolveOcrProvider = async () => {
     const selected = await modelSettings.resolve("vision");
-    return selected ? new DashScopeOcrProvider(selected.baseUrl, selected.apiKey, selected.model, 300_000, selected.source) : null;
+    return selected ? new DashScopeOcrProvider(selected.baseUrl, selected.apiKey, selected.model, 300_000, selected.source, selected.protocol) : null;
   };
   const resolveImageEditorProvider = async (reference?: { channelId: string; modelId: string }): Promise<ImageEditProvider | null> => {
     const selected = await modelSettings.resolve("image", reference);

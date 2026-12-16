@@ -19,7 +19,7 @@ export function createModelResolvers(deps: Pick<StudioDependencies, "modelSettin
   };
   const resolveVision = async (selection?: Selection) => {
     const selected = await resolveModel("vision", selection);
-    return selected ? new DashScopeLlmClient(selected.baseUrl, selected.apiKey, selected.model, 300_000, selected.source) : useInjectedProvider() ? deps.llmClient : undefined;
+    return selected ? new DashScopeLlmClient(selected.baseUrl, selected.apiKey, selected.model, 300_000, selected.source, selected.protocol) : useInjectedProvider() ? deps.llmClient : undefined;
   };
   return { resolveImage, resolveVision };
 }
