@@ -1,5 +1,58 @@
 export const MODEL_CAPABILITIES = ["image", "vision", "video"] as const;
 export type ModelCapability = (typeof MODEL_CAPABILITIES)[number];
+
+/** 协议可以跨能力复用。预留项仅供界面展示，不能保存或调用。 */
+export const modelProtocols = {
+  "openai-chat": { capabilities: ["vision"], reserved: false },
+  "openai-responses": { capabilities: ["vision"], reserved: false },
+  "anthropic-messages": { capabilities: ["vision"], reserved: false },
+  "gemini-generate-content": { capabilities: ["vision", "image"], reserved: false },
+  "openai-images": { capabilities: ["image"], reserved: false },
+  "dashscope-images": { capabilities: ["image"], reserved: false },
+  "async-image-task": { capabilities: ["image"], reserved: false },
+  "openai-videos": { capabilities: ["video"], reserved: false },
+  "grok-videos": { capabilities: ["video"], reserved: true },
+  "volcengine-ark": { capabilities: ["video"], reserved: true },
+} as const satisfies Record<string, { capabilities: readonly ModelCapability[]; reserved: boolean }>;
+
+export type ModelProtocol = keyof typeof modelProtocols;
+export const MODEL_PROTOCOLS = Object.keys(modelProtocols) as readonly ModelProtocol[];
+export type ModelProtocolFor<Capability extends ModelCapability> = {
+  [Protocol in ModelProtocol]: Capability extends typeof modelProtocols[Protocol]["capabilities"][number] ? Protocol : never;
+}[ModelProtocol];
+export type ImageProtocol = ModelProtocolFor<"image">;
+export type TextProtocol = ModelProtocolFor<"vision">;
+export type VideoProtocol = ModelProtocolFor<"video">;
+
+export function isModelProtocolFor<Capability extends ModelCapability>(
+  protocol: ModelProtocol, capability: Capability,
+): protocol is ModelProtocolFor<Capability> {
+  return Object.hasOwn(modelProtocols, protocol) && modelProtocols[protocol].capabilities.some(item => item === capability);
+}
+
+export function isGoogleAiStudioHost(hostname: string): boolean {
+  return hostname.toLowerCase().replace(/\.$/, "") === "generativelanguage.googleapis.com";
+}
+
+/** 只在新增模型或补齐旧行时推断。旧文本行由规范化逻辑固定为 openai-chat。 */
+export function inferModelProtocol<Capability extends ModelCapability>(
+  modelId: string, capability: Capability, baseUrl: string,
+): ModelProtocolFor<Capability>;
+export function inferModelProtocol(modelId: string, capability: ModelCapability, baseUrl: string): ModelProtocol {
+  if (capability === "video") return "openai-videos";
+  if (capability === "vision") {
+    if (/^claude-/i.test(modelId)) return "anthropic-messages";
+    if (/^gemini-/i.test(modelId)) return "gemini-generate-content";
+    if (/^(gpt|codex)-/i.test(modelId)) return "openai-responses";
+    return "openai-chat";
+  }
+  const host = URL.parse(baseUrl)?.hostname.replace(/\.$/, "") ?? "";
+  if (isGeminiImageModel(modelId) || isGoogleAiStudioHost(host)) return "gemini-generate-content";
+  if (/^(?:dashscope[a-z0-9.-]*|.+\.maas)\.aliyuncs\.com$/.test(host)
+    || isQwenImageModel(modelId) || /\bwan(?:x|2(?=[.-]|$))/i.test(modelId)) return "dashscope-images";
+  return "openai-images";
+}
+
 export const IMAGE_QUALITIES = ["low", "medium", "high"] as const;
 export type ImageQuality = (typeof IMAGE_QUALITIES)[number];
 
@@ -20,17 +73,17 @@ export function isQwenImageModel(modelId: string): boolean {
   return /\bqwen-image/i.test(modelId);
 }
 
+function pixelOptions(sizes: string[]): ImageOptions {
+  return { sizes, aspectRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "16:9", "9:16"], sizeMode: "pixels" };
+}
+
+function geminiOptions(modelId: string): ImageOptions {
+  const sizes = /flash-lite-image/i.test(modelId) ? ["1K"] : ["1K", "2K", "4K"];
+  return { sizes, aspectRatios: [...GEMINI_IMAGE_ASPECT_RATIOS], sizeMode: "pixels" };
+}
+
 export function defaultImageOptions(modelId: string, { preview = false } = {}): ImageOptions {
-  if (isGeminiImageModel(modelId)) {
-    return { sizes: ["1K", "2K", "4K"], aspectRatios: [...GEMINI_IMAGE_ASPECT_RATIOS], sizeMode: "pixels" };
-  }
-  if ((!modelId && preview) || isQwenImageModel(modelId)) {
-    return { sizes: ["1K", "2K"], aspectRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "16:9", "9:16"], sizeMode: "pixels" };
-  }
-  // omyai 的 flare-special 验证记录见 docs/image-models.md；系列默认值可由渠道显式覆盖。
-  return /^gpt-image-2(?:[.-]|$)/i.test(modelId)
-    ? { sizes: ["1K", "2K", "4K"], aspectRatios: ["1:1", "2:3", "3:2", "3:4", "4:3", "16:9", "9:16"], sizeMode: "pixels" }
-    : { sizes: ["1K"], aspectRatios: ["1:1"], sizeMode: "tier" };
+  return resolveModelSpec(modelId, "image", !modelId && preview ? "dashscope-images" : "openai-images").imageOptions;
 }
 
 export function resolveImageSize(size: string, ratio: string, sizeMode: ImageOptions["sizeMode"]): string {
@@ -70,32 +123,84 @@ export interface VideoOptions {
   requiresPublicMediaUrl: "videos_only" | "all_media";
 }
 
-export function defaultVideoOptions(modelId: string): VideoOptions {
-  const options: VideoOptions = {
+function videoOptions(overrides: Partial<VideoOptions> = {}): VideoOptions {
+  return {
     durations: [5, 8, 10, 15],
     resolutions: ["720p"],
-    aspectRatios: ["9:16", "16:9", "1:1"],
+    aspectRatios: ["9:16", "16:9", "1:1", "3:4", "4:3", "21:9"],
     maxReferenceImages: 9,
     maxReferenceVideos: 3,
     supportsAudioToggle: true,
     requiresPublicMediaUrl: "all_media",
+    ...overrides,
   };
-  const miniMax = /^minimax-h3/i.test(modelId);
-  if (!miniMax && !/seedance/i.test(modelId)) return options;
-  options.aspectRatios.push("3:4", "4:3", "21:9");
-  if (miniMax) return { ...options, resolutions: ["768P"], supportsAudioToggle: false, requiresPublicMediaUrl: "videos_only" };
-  if (/seedance-2-5/i.test(modelId)) {
-    return { ...options, resolutions: ["720p", "1080p"], maxReferenceImages: 30, maxReferenceVideos: 10 };
+}
+
+function seconds(min: number, max: number) {
+  return Array.from({ length: max - min + 1 }, (_, index) => min + index);
+}
+
+/** 按系列匹配中转别名和版本后缀。每次解析都创建独立的规格，不共享可变数组。 */
+export const modelCatalog = {
+  image: [
+    { matches: isGeminiImageModel, options: geminiOptions },
+    { matches: isQwenImageModel, options: () => pixelOptions(["1K", "2K"]) },
+    { matches: (id: string) => /^gpt-image-2(?:[.-]|$)/i.test(id), options: () => pixelOptions(["1K", "2K", "4K"]) },
+    { matches: (id: string) => /^grok-imagine-image\b/i.test(id), options: () => pixelOptions(["1K", "2K"]) },
+  ],
+  video: [
+    { matches: (id: string) => /^minimax-h3/i.test(id), options: () => videoOptions({
+      resolutions: ["768P"], supportsAudioToggle: false, requiresPublicMediaUrl: "videos_only",
+    }) },
+    { matches: (id: string) => /seedance-2[.-]5\b/i.test(id), options: () => videoOptions({
+      durations: seconds(4, 30), resolutions: ["720p", "1080p"], maxReferenceImages: 30, maxReferenceVideos: 10,
+    }) },
+    { matches: (id: string) => /seedance/i.test(id), options: (id: string) => videoOptions({
+      durations: seconds(4, 15), resolutions: /seedance-2[.-]0-(?:fast|mini)/i.test(id) ? ["720p"] : ["720p", "1080p"],
+    }) },
+    { matches: (id: string) => /^magi-2\b/i.test(id), options: () => videoOptions({
+      durations: seconds(4, 30), resolutions: ["1080p"], maxReferenceImages: 10, maxReferenceVideos: 5,
+    }) },
+    { matches: (id: string) => /^wan3\.0\b/i.test(id), options: (id: string) => videoOptions({
+      durations: seconds(2, 30), resolutions: [/-720p$/i.test(id) ? "720p" : "1080p"],
+      aspectRatios: ["9:16", "16:9", "1:1", "3:4", "4:3"], maxReferenceImages: 10, maxReferenceVideos: 0,
+      supportsAudioToggle: false,
+    }) },
+  ],
+} as const;
+
+export interface ModelSpec {
+  imageOptions?: ImageOptions;
+  videoOptions?: VideoOptions;
+}
+
+/** 模型 ID 决定规格，只有未收录的模型才使用协议默认值。文本没有生成规格。 */
+export function resolveModelSpec(modelId: string, capability: "image", protocol: ModelProtocol): { imageOptions: ImageOptions };
+export function resolveModelSpec(modelId: string, capability: "video", protocol: ModelProtocol): { videoOptions: VideoOptions };
+export function resolveModelSpec(modelId: string, capability: ModelCapability, protocol: ModelProtocol): ModelSpec;
+export function resolveModelSpec(modelId: string, capability: ModelCapability, protocol: ModelProtocol): ModelSpec {
+  if (capability === "video") {
+    const entry = modelCatalog.video.find(item => item.matches(modelId));
+    return { videoOptions: entry?.options(modelId) ?? videoOptions({ aspectRatios: ["9:16", "16:9", "1:1"] }) };
   }
-  if (!/seedance-2-0-(?:fast|mini)/i.test(modelId)) options.resolutions.push("1080p");
-  return options;
+  if (capability === "image") {
+    const entry = modelCatalog.image.find(item => item.matches(modelId));
+    if (entry) return { imageOptions: entry.options(modelId) };
+    if (protocol === "gemini-generate-content") return { imageOptions: geminiOptions(modelId) };
+    if (protocol === "dashscope-images") return { imageOptions: pixelOptions(["1K", "2K"]) };
+    return { imageOptions: { sizes: ["1K"], aspectRatios: ["1:1"], sizeMode: "tier" } };
+  }
+  return {};
+}
+
+export function defaultVideoOptions(modelId: string): VideoOptions {
+  return resolveModelSpec(modelId, "video", "openai-videos").videoOptions;
 }
 
 export interface ChannelModel {
   id: string;
-  capabilities: ModelCapability[];
-  imageOptions?: ImageOptions;
-  videoOptions?: VideoOptions;
+  capability: ModelCapability;
+  protocol: ModelProtocol;
 }
 
 export interface ModelReference {
@@ -106,7 +211,6 @@ export interface ModelReference {
 export interface ModelChannel {
   id: string;
   name: string;
-  protocol: "openai-compatible";
   baseUrl: string;
   models: ChannelModel[];
   hasApiKey: boolean;
@@ -128,7 +232,7 @@ export interface ModelChannelSnapshot {
   baseUrl: string;
 }
 
-export const capabilityLabels = { image: "生图", vision: "多模态", video: "视频" } as const;
+export const capabilityLabels = { image: "生图", vision: "文本", video: "视频" } as const;
 
 export function matchNearestAspectRatio(
   width: number,

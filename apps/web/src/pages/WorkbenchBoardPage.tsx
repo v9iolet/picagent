@@ -15,7 +15,7 @@ import { ResolutionCostNote } from "../components/ResolutionCostNote";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { applyNodeChanges, Background, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider, type Edge, type Node, type NodeProps, type Viewport, useNodesState, useReactFlow } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { defaultImageOptions } from "@picagent/shared/model-settings";
+import { defaultImageOptions, resolveModelSpec } from "@picagent/shared/model-settings";
 import {
   applyStyleOverrideToPrompt,
   computeLineageHighlight,
@@ -738,8 +738,8 @@ function WorkbenchBoardInner({ suiteId }: WorkbenchBoardPageProps) {
   const imagePreference = modelSettings?.preferences.image;
   const channel = modelSettings?.channels.find(item => item.id === imagePreference?.channelId);
   const defaultImageModel = channel && imagePreference ? `${channel.name} · ${imagePreference.modelId}` : modelSettings ? null : undefined;
-  const model = channel?.models.find(item => item.id === imagePreference?.modelId && item.capabilities.includes("image"));
-  const imageOptions = model?.imageOptions ?? defaultImageOptions(model?.id ?? "gpt-image-2");
+  const model = channel?.models.find(item => item.id === imagePreference?.modelId && item.capability === "image");
+  const imageOptions = model ? resolveModelSpec(model.id, "image", model.protocol).imageOptions : defaultImageOptions("gpt-image-2");
   const [promptDraft, setPromptDraft] = useState("");
   const latestWorkbench = useRef<ApiWorkbench | null>(null);
   const layoutVersionRef = useRef(0);

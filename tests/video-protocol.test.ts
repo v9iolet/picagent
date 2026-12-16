@@ -5,7 +5,7 @@ import { buildVideoSubmitBody, renderVideoPromptPlaceholders } from "@picagent/c
 
 function request(model: string) {
   const baseUrl = "https://gateway.example";
-  return { channel: { model, baseUrl, apiKey: "secret", videoOptions: defaultVideoOptions(model),
+  return { channel: { protocol: "openai-videos" as const, model, baseUrl, apiKey: "secret", videoOptions: defaultVideoOptions(model),
     source: { channelId: "1", channelName: "channel", baseUrl } }, prompt: "{{IMAGE_1}} {{VIDEO_1}}",
     durationSeconds: 5, aspectRatio: "9:16", resolution: "720p", images: ["https://cdn.example/i"], videos: ["https://cdn.example/v"] };
 }
@@ -22,6 +22,16 @@ for (const model of ["MiniMax-H3-preview", "doubao-seedance-2-5", "doubao-seedan
     if (!h3) assert.equal(buildVideoSubmitBody({ ...req, generateAudio: false }).generate_audio, false);
   });
 }
+
+test("MAGI-2 固定 1080p，默认带声音，支持 4 至 30 秒", () => {
+  const magi = request("magi-2");
+  assert.throws(() => buildVideoSubmitBody(magi), { code: "INVALID_VIDEO_OPTIONS" });
+  for (const durationSeconds of [4, 30]) {
+    const body = buildVideoSubmitBody({ ...magi, durationSeconds, resolution: "1080p" });
+    assert.equal(body.generate_audio, true);
+    assert.equal(body.duration, durationSeconds);
+  }
+});
 
 test("reference bounds, public URLs, prompt length and integer duration checked before submit", () => {
   const req = request("minimax-h3");

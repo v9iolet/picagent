@@ -16,8 +16,8 @@ import { emptyProductCardFields } from "@picagent/shared/product-card";
 import { createRoleSessions } from "./role-sessions-fixture.js";
 
 const base = "/api/model-settings";
-const channel = { name: "渠道", protocol: "openai-compatible", baseUrl: "https://gateway.test", apiKey: "key",
-  models: [{ id: "model", capabilities: ["vision", "image", "video"] }] };
+const channel = { name: "渠道", baseUrl: "https://gateway.test", apiKey: "key",
+  models: [{ id: "model", capability: "vision", protocol: "openai-chat" }, { id: "model", capability: "image", protocol: "openai-images" }, { id: "model", capability: "video", protocol: "openai-videos" }] };
 
 test("渠道保存、修改与模型发现拒绝非公网目标，包括混合 DNS 应答", async () => {
   const network = createModelChannelNetwork({ allowPrivateBaseUrl: false, lookup: async host => {

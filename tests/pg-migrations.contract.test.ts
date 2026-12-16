@@ -1377,13 +1377,46 @@ test("043 and 050–053 publish all 19 A+ Markdown templates and preserve user p
   });
 });
 
+test("个人与共享渠道只在下次写入时把旧 JSON 转换成单能力模型行", { skip }, async () => {
+  await withMigratedSchemas(async ({ pool }) => {
+    const userId = randomUUID();
+    const ref = { channelId: "legacy", modelId: "claude-test" };
+    const legacy = { channels: [{ id: ref.channelId, name: "旧渠道", baseUrl: "https://dashscope.aliyuncs.com",
+      protocol: "openai-compatible", apiKey: "fixture", models: [
+        { id: ref.modelId, capabilities: ["image", "vision"], imageOptions: { sizes: ["42K"] } },
+      ] }], preferences: { image: ref, vision: ref } };
+    await pool.query("INSERT INTO suite_workbench.auth_users(id, username, password_hash, role) VALUES ($1,'old_settings','unused','user')", [userId]);
+    await pool.query("INSERT INTO suite_workbench.user_model_settings(user_id,state) VALUES ($1,$2)", [userId, legacy]);
+    await pool.query("UPDATE suite_workbench.model_settings SET state=$1 WHERE singleton", [legacy]);
+    const repository = new PostgresModelSettingsRepository(pool);
+    const settings = new ModelSettings(repository);
+    async function check(sql: string, params: string[]) {
+      const raw = async () => (await pool.query(sql, params)).rows[0].state;
+      assert.equal((await settings.resolve("vision"))?.protocol, "openai-chat");
+      assert.equal((await settings.resolve("image"))?.protocol, "dashscope-images");
+      assert.deepEqual((await settings.resolve("image"))?.imageOptions?.sizes, ["1K", "2K"]);
+      assert.deepEqual(await raw(), legacy);
+      await settings.updatePreferences({ vision: null });
+      const saved = await raw();
+      assert.deepEqual(saved.channels[0].models, [
+        { id: ref.modelId, capability: "image", protocol: "dashscope-images" },
+        { id: ref.modelId, capability: "vision", protocol: "openai-chat" },
+      ]);
+      assert.deepEqual(saved.preferences, { image: ref, vision: null, video: null });
+      assert.deepEqual(await repository.read(), saved);
+    }
+    await runWithOwnerUserId(userId, () => check("SELECT state FROM suite_workbench.user_model_settings WHERE user_id=$1", [userId]));
+    await runWithRequestActor({ kind: "offline_test" }, () => check("SELECT state FROM suite_workbench.model_settings WHERE singleton", []));
+  });
+});
+
 test("053 fills the missing video preference and preserves configured defaults on replay", { skip }, async () => {
   await withMigratedSchemas(({ pool }) => runWithRequestActor({ kind: "offline_test" }, async () => {
     const repository = new PostgresModelSettingsRepository(pool);
     const settings = new ModelSettings(repository, createModelChannelNetwork({ allowPrivateBaseUrl: true }));
     const created = await settings.saveChannel({
-      name: "商品视频", protocol: "openai-compatible", baseUrl: "https://channel.test", apiKey: "offline",
-      models: [{ id: "multimedia", capabilities: ["image", "video"] }],
+      name: "商品视频", baseUrl: "https://channel.test", apiKey: "offline",
+      models: [{ id: "multimedia", capability: "image", protocol: "openai-images" }, { id: "multimedia", capability: "video", protocol: "openai-videos" }],
     });
     assert.equal(created.channels[0].hasApiKey, true);
     const ref = { channelId: (await repository.read()).channels[0].id, modelId: "multimedia" };
@@ -4336,8 +4369,8 @@ test("重启按两个在途批次的所属账号恢复轮询与取片", { skip }
       const userId = randomUUID();
       await pool.query("INSERT INTO suite_workbench.auth_users(id,username,password_hash,role) VALUES($1,$2,'unused','user')", [userId, username]);
       await runWithOwnerUserId(userId, async () => {
-        const channel: ModelChannelInput = { name: username, protocol: "openai-compatible", apiKey: "key-" + username,
-          baseUrl: "https://1.1.1.1", models: [{ id: "movie", capabilities: ["video"] }] };
+        const channel: ModelChannelInput = { name: username, apiKey: "key-" + username,
+          baseUrl: "https://1.1.1.1", models: [{ id: "movie", capability: "video", protocol: "openai-videos" }] };
         // Two simultaneous first writes must keep both channels.
         const replies = await Promise.all([channel, { ...channel, name: "备用" }].map(
           input => settings.saveChannel(input)));

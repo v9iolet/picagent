@@ -20,14 +20,13 @@ import { hookMediaStorage } from "./viral-hook-media-fixture.mjs";
 import { builtinHooks } from "@picagent/core/viral-video/hook-seeds";
 import { emptyProductCardFields } from "@picagent/shared/product-card";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
-import { defaultVideoOptions } from "@picagent/shared/model-settings";
 
 test("首页、商品库与创作栏入口共享工作台，模型与市场联动，草稿保留原图、引用和条数", async t => {
   const mini = "MiniMax-H3", seed = "Seedance";
   const reference = modelId => ({ channelId: "offline", modelId });
   let settings = { channels: [{ id: "offline", name: "离线", baseUrl: "http://127.0.0.1:1", apiKey: "fake",
-    protocol: "openai-compatible", models: [{ id: "vision", capabilities: ["vision"] }, { id: mini, capabilities: ["video"] },
-      { id: seed, capabilities: ["video"], videoOptions: { ...defaultVideoOptions(seed), durations: [5, 8], aspectRatios: ["1:1"] } }] }],
+    models: [{ id: "vision", capability: "vision", protocol: "openai-chat" }, { id: mini, capability: "video", protocol: "openai-videos" },
+      { id: seed, capability: "video", protocol: "openai-videos" }] }],
     preferences: { video: null, vision: reference("vision"), image: null } };
   const productCardRepository = new MemoryProductCardRepository();
   const id = randomUUID(), name = "随行水杯", now = new Date().toISOString();
@@ -251,9 +250,9 @@ test("首页、商品库与创作栏入口共享工作台，模型与市场联�
   await nav("/create/suite"); await tool();
   await btn("1080p").click();
   assert.equal(await btn("1080p").getAttribute("aria-pressed"), "true");
-  assert.equal(await page.getByLabel("平台与比例").innerText(), "淘宝主图视频 · 1:1");
+  assert.equal(await page.getByLabel("平台与比例").innerText(), "抖音 · 9:16");
   await page.getByText(/当前视频模型需要公网 HTTPS 直链/).waitFor();
-  assert.ok(await btn("生成 5 条爆款视频（8s）").isDisabled());
+  assert.ok(await btn("生成 5 条爆款视频（10s）").isDisabled());
   await nav("/settings"); await page.getByRole("tab", { name: "偏好设置" }).click(); await settingsSelect(mini);
   await nav("/create/suite"); await tool();
   await page.getByRole("checkbox", { name: "霸总反转", exact: true }).uncheck();
@@ -372,7 +371,7 @@ test("1440×900 爆款视频访客预览、登录认领、出镜达人、钩子�
     authService: roles.service, viralVideoRepository: new MemoryViralVideoRepository(), promptRepository: prompts,
     modelSettings: new ModelSettings({ read: async () => ({
       channels: [{ id: "offline", name: "离线", apiKey: "fixture", baseUrl: "https://offline.invalid",
-        protocol: "openai-compatible", models: [{ id: "vision", capabilities: ["vision"] }, { id: "MiniMax-H3", capabilities: ["video"] }] }],
+        models: [{ id: "vision", capability: "vision", protocol: "openai-chat" }, { id: "MiniMax-H3", capability: "video", protocol: "openai-videos" }] }],
       preferences: { vision: { channelId: "offline", modelId: "vision" }, video: { channelId: "offline", modelId: "MiniMax-H3" }, image: null },
     }) }),
     videoPollIntervalMs: 5, videoProvider: {

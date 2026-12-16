@@ -3,7 +3,7 @@ export const taskGenerationErrorMessages = {
   DELIVERY_EMPTY: "当前方案尚无可交付的图片版本",
   INVALID_EXPORT_OPTIONS: "导出规格或图片格式参数无效",
   TRANSLATE_ITEMS_REQUIRED: "请先识别或填写需要翻译的图片文字块",
-  TRANSLATE_LLM_NOT_CONFIGURED: "请前往配置 → 偏好设置，选择默认多模态模型",
+  TRANSLATE_LLM_NOT_CONFIGURED: "请前往配置 → 偏好设置，选择默认文本模型",
   CUSTOM_TASK_FIELDS_REQUIRED: "请填写任务标题和生图提示词",
   IMAGE_SIZE_UNSUPPORTED: "当前账号分组不支持该分辨率",
   IMAGE_MASK_UNSUPPORTED: "当前生图渠道不支持蒙版，请切换渠道后重试，或重新提交编辑",

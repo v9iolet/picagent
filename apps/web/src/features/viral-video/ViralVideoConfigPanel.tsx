@@ -9,7 +9,7 @@ import { Switch } from "../../components/shadcn/switch";
 import { Textarea } from "../../components/shadcn/textarea";
 import { VideoSelect } from "./VideoSelect";
 import { useState } from "react";
-import { defaultVideoOptions } from "@picagent/shared/model-settings";
+import { defaultVideoOptions, resolveModelSpec } from "@picagent/shared/model-settings";
 import {
   parseViralPlatformRatio,
   validateViralVideoForm,
@@ -59,8 +59,8 @@ export function ViralVideoConfigPanel({
   const ref = modelSettings?.preferences.video;
   const model = modelSettings?.channels
     .find((c) => c.id === ref?.channelId)
-    ?.models.find((m) => m.id === ref?.modelId);
-  const options = model ? model.videoOptions ?? defaultVideoOptions(model.id)
+    ?.models.find((m) => m.id === ref?.modelId && m.capability === "video");
+  const options = model ? resolveModelSpec(model.id, "video", model.protocol).videoOptions
     : { ...defaultVideoOptions(""), resolutions: ["720p", "1080p"] };
   const ratios = Object.entries(VIRAL_PLATFORM_RATIOS).filter(([key]) =>
     options.aspectRatios.includes(parseViralPlatformRatio(key)!.aspectRatio),

@@ -11,7 +11,6 @@ import { createSuiteStudioApp } from "@picagent/api/app";
 import { dataOf, type AppResponse } from "@picagent/core/api-response";
 import { loadServerConfig } from "@picagent/core/config";
 import { VideoProviderError } from "@picagent/core/providers/video-protocol";
-import { defaultVideoOptions } from "@picagent/shared/model-settings";
 import { ModelSettings, type ModelSettingsState } from "@picagent/core/model-settings";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 import { emptyProductCardFields } from "@picagent/shared/product-card";
@@ -36,9 +35,9 @@ function data<T>(response: AppResponse, status: number) {
   return dataOf(response) as T;
 }
 async function fixture(count = 1, publicMedia = false, timeout = 3000) {
-  const settings: ModelSettingsState = { channels: [{ id: "local", name: "离线", protocol: "openai-compatible", apiKey: "offline-secret",
-    baseUrl: "https://offline.invalid/v1", models: [{id: "vision", capabilities: ["vision"]}, {id: "minimax-h3", capabilities:["video"]},
-    {id: "seedance", capabilities:["video"]}] }], preferences: {vision: {channelId:"local",modelId:"vision"}, image:null,video:{channelId:"local",modelId:"minimax-h3"}} };
+  const settings: ModelSettingsState = { channels: [{ id: "local", name: "离线", apiKey: "offline-secret",
+    baseUrl: "https://offline.invalid/v1", models: [{id: "vision", capability: "vision", protocol: "openai-chat"}, {id: "minimax-h3", capability: "video", protocol: "openai-videos"},
+    {id: "seedance", capability: "video", protocol: "openai-videos"}] }], preferences: {vision: {channelId:"local",modelId:"vision"}, image:null,video:{channelId:"local",modelId:"minimax-h3"}} };
   const modelSettings = new ModelSettings({ async read() {return settings;}, async update() {throw Error();} });
   const promptRepository = new MemoryPromptRepository();
   for (const name of ["script-plan", "rule-demo"]) {
@@ -80,7 +79,7 @@ async function fixture(count = 1, publicMedia = false, timeout = 3000) {
   const app = createSuiteStudioApp(deps);
   const post = (patch = {}, headers = {}) => app.request("POST", path, {body:{...form,viralTypes:{demo:count},...patch},headers});
   const until = (id: string,status: string) => waitUntil(() => deps.pipelineRepository.getLatestRun(id), r => r?.status === status, 2500);
-  return {app,deps,repo,post,until,settings,controls,scripts,submits,queries};
+  return {app,deps,repo,post,until,settings,modelSettings,controls,scripts,submits,queries};
 }
 
 test("带视频的钩子逐条补齐编剧漏掉的引用，快照、版本和提交内容一致，手改重出只告警", async t => {
@@ -239,8 +238,6 @@ test("未配置模型、不支持的选项与公网直链门禁在编剧前返�
     const res = await f.post(body);
     assert.equal(res.status,status); assert.ok("error" in res.body); assert.equal(res.body.error.code,code);
   }
-  const h3 = f.settings.channels[0].models.find(m => m.id === "minimax-h3")!;
-  h3.videoOptions = { ...defaultVideoOptions(h3.id), durations: [5, 30] };
   await check({durationSeconds:30},400,"VIDEO_OPTIONS_UNSUPPORTED");
   await check({hookId:hook.id},400,"PUBLIC_MEDIA_URL_REQUIRED");
   await check({hookId:builtinHooks[0].id},400,"PUBLIC_MEDIA_URL_REQUIRED");
@@ -382,10 +379,13 @@ test("冻结商品卡与外部钩子，导出保留血缘并移除媒体签名",
   assert.equal((await f.post({hookId:hook.id})).status,400);
 });
 
-test("错误商品图清理已写对象，选项上限拒绝超量参考素材", async () => {
+test("错误商品图清理已写对象，选项上限拒绝超量参考素材", async t => {
   const f = await fixture();
-  const [video] = f.settings.channels[0].models.filter(m=>m.capabilities.includes("video"));
-  video.videoOptions = { ...defaultVideoOptions(video.id), maxReferenceImages: 1, maxReferenceVideos: 0 };
+  const video = await f.modelSettings.resolve("video");
+  assert.ok(video?.videoOptions);
+  video.videoOptions.maxReferenceImages = 1;
+  const resolve = f.modelSettings.resolve.bind(f.modelSettings);
+  t.mock.method(f.modelSettings, "resolve", async capability => capability === "video" ? video : resolve(capability));
   for (const body of [{ productImages:[form.productImages[0],"invalid"] }, {creatorId:creatorSeeds[0].id}]) {
     const res = await f.post(body);
     assert.ok("error" in res.body);

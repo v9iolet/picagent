@@ -13,7 +13,7 @@ import {
   type ApiTaskStatus,
 } from "../../api/client";
 import { SUPPORTED_OUTPUT_LANGUAGES, type ResolvedDeliverySlot } from "@picagent/shared/workbench-delivery";
-import { defaultImageOptions, type ModelSettingsView } from "@picagent/shared/model-settings";
+import { defaultImageOptions, resolveModelSpec, type ModelSettingsView } from "@picagent/shared/model-settings";
 import {
   SMART_SUITE_STRUCTURE_PRESET, SUITE_IMAGE_LIMITS,
   SUITE_CATEGORY_GROUPS,
@@ -112,8 +112,8 @@ export function currentImageOptions(settings: ModelSettingsView) {
   const pref = settings.preferences.image;
   const model = settings.channels
     .find((c) => c.id === pref?.channelId)
-    ?.models.find((m) => m.id === pref?.modelId && m.capabilities.includes("image"));
-  return model?.imageOptions ?? defaultImageOptions(model?.id ?? "");
+    ?.models.find((m) => m.id === pref?.modelId && m.capability === "image");
+  return model ? resolveModelSpec(model.id, "image", model.protocol).imageOptions : defaultImageOptions("");
 }
 export interface Pipeline {
   status:

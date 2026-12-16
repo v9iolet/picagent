@@ -58,7 +58,7 @@ test("redacts reflected Google keys and x-goog-api-key header values", async (t)
     "X-Goog-Api-Key": 'proxy-token"with-escaped-content',
   };
   t.mock.method(globalThis, "fetch", async () => Response.json(response, { status: 401 }));
-  const provider = new GptImageProvider("https://example.test/v1beta", "channel-key");
+  const provider = new GptImageProvider("https://example.test/v1beta", "channel-key", "gemini-generate-content");
   await assert.rejects(provider.edit({ ...request(requestId), model: "gemini-3-pro-image-preview", size: "1K" }), { message: "IMAGE_PROVIDER_FAILED" });
   const file = (await readdir("var/model-archives", { recursive: true })).find((file) => file.includes(requestId) && file.endsWith("_response.json"))!;
   const errorBody = JSON.parse(await readFile("var/model-archives/" + file, "utf8")).response.errorBody;
@@ -243,7 +243,7 @@ test("a temporary CDN failure retries only the same image GET", async (t) => {
 test("the provider deadline cancels the delay before a second GET", async (t) => {
   const fetcher = t.mock.method(globalThis, "fetch", async (_url, init: RequestInit) =>
     init.method === "POST" ? Response.json({ data: [{ url: signedUrl }] }) : new Response(null, { status: 503 }));
-  await assert.rejects(new GptImageProvider("https://example.test/v1", "channel-key", 25).edit(request(randomUUID())), {
+  await assert.rejects(new GptImageProvider("https://example.test/v1", "channel-key", "openai-images", 25).edit(request(randomUUID())), {
     message: "IMAGE_PROVIDER_TIMEOUT",
   });
   assert.equal(fetcher.mock.callCount(), 2);
@@ -260,7 +260,7 @@ test("a download that stalls is cancelled by the provider deadline and archived 
       signal.addEventListener("abort", () => reject(new Error("Download interrupted at " + signedUrl)), { once: true });
     });
   });
-  await assert.rejects(new GptImageProvider("https://example.test/v1", "channel-key", 25).edit(request(id)), { message: "IMAGE_PROVIDER_TIMEOUT" });
+  await assert.rejects(new GptImageProvider("https://example.test/v1", "channel-key", "openai-images", 25).edit(request(id)), { message: "IMAGE_PROVIDER_TIMEOUT" });
   const files = await readdir("var/model-archives", { recursive: true });
   const file = files.find((entry) => entry.includes(id) && entry.endsWith("_response.json"));
   assert.ok(file);

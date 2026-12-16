@@ -33,7 +33,7 @@ export function createPostgresStudio(pool: Pool, storage: StorageAdapter) {
   const resolveImageEditorProvider = async (reference?: { channelId: string; modelId: string }): Promise<ImageEditProvider | null> => {
     const selected = await modelSettings.resolve("image", reference);
     if (!selected) return null;
-    const imageProvider = new GptImageProvider(selected.baseUrl, selected.apiKey);
+    const imageProvider = new GptImageProvider(selected.baseUrl, selected.apiKey, selected.protocol);
     const imageOptions = selected.imageOptions ?? defaultImageOptions(selected.model);
     return {
       name: "openai-compatible-image",

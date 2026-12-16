@@ -6,12 +6,12 @@ import type { StudioDependencies } from "../app-dependencies.js";
 
 export function createModelResolvers(deps: Pick<StudioDependencies, "modelSettings" | "provider" | "llmClient">) {
   type Selection = { channelId: string; modelId: string };
-  const resolveModel = (capability: ModelCapability, selection?: Selection) => deps.modelSettings?.resolve(capability, selection);
+  const resolveModel = <Capability extends ModelCapability>(capability: Capability, selection?: Selection) => deps.modelSettings?.resolve(capability, selection);
   const useInjectedProvider = () => !deps.modelSettings || getCurrentActor().kind === "offline_test";
   const resolveImage = async (selection?: Selection) => {
     const selected = await resolveModel("image", selection);
     return {
-      provider: selected ? new GptImageProvider(selected.baseUrl, selected.apiKey) : useInjectedProvider() ? deps.provider : undefined,
+      provider: selected ? new GptImageProvider(selected.baseUrl, selected.apiKey, selected.protocol) : useInjectedProvider() ? deps.provider : undefined,
       model: selected?.model ?? "gpt-image-2",
       channel: selected?.source,
       imageOptions: selected?.imageOptions ?? defaultImageOptions(selected?.model ?? "gpt-image-2"),

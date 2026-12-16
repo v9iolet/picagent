@@ -1,6 +1,6 @@
 import type { AplusImageVersionMetadata, AplusModuleCode, AplusTaskMetadata, DetailSizePresets } from "@picagent/shared/aplus";
 import type { ListingConfigInput } from "@picagent/shared/listing-config";
-import type { ImageQuality, ModelChannelSnapshot, VideoOptions } from "@picagent/shared/model-settings";
+import type { ImageQuality, ModelChannelSnapshot, VideoOptions, VideoProtocol } from "@picagent/shared/model-settings";
 import type {
   ProductCard,
   ProductCardFields,
@@ -193,6 +193,7 @@ export interface ImageEditRequest {
 
 export interface ImageEditResult { bytes: Buffer; mimeType: string }
 export interface VideoChannel {
+  protocol: VideoProtocol;
   baseUrl: string;
   apiKey: string;
   model: string;

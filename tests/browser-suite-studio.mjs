@@ -190,18 +190,15 @@ async function offlineStudio(structureTemplate = "general-structure-plan-groups.
         id: "demo",
         name: "离线测试",
         baseUrl: "https://example.invalid/v1",
-        protocol: "openai-compatible",
         hasApiKey: true,
         models: [
-          {
-            id: "offline-image",
-            capabilities: ["image", "vision", "video"],
-            imageOptions: { sizes: ["1K", "4K"], aspectRatios: ["1:1", "3:2"], sizeMode: "tier" },
-          },
+          { id: "gpt-image-2", capability: "image", protocol: "openai-images" },
+          { id: "gpt-image-2", capability: "vision", protocol: "openai-chat" },
+          { id: "gpt-image-2", capability: "video", protocol: "openai-videos" },
         ],
       },
     ],
-    preferences: { image: { channelId: "demo", modelId: "offline-image" }, vision: null, video: null },
+    preferences: { image: { channelId: "demo", modelId: "gpt-image-2" }, vision: null, video: null },
   };
   const calls = [];
   const vite = await createServer({
@@ -291,7 +288,7 @@ test("配置读取失败可重试，创作页切换复用平台与模型设置�
   }
 });
 
-test("渠道弹窗可滚动到底部选择视频规格，新增渠道也能通过子弹窗添加模型", async t => {
+test("渠道弹窗隐藏规格，新增渠道可通过子弹窗添加模型", async t => {
   const fixture = await offlineStudio();
   t.after(fixture.close);
   const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
@@ -301,29 +298,20 @@ test("渠道弹窗可滚动到底部选择视频规格，新增渠道也能通�
   await page.goto(fixture.url + "settings");
 
   async function checkVideoOptions(dialog) {
-    const { width, height } = page.viewportSize();
+    const { height } = page.viewportSize();
     const save = dialog.getByRole("button", { name: "保存渠道" });
     const box = await save.boundingBox();
     assert.ok(box.y >= 0 && box.y + box.height <= height, "保存渠道应在视口内");
 
-    // 点击会自动滚动到目标，先验证仅靠滚轮就能看到并操作最后一个下拉框。
-    const requirement = dialog.getByRole("combobox", { name: "公网直链要求" });
-    await page.mouse.move(width / 2, height / 2);
-    await page.mouse.wheel(0, 2000);
-    await page.waitForFunction(el => {
-      const rect = el.getBoundingClientRect();
-      return el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
-    }, await requirement.elementHandle());
-    await selectSetting(page, "公网直链要求", "仅参考视频需公网 HTTPS");
-    assert.equal(await requirement.innerText(), "仅参考视频需公网 HTTPS");
-    assert.equal((await save.boundingBox()).y, box.y, "滚动表单时保存按钮应保持原位");
+    assert.equal(await dialog.getByRole("group", { name: "视频规格能力" }).count(), 0);
+    assert.equal(await dialog.getByRole("group", { name: "生图尺寸能力" }).count(), 0);
+    assert.ok(await dialog.getByRole("checkbox", { name: "视频" }).isChecked());
     await dialog.getByRole("button", { name: "取消" }).click();
   }
 
   for (const [width, height] of [[1440, 900], [1280, 720]]) {
     await page.setViewportSize({ width, height });
     await page.getByRole("button", { name: "编辑 离线测试" }).click();
-    await selectSetting(page, "协议", "OpenAI 兼容");
     await checkVideoOptions(page.getByRole("dialog", { name: "编辑渠道" }));
   }
 
@@ -338,7 +326,7 @@ test("渠道弹窗可滚动到底部选择视频规格，新增渠道也能通�
   await checkVideoOptions(create);
 });
 
-test("视频规格能力按模型填充，支持保存修改与取消视频能力", async (t) => {
+test("渠道按单能力保存模型协议，取消视频能力不影响同名的其他行", async (t) => {
   const fixture = await offlineStudio();
   t.after(fixture.close);
   const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
@@ -348,32 +336,20 @@ test("视频规格能力按模型填充，支持保存修改与取消视频能�
   const edit = page.getByRole("button", { name: "编辑 离线测试" });
   const save = page.getByRole("button", { name: "保存渠道" });
   const capability = page.getByRole("checkbox", { name: "视频", exact: true });
-  const group = page.getByRole("group", { name: "视频规格能力" });
+  const savedModels = () => fixture.calls.filter(call => call.method === "PUT").at(-1).body.models;
   await edit.click();
-  await capability.uncheck();
-  await capability.check();
-  assert.equal(await group.getByLabel(/支持的时长/).inputValue(), "5, 8, 10, 15");
-  await group.getByLabel(/支持的时长/).fill("6, 12");
-  await group.getByLabel(/视频分辨率/).fill("480P");
-  await group.getByLabel(/画面比例/).fill("3:4");
-  await group.getByLabel("参考图上限").fill("2");
-  await group.getByLabel("参考视频上限").fill("1");
-  await group.getByRole("switch", { name: "支持音轨开关" }).click();
-  assert.equal(await group.getByRole("switch", { name: "支持音轨开关" }).isChecked(), false);
-  await group.getByLabel("公网直链要求").click();
-  await page.getByRole("option", { name: "仅参考视频需公网 HTTPS", exact: true }).click();
-  await save.click();
-  await group.waitFor({ state: "hidden" });
-  const savedModel = () => fixture.calls.filter(call => call.method === "PUT").at(-1).body.models[0];
-  assert.deepEqual(savedModel().videoOptions, { durations: [6, 12], resolutions: ["480P"], aspectRatios: ["3:4"],
-    maxReferenceImages: 2, maxReferenceVideos: 1, supportsAudioToggle: false, requiresPublicMediaUrl: "videos_only" });
-  await edit.click();
-  assert.equal(await group.getByLabel(/支持的时长/).inputValue(), "6, 12");
-  await group.getByLabel(/支持的时长/).fill("");
   await capability.uncheck();
   await save.click();
   await save.waitFor({ state: "hidden" });
-  assert.equal(savedModel().videoOptions, undefined);
+  assert.deepEqual(savedModels(), [
+    { id: "gpt-image-2", capability: "image", protocol: "openai-images" },
+    { id: "gpt-image-2", capability: "vision", protocol: "openai-chat" },
+  ]);
+  await edit.click();
+  await capability.check();
+  await save.click();
+  await save.waitFor({ state: "hidden" });
+  assert.deepEqual(savedModels().at(-1), { id: "gpt-image-2", capability: "video", protocol: "openai-videos" });
 });
 
 test("1440×900 卖点版式真图、筛选、比例预览、排序及智能模式应用", async t => {
@@ -577,6 +553,7 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   await suiteSetting(page, "分辨率").click();
   assert.deepEqual(await page.getByRole("option").allTextContents(), [
     "1K",
+    "2K",
     "4K",
   ]);
   await page.getByRole("option", { name: "4K", exact: true }).click();
@@ -700,7 +677,7 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   await first.getByRole("button", { name: "重绘", exact: true }).click();
   const redrawDialog = page.getByRole("dialog", { name: "重绘图片" });
   const resolution = redrawDialog.getByLabel("输出分辨率");
-  assert.deepEqual(await resolution.locator("option").allTextContents(), ["原分辨率", "1K", "4K"]);
+  assert.deepEqual(await resolution.locator("option").allTextContents(), ["原分辨率", "1K", "2K", "4K"]);
   await resolution.selectOption("4K");
   await redrawDialog.getByRole("button", { name: "沿当前图微调" }).click();
   await redrawDialog.getByRole("button", { name: "提升质感" }).click();
@@ -788,21 +765,7 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   await page.getByRole("button", { name: "编辑 离线测试", exact: true }).click();
   const channelDialog = page.getByRole("dialog", { name: "编辑渠道" });
   await channelDialog.waitFor({ state: "visible" });
-  const sizeModeTipBtn = channelDialog.getByRole("button", { name: "尺寸换算说明" });
-  await sizeModeTipBtn.click();
-  const sizeModeTip = page.locator("#" + await sizeModeTipBtn.getAttribute("aria-controls"));
-  await sizeModeTip.waitFor({ state: "visible" });
-  const tipBox = await sizeModeTip.boundingBox();
-  assert.ok(tipBox && tipBox.width > 100 && tipBox.height > 20, "InfoTip inside channel dialog must have non-zero visible geometry");
-  const topHitInsideTip = await sizeModeTip.evaluate((el) => {
-    const r = el.getBoundingClientRect();
-    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-    return Boolean(hit && el.contains(hit));
-  });
-  assert.equal(topHitInsideTip, true, "InfoTip inside channel dialog must not be occluded by #top-layer");
-  await page.keyboard.press("Escape");
-  await sizeModeTip.waitFor({ state: "hidden" });
-  assert.equal(await channelDialog.isVisible(), true, "First Escape inside channel dialog must close only InfoTip, keeping channel dialog open");
+  assert.equal(await channelDialog.getByRole("button", { name: "尺寸换算说明" }).count(), 0);
   assert.ok(await channelDialog.getByRole("checkbox", { name: "视频" }).isChecked());
   await page.getByLabel("生图", { exact: true }).uncheck();
   assert.equal(await channelDialog.getByRole("group", { name: "生图尺寸能力" }).count(), 0);
@@ -818,11 +781,11 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   await page.getByRole("tab", { name: "偏好设置" }).click();
   const video = page.getByRole("combobox", { name: "默认视频模型" });
   await video.click();
-  await page.getByRole("option", { name: "离线测试 · offline-image", exact: true }).click();
+  await page.getByRole("option", { name: "离线测试 · gpt-image-2", exact: true }).click();
   await page.getByRole("button", { name: "保存偏好" }).click();
   await page.getByText("偏好设置已保存", { exact: true }).first().waitFor();
   assert.deepEqual(fixture.calls.find((x) => x.method === "PATCH" && x.path.endsWith("/preferences")).body, {
-    video: { channelId: "demo", modelId: "offline-image" },
+    video: { channelId: "demo", modelId: "gpt-image-2" },
   });
 });
 

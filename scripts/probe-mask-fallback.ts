@@ -118,7 +118,7 @@ async function main() {
     if (output) await appendFile(join(output, "results.jsonl"), `${line}\n`);
     console.log(line);
   };
-  const upstream = live ? new GptImageProvider(selected.baseUrl, selected.apiKey) : null;
+  const upstream = live ? new GptImageProvider(selected.baseUrl, selected.apiKey, selected.protocol) : null;
   await record({ event: "run", mode: live ? "live" : "dry-run", startedAt: new Date().toISOString(), endpoint: ENDPOINT, model: MODEL,
     channelId: selected.source.channelId, channelName: CHANNEL, maxRequests: TOOLS.length, quality: options.quality ?? "high",
     referenceSha256: createHash("sha256").update(referenceBytes).digest("hex"), baselineRect: BASELINE_RECT });

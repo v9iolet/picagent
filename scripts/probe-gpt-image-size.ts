@@ -51,13 +51,13 @@ async function main() {
     await pool.end();
   }
   const preferred = state.preferences.image;
-  const channel = state.channels.find((item) => item.id === preferred?.channelId && item.protocol === "openai-compatible");
+  const channel = state.channels.find((item) => item.id === preferred?.channelId);
   if (!channel) throw new Error("DEFAULT_IMAGE_CHANNEL_UNAVAILABLE");
   const selected = await new ModelSettings({
     read: async () => state,
     update: async () => { throw new Error("READ_ONLY_PROBE"); },
   }).resolve("image");
-  if (!selected) throw new Error("DEFAULT_IMAGE_MODEL_UNAVAILABLE");
+  if (selected?.protocol !== "openai-images") throw new Error("DEFAULT_IMAGE_MODEL_UNAVAILABLE");
   const base = new URL(selected.baseUrl);
   if (base.username || base.password || base.search || base.hash) throw new Error("UNSAFE_CHANNEL_URL");
   const endpoint = new URL("images/edits", base.href.replace(/\/?$/, "/"));
@@ -73,7 +73,7 @@ async function main() {
   const header = { type: "probe", startedAt: new Date().toISOString(), model: selected.model,
     channelId: channel.id, channelName: redact(channel.name), endpoint: endpoint.href,
     quality: "medium", n: 1, responseFormat: "b64_json", prompt: PROMPT,
-    caseSet, storedImageOptions: channel.models.find((model) => model.id === selected.model)?.imageOptions ?? null,
+    caseSet, imageOptions: selected.imageOptions,
     maxRequests: cases.length, dryRun };
   console.log(JSON.stringify(header));
   if (dryRun) {

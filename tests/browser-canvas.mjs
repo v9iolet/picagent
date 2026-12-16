@@ -204,8 +204,8 @@ test("生图画布：新建、上传、绑定、选择 2K 后用选定尺寸出�
 
   const size = page.getByRole("combobox", { name: /^分辨率/ });
   const ratio = page.getByRole("combobox", { name: /^比例/ });
-  assert.deepEqual(await size.locator("option:not([disabled])").allTextContents(), ["1K", "2K"]);
-  assert.deepEqual(await ratio.locator("option:not([disabled])").allTextContents(), ["1:1", "3:2"]);
+  assert.deepEqual(await size.locator("option:not([disabled])").allTextContents(), ["1K", "2K", "4K"]);
+  assert.deepEqual(await ratio.locator("option:not([disabled])").allTextContents(), ["1:1", "2:3", "3:2", "3:4", "4:3", "16:9", "9:16"]);
   await ratio.selectOption("3:2");
   await card.getByText("3:2", { exact: true }).waitFor();
   await size.selectOption("2K");
@@ -257,7 +257,7 @@ test("默认生图模型：套图配置、新建任务与检查器可选七种�
   const { page, url } = await offlineCanvas(t);
   const modelId = "gpt-image-2.5-flare-special";
   await page.route("**/api/model-settings", route => route.fulfill({ json: { data: {
-    channels: [{ id: "offline", models: [{ id: modelId, capabilities: ["image"] }] }],
+    channels: [{ id: "offline", models: [{ id: modelId, capability: "image", protocol: "openai-images" }] }],
     preferences: { image: { channelId: "offline", modelId }, vision: null, video: null },
   } } }));
   const ratios = ["1:1", "2:3", "3:2", "3:4", "4:3", "16:9", "9:16"];

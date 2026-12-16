@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation } from "@tanstack/react-query";
 import { X } from "lucide-react";
-import { MODEL_CAPABILITIES, capabilityLabels, type ModelChannel, type ModelChannelInput, type ModelPreferences, type ModelSettingsView } from "@picagent/shared/model-settings";
+import { MODEL_CAPABILITIES, capabilityLabels, inferModelProtocol, type ModelChannel, type ModelChannelInput, type ModelPreferences, type ModelSettingsView } from "@picagent/shared/model-settings";
 import { modelChannelSchema, modelPreferencesSchema } from "@picagent/shared/model-settings-schemas";
 import { modelSettingsApi } from "../api/model-settings";
 import { AppShell } from "../components/AppShell";
@@ -39,11 +39,12 @@ function ChannelDialog({ channel, close, saved }: { channel: ModelChannel | null
     });
   const form = useZodForm(z.preprocess((input: ModelChannelInput) => input, schema), {
     mode: "onTouched",
-    defaultValues: { name: channel?.name ?? "", baseUrl: channel?.baseUrl ?? "", protocol: "openai-compatible", apiKey: "", models: channel?.models ?? [] },
+    defaultValues: { name: channel?.name ?? "", baseUrl: channel?.baseUrl ?? "", apiKey: "", models: channel?.models ?? [] },
     messages: { apiKey: "新增渠道或变更接口地址时需填写有效的 API Key，请使用可打印的英文字符且不含空格" },
   });
   const save = useMutation({ gcTime: 0, mutationFn: (input: ModelChannelInput) => modelSettingsApi.saveChannel(input, channel?.id), onSuccess: saved });
   const models = form.watch("models");
+  const modelIds = [...new Set(models.map(model => model.id))];
   const { errors } = form.formState;
   const setModels = (next: ModelChannelInput["models"]) => form.setValue("models", next, { shouldDirty: true, shouldValidate: !!errors.models });
   return <Dialog open onOpenChange={open => { if (!open && !save.isPending) close(); }}>
@@ -54,13 +55,7 @@ function ChannelDialog({ channel, close, saved }: { channel: ModelChannel | null
       </header>
       <form className="flex min-h-0 flex-col gap-4" noValidate onSubmit={form.handleSubmit(data => save.mutate(data))}>
         <div className="grid min-h-0 grid-cols-1 gap-4 overflow-auto p-1">
-          <div className="grid grid-cols-[2fr_1fr] items-start gap-3">
-            <Field label="渠道名称" error={errors.name?.message}><Input {...form.register("name")} placeholder="例如：团队生图网关" /></Field>
-            <div className="grid gap-1.5">
-              <span className="text-sm font-medium">协议</span>
-              <Choice label="协议" options={[["openai-compatible", "OpenAI 兼容"]]} value={form.watch("protocol")} onChange={value => form.setValue("protocol", value)} />
-            </div>
-          </div>
+          <Field label="渠道名称" error={errors.name?.message}><Input {...form.register("name")} placeholder="例如：团队生图网关" /></Field>
           <Field label="接口地址" error={errors.baseUrl?.message}>
             <Input {...form.register("baseUrl")} type="url" placeholder="https://api.example.com/v1" />
           </Field>
@@ -74,9 +69,11 @@ function ChannelDialog({ channel, close, saved }: { channel: ModelChannel | null
           </div>
           {!!models.length && <span className="text-xs text-muted-foreground">每个模型至少选择一种能力。</span>}
           {errors.models?.message && <p role="alert" className="text-destructive">{errors.models.message}</p>}
-          {models.map((model, index) => <ModelOptions key={model.id} model={model} errors={errors.models?.[index]}
-            remove={() => setModels(models.filter(item => item.id !== model.id))}
-            update={next => setModels(models.map(item => item.id === next.id ? next : item))} />)}
+          {modelIds.map(id => <ModelOptions key={id} id={id} models={models.filter(item => item.id === id)}
+            remove={() => setModels(models.filter(item => item.id !== id))}
+            toggle={(capability, checked) => setModels(checked
+              ? [...models, { id, capability, protocol: inferModelProtocol(id, capability, form.getValues("baseUrl")) }]
+              : models.filter(item => item.id !== id || item.capability !== capability))} />)}
         </div>
         {save.error && <p role="alert" className="text-destructive">{save.error.message}</p>}
         <DialogFooter>
@@ -84,10 +81,10 @@ function ChannelDialog({ channel, close, saved }: { channel: ModelChannel | null
           <Button disabled={save.isPending}>{save.isPending ? "保存中…" : "保存渠道"}</Button>
         </DialogFooter>
       </form>
-      {picker && <ChannelModelPicker existing={models.map(model => model.id)}
+      {picker && <ChannelModelPicker existing={modelIds}
         connection={{ baseUrl: form.getValues("baseUrl"), apiKey: form.getValues("apiKey"), channelId: channel?.id }}
         close={() => setPicker(false)} add={ids => {
-          setModels([...models, ...ids.map(id => ({ id, capabilities: [] }))]);
+          setModels([...models, ...ids.map(id => ({ id, capability: "vision" as const, protocol: inferModelProtocol(id, "vision", form.getValues("baseUrl")) }))]);
           setPicker(false);
         }} />}
     </DialogContent>
@@ -108,7 +105,7 @@ function Preferences({ settings, saved }: { settings: ModelSettingsView; saved(s
       {MODEL_CAPABILITIES.map(capability => {
         const label = "默认" + capabilityLabels[capability] + "模型";
         const current = form.watch(capability);
-        const choices = settings.channels.flatMap(channel => channel.models.filter(model => model.capabilities.includes(capability))
+        const choices = settings.channels.flatMap(channel => channel.models.filter(model => model.capability === capability)
           .map(model => ({ ref: { channelId: channel.id, modelId: model.id }, text: channel.name + " · " + model.id })));
         const index = choices.findIndex(({ ref }) => ref.channelId === current?.channelId && ref.modelId === current.modelId);
         return <div key={capability} className="grid grid-cols-2 items-center gap-8">
@@ -167,7 +164,7 @@ export function ModelSettingsPage({ preferences }: { preferences: boolean }) {
                     <h3 className="text-base">{channel.name}</h3>
                     <p className="text-muted-foreground">{channel.baseUrl}</p>
                     <div className="flex flex-wrap gap-2">
-                      <Badge variant="secondary">OpenAI 兼容</Badge><Badge variant="outline">{channel.models.length} 个模型</Badge>
+                      <Badge variant="outline">{new Set(channel.models.map(model => model.id)).size} 个模型</Badge>
                       <Badge variant={channel.hasApiKey ? "success" : "warning"}>API Key {channel.hasApiKey ? "已配置" : "未配置"}</Badge>
                     </div>
                   </div>

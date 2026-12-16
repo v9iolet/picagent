@@ -1,6 +1,6 @@
 export const replicaErrorMessages = {
   REPLICA_OUTPUT_INVALID: "复刻视觉分析输出不符合契约",
-  REPLICA_LLM_NOT_SUPPORTED: "当前多模态模型客户端不支持爆品图复刻分析",
+  REPLICA_LLM_NOT_SUPPORTED: "当前文本模型客户端不支持爆品图复刻分析",
   REPLICA_REFERENCES_REQUIRED: "请至少上传 1 张参考图",
   REPLICA_TOO_MANY_REFERENCES: "最多上传 6 张参考图",
   REPLICA_REMARK_TOO_LONG: "单张参考要求不能超过 200 字",
