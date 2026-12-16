@@ -13,7 +13,8 @@ import { ModelSettings } from "@picagent/core/model-settings";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { MemoryProductCardRepository } from "@picagent/core/repositories/memory-product-card-repository";
 import { MemoryPromptRepository } from "@picagent/core/repositories/memory-prompt-repository";
-import { hookMediaStorage } from "./viral-hook-media-fixture.mjs";
+import { MemoryStorage } from "@picagent/core/storage/memory-storage";
+import { mockMixkitMedia } from "./viral-hook-media-fixture.mjs";
 import { emptyProductCardFields } from "@picagent/shared/product-card";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 import { readZipEntries } from "@picagent/core/zip";
@@ -87,7 +88,7 @@ test("从商品卡到爆款视频成片、改词对比、下载与删除批次",
     productCardRepository,
     promptRepository: prompts,
     viralVideoRepository: new MemoryViralVideoRepository(),
-    storage: await hookMediaStorage(clip, true),
+    storage: new MemoryStorage(),
     provider: {
       async edit() {
         imageCalls++;
@@ -210,6 +211,7 @@ test("从商品卡到爆款视频成片、改词对比、下载与删除批次",
   page.on("pageerror", (e) => errors.push(e.message));
   const tab = (name, scope = page) => scope.getByRole("tab", { name, exact: true });
   const btn = (name, scope = page) => scope.getByRole("button", { name, exact: true });
+  await mockMixkitMedia(page, clip);
   await page.goto(origin + "/products");
   await page
     .locator('[data-product-card-id="' + id + '"]')
@@ -253,7 +255,7 @@ test("从商品卡到爆款视频成片、改词对比、下载与删除批次",
   assert.equal(submittedVideos.length, 2);
   for (const urls of submittedVideos) {
     assert.equal(urls.length, 1);
-    assert.match(decodeURIComponent(urls[0]), /^https:\/\/public-storage\.test\/media\/viral-hooks\/[\da-f-]+\/video\.mp4$/);
+    assert.equal(urls[0], "https://assets.mixkit.co/videos/5096/5096-720.mp4");
   }
   await page.getByText(/生成失败 · 参考素材格式错误/).waitFor();
   const modal = page.getByRole("dialog", { name: "视频预览与改词" });

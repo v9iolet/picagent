@@ -60,8 +60,7 @@ export async function exerciseStudioIsolation(pool?: Pool) {
     },
     async update() { throw new Error("测试不应修改渠道"); },
   });
-  // Built-in hooks now require signed media URLs, even on the offline video provider.
-  const storage = new MemoryStorage(true);
+  const storage = new MemoryStorage();
   const png = await sharp({ create: { width: 256, height: 256, channels: 3, background: "blue" } }).png().toBuffer();
   const image = { bytes: png, width: 256, height: 256, mimeType: "image/png" };
   const calls: Array<string | null> = [];

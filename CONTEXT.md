@@ -400,7 +400,7 @@ A+ 结果卡使用图片编辑器的「商品还原」和「编辑文字」，�
 
 用于吸引前 3 秒注意力的可复用开场短视频及其镜头手法说明，维护在爆款视频右侧「开头钩子库」中。每次提交最多选中 1 条，由本批次全部视频共享，同时作为视觉参考视频与开场手法指令注入生成流程。
 
-内置钩子为审核通过的 4–6 秒竖屏样片，视频和封面存放在自管 MinIO，来源记为 `upload`。个人上传仍允许 2–15 秒。标注包括手法标签（`techniques`）、适用品类（`productCategories`）、所需商品特征（`requiredFeatures`）、市场（`markets`）、语言（`languages`）、口播模式（`speechMode`）、画面比例（`aspectRatio`）、适用爆款类型（`compatibleTypes`）和揭晓时刻（`revealAtMs`，单位毫秒）。语言留空表示未标注，是否有口播看口播模式。
+内置库保留 18 条 Mixkit 钩子，视频和封面使用外链，来源记为 `external_url`。自产钩子待后续重新生成。个人上传允许 2–15 秒。标注包括手法标签（`techniques`）、适用品类（`productCategories`）、所需商品特征（`requiredFeatures`）、市场（`markets`）、语言（`languages`）、口播模式（`speechMode`）、画面比例（`aspectRatio`）、适用爆款类型（`compatibleTypes`）和揭晓时刻（`revealAtMs`，单位毫秒）。语言留空表示未标注，是否有口播看口播模式。
 
 工作台的开头钩子库默认展示全部钩子，只按分类筛选。切换视频语言或选择纯音乐无口播时，列表和已引用的钩子保持不变。
 
