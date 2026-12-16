@@ -288,7 +288,7 @@ test("配置读取失败可重试，创作页切换复用平台与模型设置�
   }
 });
 
-test("渠道弹窗隐藏规格，新增渠道可通过子弹窗添加模型", async t => {
+test("渠道弹窗手动添加按模型预填，单行切换协议和能力，两种桌面尺寸均隐藏规格", async t => {
   const fixture = await offlineStudio();
   t.after(fixture.close);
   const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
@@ -297,48 +297,76 @@ test("渠道弹窗隐藏规格，新增渠道可通过子弹窗添加模型", as
   page.setDefaultTimeout(5000);
   await page.goto(fixture.url + "settings");
 
-  async function checkVideoOptions(dialog) {
-    const { height } = page.viewportSize();
-    const save = dialog.getByRole("button", { name: "保存渠道" });
-    const box = await save.boundingBox();
-    assert.ok(box.y >= 0 && box.y + box.height <= height, "保存渠道应在视口内");
-
-    assert.equal(await dialog.getByRole("group", { name: "视频规格能力" }).count(), 0);
-    assert.equal(await dialog.getByRole("group", { name: "生图尺寸能力" }).count(), 0);
-    assert.ok(await dialog.getByRole("checkbox", { name: "视频" }).isChecked());
-    await dialog.getByRole("button", { name: "取消" }).click();
-  }
-
-  for (const [width, height] of [[1440, 900], [1280, 720]]) {
-    await page.setViewportSize({ width, height });
-    await page.getByRole("button", { name: "编辑 离线测试" }).click();
-    await checkVideoOptions(page.getByRole("dialog", { name: "编辑渠道" }));
-  }
-
   await page.getByRole("button", { name: "新增渠道" }).click();
   const create = page.getByRole("dialog", { name: "新增渠道" });
+  await create.getByLabel("渠道名称").fill("示例渠道");
+  await create.getByLabel("接口地址").fill("https://example.invalid/v1");
   await create.getByRole("button", { name: "添加模型" }).click();
   const picker = page.getByRole("dialog", { name: "选择渠道模型" });
-  await picker.getByLabel("模型 ID").fill("video-model");
-  await picker.getByRole("button", { name: "添加", exact: true }).click();
+  const longId = "doubao-seedance-2-0-fast-260128-preview";
+  const expected = [
+    [longId, "视频", "OpenAI Videos"], ["gpt-image-2", "生图", "OpenAI Images"],
+    ["claude-sonnet-5", "文本", "Anthropic Messages"], ["gemini-3-pro-image", "生图", "Gemini generateContent"],
+    ["custom-model", "文本", "OpenAI Chat"],
+  ];
+  for (const [id] of expected) {
+    await picker.getByLabel("模型 ID").fill(id);
+    await picker.getByRole("button", { name: "添加", exact: true }).click();
+  }
   await picker.getByRole("button", { name: "确定" }).click();
-  await create.getByRole("checkbox", { name: "视频" }).check();
-  await checkVideoOptions(create);
+  const row = (id, capability) => create.getByRole("group", { name: `${id} · ${capability}`, exact: true });
+  for (const [id, capability, protocol] of expected) {
+    const model = row(id, capability);
+    assert.ok(await model.getByRole("radio", { name: capability }).isChecked());
+    assert.equal(await model.getByRole("combobox").textContent(), protocol);
+  }
+  assert.equal(await create.getByText(/规格能力|尺寸能力|参考图上限|画面比例|支持的时长|分辨率/).count(), 0);
+  const video = row(longId, "视频");
+  for (const [width, height] of [[1440, 900], [1280, 720]]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const box = await create.getByRole("button", { name: "保存渠道" }).boundingBox();
+    assert.ok(box.y >= 0 && box.y + box.height <= height, "保存渠道应在视口内");
+    assert.ok(await video.getByTitle(longId).evaluate(node => node.scrollWidth > node.clientWidth));
+    assert.ok(await video.evaluate(node => node.scrollWidth <= node.clientWidth && node.clientHeight < 70));
+    await page.screenshot({ path: `tests/browser/suite-studio-channel-${width}x${height}.png` });
+  }
+  await video.getByRole("combobox").click();
+  const options = page.getByRole("option");
+  assert.deepEqual(await options.allTextContents(), ["OpenAI Videos", "Grok Videos（未接通）", "火山方舟（未接通）"]);
+  for (const option of [options.nth(1), options.nth(2)]) assert.ok(await option.isDisabled());
+  await page.keyboard.press("Escape");
+  const image = row("gpt-image-2", "生图");
+  await image.getByRole("combobox").click();
+  assert.deepEqual(await options.allTextContents(), ["Gemini generateContent", "OpenAI Images", "DashScope Images", "异步生图任务"]);
+  await page.getByRole("option", { name: "异步生图任务" }).click();
+  await image.getByRole("radio", { name: "文本" }).check();
+  const text = row("gpt-image-2", "文本");
+  assert.equal(await text.getByRole("combobox").textContent(), "OpenAI Responses");
+  await text.getByRole("combobox").click();
+  assert.deepEqual(await options.allTextContents(), ["OpenAI Chat", "OpenAI Responses", "Anthropic Messages", "Gemini generateContent"]);
+  await page.keyboard.press("Escape");
+  await create.getByLabel("接口地址").fill("https://dashscope.aliyuncs.com/v1");
+  await text.getByRole("radio", { name: "生图" }).check();
+  assert.equal(await image.getByRole("combobox").textContent(), "DashScope Images");
 });
 
-test("渠道按单能力保存模型协议，取消视频能力不影响同名的其他行", async (t) => {
+test("渠道按能力增删同名行，拉取预填、搜索和修改协议后保存往返不丢配置", async (t) => {
   const fixture = await offlineStudio();
   t.after(fixture.close);
   const browser = await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
   t.after(() => browser.close());
   const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
   await page.goto(fixture.url + "settings");
   const edit = page.getByRole("button", { name: "编辑 离线测试" });
   const save = page.getByRole("button", { name: "保存渠道" });
-  const capability = page.getByRole("checkbox", { name: "视频", exact: true });
+  const row = name => page.getByRole("group", { name, exact: true });
+  const video = row("gpt-image-2 · 视频");
   const savedModels = () => fixture.calls.filter(call => call.method === "PUT").at(-1).body.models;
   await edit.click();
-  await capability.uncheck();
+  assert.ok(await video.getByRole("radio", { name: "文本" }).isDisabled());
+  await video.getByRole("button", { name: "移除" }).click();
   await save.click();
   await save.waitFor({ state: "hidden" });
   assert.deepEqual(savedModels(), [
@@ -346,10 +374,45 @@ test("渠道按单能力保存模型协议，取消视频能力不影响同名�
     { id: "gpt-image-2", capability: "vision", protocol: "openai-chat" },
   ]);
   await edit.click();
-  await capability.check();
+  const add = page.getByRole("button", { name: "添加模型" });
+  const picker = page.getByRole("dialog", { name: "选择渠道模型" });
+  await add.click();
+  await picker.getByRole("tab", { name: /已有的模型/ }).click();
+  await picker.getByRole("checkbox", { name: "gpt-image-2" }).check();
+  await picker.getByRole("button", { name: "确定" }).click();
+  assert.equal(await video.getByRole("combobox").textContent(), "OpenAI Videos");
+  await page.route("**/api/model-settings/models", route => route.fulfill({ json: { data: {
+    modelIds: ["gpt-image-2", "qwen-image-2.1", "MiniMax-H3", "gemini-3-pro", "codex-mini", "unknown"],
+  } } }));
+  await add.click();
+  await picker.getByRole("tab", { name: /已有的模型/ }).click();
+  assert.ok(await picker.getByRole("checkbox", { name: "gpt-image-2" }).isDisabled());
+  await picker.getByRole("button", { name: "拉取模型列表" }).click();
+  await picker.getByRole("button", { name: "全选当前列表" }).click();
+  await picker.getByRole("button", { name: "确定" }).click();
+  const search = page.getByRole("searchbox", { name: "搜索渠道模型" });
+  await search.fill("QWEN");
+  assert.equal(await page.getByRole("combobox").count(), 1);
+  const protocol = row("qwen-image-2.1 · 生图").getByRole("combobox");
+  assert.equal(await protocol.textContent(), "DashScope Images");
+  await protocol.click();
+  await page.getByRole("option", { name: "异步生图任务" }).click();
   await save.click();
   await save.waitFor({ state: "hidden" });
-  assert.deepEqual(savedModels().at(-1), { id: "gpt-image-2", capability: "video", protocol: "openai-videos" });
+  assert.deepEqual(savedModels(), [
+    { id: "gpt-image-2", capability: "image", protocol: "openai-images" },
+    { id: "gpt-image-2", capability: "vision", protocol: "openai-chat" },
+    { id: "gpt-image-2", capability: "video", protocol: "openai-videos" },
+    { id: "qwen-image-2.1", capability: "image", protocol: "async-image-task" },
+    { id: "MiniMax-H3", capability: "video", protocol: "openai-videos" },
+    { id: "gemini-3-pro", capability: "vision", protocol: "gemini-generate-content" },
+    { id: "codex-mini", capability: "vision", protocol: "openai-responses" },
+    { id: "unknown", capability: "vision", protocol: "openai-chat" },
+  ]);
+  await page.reload();
+  await edit.click();
+  assert.equal(await protocol.textContent(), "异步生图任务");
+  assert.equal(await row("gpt-image-2 · 文本").getByRole("combobox").textContent(), "OpenAI Chat");
 });
 
 test("1440×900 卖点版式真图、筛选、比例预览、排序及智能模式应用", async t => {
@@ -766,8 +829,8 @@ test("商品套图：空态、静默草稿、平台联动、七张实图、选�
   const channelDialog = page.getByRole("dialog", { name: "编辑渠道" });
   await channelDialog.waitFor({ state: "visible" });
   assert.equal(await channelDialog.getByRole("button", { name: "尺寸换算说明" }).count(), 0);
-  assert.ok(await channelDialog.getByRole("checkbox", { name: "视频" }).isChecked());
-  await page.getByLabel("生图", { exact: true }).uncheck();
+  assert.ok(await channelDialog.getByRole("radio", { name: "视频", checked: true }).isChecked());
+  await channelDialog.getByRole("group", { name: "gpt-image-2 · 生图" }).getByRole("button", { name: "移除" }).click();
   assert.equal(await channelDialog.getByRole("group", { name: "生图尺寸能力" }).count(), 0);
   await page.getByRole("button", { name: "保存渠道", exact: true }).click();
   await channelDialog.waitFor({ state: "hidden" });

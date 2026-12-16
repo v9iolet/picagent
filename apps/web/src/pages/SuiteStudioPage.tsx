@@ -251,7 +251,7 @@ export function SuiteStudioPage({ suiteId, initialProductCardId }: { suiteId?: s
     if (!allowAction() || generate.isPending) return;
     if (scope !== "offline") {
       const reason = modelSettingsReadNotice(settings) ||
-        (!modelSettings?.preferences.image || !modelSettings.preferences.vision ? "请先配置默认视觉与生图模型" : "");
+        (!modelSettings?.preferences.image || !modelSettings.preferences.vision ? "请先配置默认文本与生图模型" : "");
       if (reason) {
         setNotice(reason);
         if (settings.error) void settings.refreshModelSettings();
@@ -301,7 +301,7 @@ export function SuiteStudioPage({ suiteId, initialProductCardId }: { suiteId?: s
           if (!allowAction() || busy) return;
           if (scope !== "offline") {
             const reason = modelSettingsReadNotice(settings) ||
-              (!modelSettings?.preferences.vision ? "请先配置默认视觉模型" : "");
+              (!modelSettings?.preferences.vision ? "请先配置默认文本模型" : "");
             if (reason) { setNotice(reason); return; }
           }
           setNotice("");

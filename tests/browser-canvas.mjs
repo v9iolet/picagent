@@ -407,7 +407,7 @@ test("创作画布：未配 OCR 时可手工编辑文字，切换工具保留草
     capabilitiesGate.resolve();
   }
 
-  await dialog.getByText(/当前未配置多模态识字模型/).waitFor();
+  await dialog.getByText(/当前未配置文本模型，无法自动识字/).waitFor();
   await dialog.getByRole("status").filter({ hasText: "切换前的草稿会保留" }).waitFor();
   await dialog.getByText("已修改 0 条", { exact: true }).waitFor();
   assert.deepEqual(ocrRequests, []);

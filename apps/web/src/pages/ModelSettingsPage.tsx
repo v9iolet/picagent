@@ -2,8 +2,8 @@ import * as z from "zod";
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useMutation } from "@tanstack/react-query";
-import { X } from "lucide-react";
-import { MODEL_CAPABILITIES, capabilityLabels, inferModelProtocol, type ModelChannel, type ModelChannelInput, type ModelPreferences, type ModelSettingsView } from "@picagent/shared/model-settings";
+import { Plus, Search, X } from "lucide-react";
+import { MODEL_CAPABILITIES, capabilityLabels, type ModelCapability, type ModelChannel, type ModelChannelInput, type ModelPreferences, type ModelSettingsView } from "@picagent/shared/model-settings";
 import { modelChannelSchema, modelPreferencesSchema } from "@picagent/shared/model-settings-schemas";
 import { modelSettingsApi } from "../api/model-settings";
 import { AppShell } from "../components/AppShell";
@@ -20,7 +20,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../components/shadcn/t
 import { InfoTip } from "../components/ui/InfoTip";
 import { useModelSettings } from "../context/AppConfigContext";
 import { ChannelModelPicker } from "../features/model-settings/ChannelModelPicker";
-import { ModelOptions } from "../features/model-settings/ModelOptions";
+import { ChannelModelRow } from "../features/model-settings/ChannelModelRow";
 import { useZodForm } from "../lib/form";
 
 const descriptions = {
@@ -31,6 +31,7 @@ const descriptions = {
 
 function ChannelDialog({ channel, close, saved }: { channel: ModelChannel | null; close(): void; saved(settings: ModelSettingsView): void }) {
   const [picker, setPicker] = useState(false);
+  const [search, setSearch] = useState("");
   const schema = channel?.hasApiKey
     ? modelChannelSchema.refine(data => data.apiKey || data.baseUrl === channel.baseUrl,
       { path: ["apiKey"], error: "INVALID_MODEL_CHANNEL_KEY" })
@@ -44,36 +45,53 @@ function ChannelDialog({ channel, close, saved }: { channel: ModelChannel | null
   });
   const save = useMutation({ gcTime: 0, mutationFn: (input: ModelChannelInput) => modelSettingsApi.saveChannel(input, channel?.id), onSuccess: saved });
   const models = form.watch("models");
-  const modelIds = [...new Set(models.map(model => model.id))];
+  const baseUrl = form.watch("baseUrl");
+  const used = new Map<string, Set<ModelCapability>>();
+  for (const { id, capability } of models) {
+    const capabilities = used.get(id) ?? new Set<ModelCapability>();
+    used.set(id, capabilities.add(capability));
+  }
+  const query = search.trim().toLowerCase();
+  const visible = models.filter(model => model.id.toLowerCase().includes(query));
   const { errors } = form.formState;
   const setModels = (next: ModelChannelInput["models"]) => form.setValue("models", next, { shouldDirty: true, shouldValidate: !!errors.models });
   return <Dialog open onOpenChange={open => { if (!open && !save.isPending) close(); }}>
-    <DialogContent aria-describedby={undefined} className="w-[min(680px,94vw)] grid-cols-1 grid-rows-[auto_minmax(0,1fr)] overflow-hidden">
+    <DialogContent aria-describedby={undefined} className="w-[min(840px,94vw)] grid-cols-1 grid-rows-[auto_minmax(0,1fr)] overflow-hidden">
       <header className="flex items-center justify-between">
         <DialogTitle className="text-lg">{channel ? "编辑渠道" : "新增渠道"}</DialogTitle>
         <DialogClose asChild><Button variant="ghost" size="icon" disabled={save.isPending} aria-label="关闭"><X /></Button></DialogClose>
       </header>
       <form className="flex min-h-0 flex-col gap-4" noValidate onSubmit={form.handleSubmit(data => save.mutate(data))}>
-        <div className="grid min-h-0 grid-cols-1 gap-4 overflow-auto p-1">
-          <Field label="渠道名称" error={errors.name?.message}><Input {...form.register("name")} placeholder="例如：团队生图网关" /></Field>
-          <Field label="接口地址" error={errors.baseUrl?.message}>
-            <Input {...form.register("baseUrl")} type="url" placeholder="https://api.example.com/v1" />
-          </Field>
+        <div className="flex min-h-0 flex-col overflow-auto p-1">
+          <div className="grid shrink-0 gap-x-4 sm:grid-cols-[2fr_3fr]">
+            <Field label="渠道名称" error={errors.name?.message}><Input {...form.register("name")} placeholder="例如：团队生图网关" /></Field>
+            <Field label="接口地址" error={errors.baseUrl?.message}>
+              <Input {...form.register("baseUrl")} type="url" placeholder="https://api.example.com/v1" />
+            </Field>
+          </div>
           <Field label="API Key" error={errors.apiKey?.message}>
             <Input {...form.register("apiKey")} type="password" autoComplete="new-password" spellCheck={false}
               placeholder={channel?.hasApiKey ? "已配置。接口地址不变时留空可保留原密钥。" : "请输入 API Key"} />
           </Field>
-          <div className="flex items-center justify-between">
-            <strong>渠道模型</strong>
-            <Button type="button" variant="outline" aria-haspopup="dialog" onClick={() => setPicker(true)}>添加模型</Button>
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-solid border-border pt-3">
+            <strong>渠道模型</strong><span className="mr-auto text-sm text-muted-foreground">{models.length}</span>
+            {(models.length >= 5 || search) && <div className="relative w-48">
+              <Search className="absolute top-2 left-2 size-4 text-muted-foreground" />
+              <Input type="search" className="pl-8" aria-label="搜索渠道模型" placeholder="搜索模型" value={search}
+                onChange={event => setSearch(event.target.value)} onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }} />
+            </div>}
+            <Button type="button" variant="outline" aria-haspopup="dialog" onClick={() => setPicker(true)}><Plus />添加模型</Button>
           </div>
-          {!!models.length && <span className="text-xs text-muted-foreground">每个模型至少选择一种能力。</span>}
           {errors.models?.message && <p role="alert" className="text-destructive">{errors.models.message}</p>}
-          {modelIds.map(id => <ModelOptions key={id} id={id} models={models.filter(item => item.id === id)}
-            remove={() => setModels(models.filter(item => item.id !== id))}
-            toggle={(capability, checked) => setModels(checked
-              ? [...models, { id, capability, protocol: inferModelProtocol(id, capability, form.getValues("baseUrl")) }]
-              : models.filter(item => item.id !== id || item.capability !== capability))} />)}
+          <div className="mt-2 grid min-h-14 grid-cols-1 gap-2 overflow-y-auto">
+            {visible.map((model, index) => <ChannelModelRow key={`${index}:${model.id}`} model={model}
+              used={used.get(model.id)!} baseUrl={baseUrl}
+              change={next => setModels(models.map(item => item === model ? next : item))}
+              remove={() => setModels(models.filter(item => item !== model))} />)}
+            {!visible.length && <p role="status" className="py-4 text-center text-sm text-muted-foreground">
+              {query ? "没有匹配的模型。" : "可手动添加模型，或从渠道拉取模型列表。"}
+            </p>}
+          </div>
         </div>
         {save.error && <p role="alert" className="text-destructive">{save.error.message}</p>}
         <DialogFooter>
@@ -81,10 +99,11 @@ function ChannelDialog({ channel, close, saved }: { channel: ModelChannel | null
           <Button disabled={save.isPending}>{save.isPending ? "保存中…" : "保存渠道"}</Button>
         </DialogFooter>
       </form>
-      {picker && <ChannelModelPicker existing={modelIds}
-        connection={{ baseUrl: form.getValues("baseUrl"), apiKey: form.getValues("apiKey"), channelId: channel?.id }}
-        close={() => setPicker(false)} add={ids => {
-          setModels([...models, ...ids.map(id => ({ id, capability: "vision" as const, protocol: inferModelProtocol(id, "vision", form.getValues("baseUrl")) }))]);
+      {picker && <ChannelModelPicker existing={used}
+        connection={{ baseUrl, apiKey: form.getValues("apiKey"), channelId: channel?.id }}
+        close={() => setPicker(false)} add={rows => {
+          setModels([...models, ...rows]);
+          setSearch("");
           setPicker(false);
         }} />}
     </DialogContent>
