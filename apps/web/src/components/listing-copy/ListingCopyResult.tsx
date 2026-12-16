@@ -27,7 +27,7 @@ export function listingMessage(error: unknown) {
     LISTING_INVALID_CONTENT: "文案格式不符合平台要求。",
     LISTING_RULES_NOT_CONFIGURED: "此平台尚未配置上架文案规则。",
     LISTING_TEMPLATE_NOT_PUBLISHED: "上架文案模板尚未发布。",
-    LLM_NOT_CONFIGURED: "尚未配置默认视觉模型。",
+    LLM_NOT_CONFIGURED: "尚未配置默认文本模型。",
     LISTING_GENERATION_FAILED: "文案生成未完成，请重试。",
     INPUT_IMAGES_REQUIRED: "至少需要一张商品图。",
     INPUT_IMAGE_LIMIT: "最多可上传 6 张商品图。",
