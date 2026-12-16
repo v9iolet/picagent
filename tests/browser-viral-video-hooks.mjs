@@ -75,9 +75,17 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   const panel = page.getByRole("region", { name: "开头钩子库" });
   const field = page.getByRole("region", { name: "参考开头钩子" });
   await btn("选择开头钩子").click();
+  const categories = panel.getByRole("group", { name: "钩子分类" });
+  assert.deepEqual(await categories.getByRole("button").allTextContents(),
+    ["全部", "视觉冲击", "痛点直击", "悬念揭示", "情绪口播", "转场卡点", "质感特写"]);
+  assert.equal(await panel.getByRole("combobox").count(), 0);
+  assert.equal(await panel.getByRole("searchbox").count(), 0);
+  assert.equal(await panel.getByRole("switch").count(), 1);
+  assert.ok(await panel.getByRole("switch", { name: "自动播放" }).isVisible());
+  assert.equal(await btn("清空筛选").count(), 0);
   for (const label of ["痛点直击", "质感特写"]) {
     await btn(label).click();
-    await panel.getByRole("status").filter({ hasText: /该分类暂无内置钩子.*上传自己的钩子/ }).waitFor();
+    await panel.getByRole("status").filter({ hasText: "该分类暂无内置钩子，可通过「管理/新增钩子」上传自己的钩子。" }).waitFor();
     assert.equal(await panel.getByRole("article").count(), 0);
     assert.equal(await panel.getByRole("alert").count(), 0);
     assert.ok(await btn("＋ 管理/新增钩子").isEnabled());
@@ -193,13 +201,6 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
     await dialog.getByText(text, { exact: true }).waitFor();
   await btn("关闭").click();
   await page.getByRole("switch").uncheck();
-  const filter = async (label, name) => {
-    await panel.getByRole("combobox", { name: label }).click();
-    await page.getByRole("option", { name, exact: true }).click();
-  };
-  await filter("钩子语言", "英语");
-  await filter("口播模式", "画外音");
-  await panel.getByLabel("适用品类").fill("饮具");
   await btn("情绪口播").click();
   const more = page.waitForRequest(request => {
     const url = new URL(request.url());
@@ -207,25 +208,13 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   });
   await btn("加载更多").click();
   const params = new URL((await more).url()).searchParams;
-  assert.deepEqual([params.get("category"), params.get("language"), params.get("speechMode"), params.get("productCategory")],
-    ["talking_hook", "en", "voiceover", "饮具"]);
+  assert.equal(params.get("category"), "talking_hook");
+  assert.deepEqual([...params.keys()].sort(), ["category", "cursor"]);
   await panel.getByText("跨页钩子27", { exact: true }).waitFor();
-  assert.equal(await panel.getByRole("article").count(), 27);
-  await panel.getByLabel("适用品类").fill("厨具");
-  await panel.getByText(/暂无符合条件/).waitFor();
-  await filter("钩子语言", "中文");
-  await filter("口播模式", "出镜口播");
+  assert.equal(await panel.getByRole("article").count(), 28);
   await btn("全部").click();
-  await card.waitFor();
-  assert.equal(await panel.getByRole("article").count(), 1);
+  await card.getByText("已引用", { exact: true }).waitFor();
   assert.equal(await card.getAttribute("data-selected"), "true");
-  await btn("清空筛选").click();
-  await btn("加载更多").waitFor();
-  await btn("痛点直击").click();
-  await panel.getByRole("status").filter({ hasText: /该分类暂无内置钩子.*上传自己的钩子/ }).waitFor();
-  await filter("钩子语言", "英语");
-  await panel.getByText("暂无符合条件的钩子，请调整或清空筛选。").waitFor();
-  await btn("清空筛选").click();
   await btn("加载更多").waitFor();
   await btn("＋ 管理/新增钩子").click();
   await choose("浏览器测试钩子");

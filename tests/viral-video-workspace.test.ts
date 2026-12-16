@@ -2,15 +2,12 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { defaultHookMetadata, formatHookDuration } from "@picagent/shared/viral-video-hooks";
 import type { ViralBatchState, ViralVersion } from "@picagent/web/api/viral-video.ts";
-import { readHookMetadata, suggestedHookFilters } from "@picagent/web/features/viral-video/hooks/hook-metadata.ts";
+import { readHookMetadata } from "@picagent/web/features/viral-video/hooks/hook-metadata.ts";
 import { createVideoDraftStore } from "@picagent/web/features/viral-video/viral-video-draft-store.ts";
 import { videoInterval, videoKeys } from "@picagent/web/features/viral-video/viral-video-queries.ts";
 import { createQueryClient, switchQueryScope } from "@picagent/web/lib/query.ts";
 
-test("钩子建议只按实际语言或无口播筛选，时长保留一位小数", () => {
-  assert.deepEqual(suggestedHookFilters(), {});
-  assert.deepEqual(suggestedHookFilters("zh-Hans"), { language: "zh-Hans" });
-  assert.deepEqual(suggestedHookFilters("pure_music"), { speechMode: "none" });
+test("钩子时长保留一位小数", () => {
   assert.equal(formatHookDuration(5), "5.0s");
   assert.equal(formatHookDuration(4.86), "4.9s");
 });
