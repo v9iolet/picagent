@@ -2,10 +2,40 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { defaultHookMetadata, formatHookDuration } from "@picagent/shared/viral-video-hooks";
 import type { ViralBatchState, ViralVersion } from "@picagent/web/api/viral-video.ts";
+import { resolveVideoDuration } from "@picagent/web/features/viral-video/DurationSlider.tsx";
 import { readHookMetadata } from "@picagent/web/features/viral-video/hooks/hook-metadata.ts";
 import { createVideoDraftStore } from "@picagent/web/features/viral-video/viral-video-draft-store.ts";
 import { videoInterval, videoKeys } from "@picagent/web/features/viral-video/viral-video-queries.ts";
 import { createQueryClient, switchQueryScope } from "@picagent/web/lib/query.ts";
+
+test("4–30 秒按索引逐秒选择，只保留首尾和两处中间刻度", () => {
+  const values = Array.from({ length: 27 }, (_, i) => i + 4);
+  for (const [index, seconds] of values.entries()) {
+    const selection = resolveVideoDuration(values, seconds);
+    assert.equal(selection.index, index);
+    assert.equal(selection.durations[index], seconds);
+    assert.deepEqual(selection.anchors, [0, 9, 17, 26]);
+  }
+  assert.equal(resolveVideoDuration(values, 31).durationSeconds, 10);
+});
+
+test("离散时长先去重升序，五档以内全部可点，草稿失效时取最接近 10 秒的档位", () => {
+  const values = [15, 8, 5, 8, 10];
+  assert.deepEqual(resolveVideoDuration(values, 8), {
+    durations: [5, 8, 10, 15], durationSeconds: 8, index: 1, anchors: [0, 1, 2, 3],
+  });
+  assert.deepEqual(resolveVideoDuration([...values, 20], 20).anchors, [0, 1, 2, 3, 4]);
+  assert.equal(resolveVideoDuration([5, 8, 15], 14).durationSeconds, 8);
+});
+
+test("单档和未配置时长都没有可跳转的刻度", () => {
+  assert.deepEqual(resolveVideoDuration([6, 6], 10), {
+    durations: [6], durationSeconds: 6, index: 0, anchors: [],
+  });
+  assert.deepEqual(resolveVideoDuration([], 10), {
+    durations: [], durationSeconds: undefined, index: -1, anchors: [],
+  });
+});
 
 test("钩子时长保留一位小数", () => {
   assert.equal(formatHookDuration(5), "5.0s");
