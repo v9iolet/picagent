@@ -22,6 +22,92 @@ import { builtinHooks } from "@picagent/core/viral-video/hook-seeds";
 import { emptyProductCardFields } from "@picagent/shared/product-card";
 import { parseNormalizedPromptMarkdown } from "@picagent/core/prompt-library";
 
+test("爆款视频时长滑块支持拖动、刻度和键盘，提交实际秒数并随模型收敛", async t => {
+  let modelId = "magi-2";
+  const { page, url } = await fixture(t, {
+    authService: undefined,
+    viralVideoRepository: new MemoryViralVideoRepository(),
+    modelSettings: new ModelSettings({ read: async () => ({
+      channels: [{ id: "offline", name: "离线", apiKey: "fixture", baseUrl: "https://offline.invalid",
+        models: [{ id: "vision", capability: "vision", protocol: "openai-chat" },
+          { id: modelId, capability: "video", protocol: "openai-videos" }] }],
+      preferences: { vision: { channelId: "offline", modelId: "vision" }, video: { channelId: "offline", modelId }, image: null },
+    }) }),
+  }, "node_modules/.vite-viral-duration");
+  await mockMixkitMedia(page, await readFile(new URL("./fixtures/viral-video-vertical.mp4", import.meta.url)));
+  await page.route("**/api/health", route => route.fulfill({ json: { data: { publicMediaStorageEnabled: true } } }));
+  const panel = page.getByLabel("爆款视频配置");
+  const original = panel.locator('img[alt="gan65-product.jpg"][src]');
+  const slider = panel.getByRole("slider", { name: "视频时长" });
+  const ticks = panel.getByRole("button", { name: /^\d+s$/ });
+  const heading = panel.getByRole("heading", { name: "视频时长" }).locator("..");
+  const submit = seconds => panel.getByRole("button", { name: `生成 1 条爆款视频（${seconds}s）` });
+  async function checkDuration(seconds) {
+    assert.equal(await slider.getAttribute("aria-valuenow"), String(seconds));
+    assert.equal(await slider.getAttribute("aria-valuetext"), seconds + "s");
+    assert.ok(await heading.getByText(seconds + "s", { exact: true }).isVisible());
+    assert.ok(await submit(seconds).isEnabled());
+  }
+  async function screenshot(name) {
+    if (!process.env.VIDEO_SCREENSHOTS) return;
+    await panel.locator("fieldset").evaluate(el => el.scrollTop = 0);
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: process.env.VIDEO_SCREENSHOTS + "/" + name + ".png", animations: "disabled" });
+  }
+  await page.goto(new URL("/create/viral-video", url).href);
+  await panel.getByText(/magi-2 · 1080p/).waitFor();
+  await page.getByRole("tab", { name: "当前结果" }).click();
+  await panel.getByLabel("上传商品原图").setInputFiles("apps/web/public/assets/gan65-product.jpg");
+  await original.evaluate(image => image.decode());
+  await panel.getByLabel(/商品卖点 & 视频要求/).fill("展示充电器的折叠插脚");
+  await panel.getByRole("checkbox", { name: "产品演示" }).check();
+  await slider.scrollIntoViewIfNeeded();
+  await checkDuration(10);
+  assert.equal(await slider.getAttribute("aria-valuemin"), "4");
+  assert.equal(await slider.getAttribute("aria-valuemax"), "30");
+  assert.equal(await slider.getAttribute("max"), "26");
+  assert.deepEqual(await ticks.allTextContents(), ["4s", "13s", "21s", "30s"]);
+  const boxes = await ticks.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().toJSON()));
+  assert.ok(boxes.every((box, i) => box.top === boxes[0].top && (!i || boxes[i - 1].right <= box.left)));
+  await ticks.last().click();
+  await checkDuration(30);
+  const { x, y, width, height } = await slider.boundingBox();
+  await page.mouse.move(x + width - 8, y + height / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width / 2, y + height / 2, { steps: 8 });
+  await page.mouse.up();
+  await checkDuration(17);
+  await slider.press("ArrowRight");
+  await checkDuration(18);
+  await slider.blur();
+  await screenshot("slider-4-30s");
+
+  const request = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/api/viral-video"));
+  const pending = Promise.withResolvers();
+  t.after(() => pending.resolve());
+  await page.route("**/api/viral-video", async route => {
+    await pending.promise;
+    await route.fulfill({ status: 400, json: { error: { message: "离线拦截提交" } } });
+  }, { times: 1 });
+  await submit(18).click();
+  assert.equal((await request).postDataJSON().durationSeconds, 18);
+  assert.ok(await slider.isDisabled());
+  assert.ok(await ticks.first().isDisabled());
+  pending.resolve();
+  await panel.getByText("离线拦截提交").waitFor();
+
+  modelId = "MiniMax-H3";
+  await page.reload();
+  await panel.getByText("768P · 原生音画同步").waitFor();
+  await page.getByRole("tab", { name: "当前结果" }).click();
+  await original.evaluate(image => image.decode());
+  await checkDuration(10);
+  assert.deepEqual(await ticks.allTextContents(), ["5s", "8s", "10s", "15s"]);
+  await slider.press("ArrowLeft");
+  await checkDuration(8);
+  await screenshot("slider-discrete");
+});
+
 test("首页、商品库与创作栏入口共享工作台，模型与市场联动，草稿保留原图、引用和条数", async t => {
   const mini = "MiniMax-H3", seed = "Seedance";
   const reference = modelId => ({ channelId: "offline", modelId });
