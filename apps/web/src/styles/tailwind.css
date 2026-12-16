@@ -14,6 +14,38 @@
   h1, h2, h3, h4 { font-weight: 600; }
 }
 
+@layer components {
+  .video-duration-slider {
+    /* 圆点中心只在轨道两端各内缩半个直径的范围内移动。 */
+    --position: calc(0.5rem + (100% - 1rem) * var(--progress));
+    --track: linear-gradient(to right, var(--primary) var(--position), var(--input) var(--position));
+  }
+  .video-duration-slider:enabled:hover {
+    --halo: 0 0 0 4px color-mix(in srgb, var(--ring) 10%, transparent);
+  }
+  .video-duration-slider:enabled:focus-visible {
+    @apply outline-hidden;
+    --halo: 0 0 0 2px var(--card), 0 0 0 4px var(--ring);
+  }
+  .video-duration-slider::-webkit-slider-runnable-track {
+    @apply h-1.5 rounded-full;
+    background: var(--track);
+  }
+  .video-duration-slider::-webkit-slider-thumb {
+    @apply size-4 appearance-none rounded-full border-2 border-primary bg-card;
+    margin-top: -0.3125rem;
+    box-shadow: var(--halo, var(--pa-shadow-sm));
+  }
+  .video-duration-slider::-moz-range-track {
+    @apply h-1.5 rounded-full;
+    background: var(--track);
+  }
+  .video-duration-slider::-moz-range-thumb {
+    @apply box-border size-4 rounded-full border-2 border-primary bg-card;
+    box-shadow: var(--halo, var(--pa-shadow-sm));
+  }
+}
+
 @layer theme {
   :root {
     --accent: var(--pa-accent);

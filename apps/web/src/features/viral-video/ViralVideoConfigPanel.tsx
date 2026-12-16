@@ -27,6 +27,7 @@ import { viralVideoApi } from "../../api/viral-video";
 import { CreatorSelectorSection } from "./creators/CreatorSelectorSection";
 import { HookReferenceField } from "./hooks/HookReferenceField";
 import { CreationMode } from "./CreationMode";
+import { DurationSlider, resolveVideoDuration } from "./DurationSlider";
 import { cacheOriginals, encodeOriginals, ProductOriginals } from "./ProductOriginals";
 import { useVideoDraftStore, type Draft } from "./viral-video-draft-store";
 
@@ -68,10 +69,11 @@ export function ViralVideoConfigPanel({
   const platformRatio = ratios.some(([key]) => key === draft.platformRatio)
     ? draft.platformRatio
     : (ratios[0]?.[0] ?? "");
-  const durations = options.durations.filter((n) => !/^minimax-h3/i.test(model?.id ?? "") || n <= 15);
-  const durationSeconds = durations.includes(draft.durationSeconds)
-    ? draft.durationSeconds
-    : [...durations].sort((a, b) => Math.abs(a - 10) - Math.abs(b - 10))[0];
+  const duration = resolveVideoDuration(
+    options.durations.filter((n) => !/^minimax-h3/i.test(model?.id ?? "") || n <= 15),
+    draft.durationSeconds,
+  );
+  const { durations, durationSeconds } = duration;
   const resolution = options.resolutions.includes(draft.resolution)
     ? draft.resolution
     : options.resolutions[0];
@@ -160,20 +162,7 @@ export function ViralVideoConfigPanel({
             onChange={platformRatio => patch({ platformRatio })} />
         </section>
         <section>
-          <h2>视频时长</h2>
-          <div className="flex flex-wrap gap-2">
-            {durations.map((n) => (
-              <Button
-                type="button"
-                key={n}
-                variant={n === durationSeconds ? "default" : "outline"}
-                aria-pressed={n === durationSeconds}
-                onClick={() => patch({ durationSeconds: n })}
-              >
-                {n}s
-              </Button>
-            ))}
-          </div>
+          <DurationSlider selection={duration} onChange={durationSeconds => patch({ durationSeconds })} />
           <small>生成通常需要几分钟，较长的视频耗时更久。</small>
           <h2>分辨率</h2>
           {options.resolutions.length === 1 ? (
