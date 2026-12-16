@@ -15,8 +15,18 @@ export function isPublicAddress(address: string) {
 const fakeIpRange = ipaddr.IPv4.parseCIDR("198.18.0.0/15");
 const systemNetwork = { getDnsServers: () => dns.getServers(), getNetworkInterfaces: () => os.networkInterfaces() };
 
+// Some TUN resolvers also answer AAAA with the IPv4-translated form (::ffff:0:a.b.c.d, RFC 2765).
+function embeddedIpv4(address: string) {
+  if (isIP(address) === 4) return address;
+  if (isIP(address) !== 6) return null;
+  const parts = ipaddr.IPv6.parse(address).parts;
+  if (parts.slice(0, 4).some(Boolean) || parts[4] !== 0xffff || parts[5] !== 0) return null;
+  return [parts[6] >> 8, parts[6] & 0xff, parts[7] >> 8, parts[7] & 0xff].join(".");
+}
+
 function isFakeIp(address: string) {
-  return isIP(address) === 4 && ipaddr.IPv4.parse(address).match(fakeIpRange);
+  const ipv4 = embeddedIpv4(address);
+  return Boolean(ipv4) && ipaddr.IPv4.parse(ipv4!).match(fakeIpRange);
 }
 
 function dnsServerAddress(server: string) {
@@ -34,7 +44,7 @@ export function canConnect(hostname: string, addresses: dns.LookupAddress[], net
   const restricted = addresses.filter(({ address }) => !isPublicAddress(address));
   if (!restricted.length) return true;
   if (isIP(hostname) || restricted.some(({ address }) =>
-    !isFakeIp(address) || address === "198.18.0.0" || address === "198.19.255.255"
+    !isFakeIp(address) || ["198.18.0.0", "198.19.255.255"].includes(embeddedIpv4(address)!)
   )) return false;
 
   // The exception requires a local TUN/DNS address in the benchmark range.
@@ -42,7 +52,7 @@ export function canConnect(hostname: string, addresses: dns.LookupAddress[], net
     ...network.getDnsServers().map(dnsServerAddress),
     ...Object.values(network.getNetworkInterfaces()).flatMap((entries) => entries?.map(({ address }) => address) ?? []),
   ].map((address) => ipaddr.process(address).toString());
-  return localAddresses.some(isFakeIp) && addresses.every(({ address }) => !localAddresses.includes(ipaddr.process(address).toString()));
+  return localAddresses.some(isFakeIp) && addresses.every(({ address }) => !localAddresses.includes(embeddedIpv4(address) ?? ipaddr.process(address).toString()));
 }
 
 export function createPublicUrlDispatcher(dnsLookup: LookupAddresses = (host, callback) => dns.lookup(host, { all: true }, callback), network: LocalNetwork = systemNetwork) {
