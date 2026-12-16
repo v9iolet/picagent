@@ -135,9 +135,12 @@ export class GptImageProvider implements ImageProvider {
         response = await post("openai-images", fallbackEndpoint);
         httpStatus = response.status;
       }
-      if (!response.ok && protocol !== "async-image-task") {
+      if (!response.ok) {
         const errorBody = await readErrorBody(response, this.apiKey);
         responseSummary = { httpStatus: response.status, errorBody };
+        if (protocol === "async-image-task" && response.status === 429 && /"(?:code|error)"\s*:\s*"too_many_pending_tasks"/.test(errorBody)) {
+          throw new Error("IMAGE_TOO_MANY_PENDING_TASKS");
+        }
         // 保守启发式，01 未实测到超限错误；仅在 4xx 且响应提到尺寸时识别。
         const sizeUnsupported = response.status >= 400 && response.status < 500 && /\bsize\b|resolution|分辨率|尺寸/i.test(errorBody);
         throw new Error(sizeUnsupported ? "IMAGE_SIZE_UNSUPPORTED" : "IMAGE_PROVIDER_FAILED");

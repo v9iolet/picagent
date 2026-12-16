@@ -3,12 +3,14 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { json } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
 import { Agent } from "undici";
 import { errorMessages } from "@picagent/core/api-errors";
+import { createImageUrlDispatcher, downloadImageUrl } from "@picagent/core/providers/download-image-url";
 import { GptImageProvider, ImageUrlDownloadError } from "@picagent/core/providers/gpt-image-provider";
 import { retryImageRequest } from "@picagent/core/queue/studio-jobs";
 import type { ImageEditRequest } from "@picagent/core/types";
@@ -141,6 +143,74 @@ test("异步文生图不携带旧参考图，完成、失败、限流、非法�
   await assert.rejects(edit(), { message: "IMAGE_PROVIDER_FAILED", httpStatus: 503 });
   assert.equal(submitted, 9);
   assert.equal(downloaded, 3);
+});
+
+test("异步提交只读取 2 KiB 错误响应，归档脱敏并保留状态码、尺寸和限流提示", async context => {
+  const logs = context.mock.method(process.stdout, "write");
+  let status = 400;
+  const { base, archive } = await fixture(context, (req, res) => {
+    req.resume();
+    const code = status === 429 ? "too_many_pending_tasks" : "invalid_request";
+    const message = `unsupported resolution ${credential} https://cdn.test/image?access=${token}`;
+    res.writeHead(status, { "content-type": "application/json" });
+    res.write(JSON.stringify({ error: { code, message, padding: "x".repeat(4096) } }));
+  });
+  const provider = new GptImageProvider(base, credential, "async-image-task", 1500);
+  for (const [httpStatus, message] of [[400, "IMAGE_SIZE_UNSUPPORTED"], [429, "IMAGE_TOO_MANY_PENDING_TASKS"], [503, "IMAGE_PROVIDER_FAILED"]] as const) {
+    status = httpStatus;
+    const requestId = randomUUID();
+    await assert.rejects(provider.edit({ ...request, requestId }), { message, httpStatus });
+    const file = (await readdir(archive, { recursive: true })).find(name => name.includes(requestId) && name.endsWith("_response.json"));
+    assert.ok(file);
+    const record = await readFile(join(archive, file), "utf8");
+    assert.ok(!record.includes(credential) && !record.includes(token));
+    const { response } = JSON.parse(record);
+    assert.equal(response.httpStatus, httpStatus);
+    assert.ok(Buffer.byteLength(response.errorBody) <= 2048);
+    assert.match(response.errorBody, /unsupported resolution/);
+  }
+  const output = logs.mock.calls.map(call => String(call.arguments[0])).join("");
+  assert.ok(!output.includes(credential) && !output.includes(token));
+});
+
+test("异步下载在连接时拦截跳转域名的私网解析，且拒绝第二次 302", async context => {
+  const paths: string[] = [];
+  const hosts: string[] = [];
+  const server = createServer((req, res) => {
+    paths.push(req.url!);
+    const target = req.url === "/private" ? "private.test" : req.url === "/chain" ? "cdn.test" : "third.test";
+    res.writeHead(302, { location: `http://${target}:${port}/result` }).end();
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const { port } = server.address() as net.AddressInfo;
+  const dispatcher = createImageUrlDispatcher({
+    dnsLookup(host, callback) {
+      hosts.push(host);
+      callback(null, [{ address: host === "private.test" ? "10.0.0.1" : "8.8.8.8", family: 4 }]);
+    },
+  });
+  context.after(async () => {
+    await dispatcher.destroy();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  const connect = net.connect;
+  context.mock.method(net, "connect", options => connect({
+    ...options,
+    lookup(host, flags, callback) {
+      options.lookup(host, flags, (error: Error | null) => {
+        if (error) return callback(error);
+        if (flags.all) callback(null, [{ address: "127.0.0.1", family: 4 }]);
+        else callback(null, "127.0.0.1", 4);
+      });
+    },
+  }));
+  const download = (path: string) => downloadImageUrl(`http://gateway.test:${port}${path}`, AbortSignal.timeout(3000), dispatcher, true);
+  await assert.rejects(download("/private"), { message: "INVALID_PROVIDER_RESPONSE" });
+  assert.ok(hosts.includes("private.test"));
+  assert.deepEqual(paths, ["/private"]);
+  await assert.rejects(download("/chain"), TypeError);
+  assert.ok(hosts.includes("cdn.test") && !hosts.includes("third.test"));
+  assert.deepEqual(paths, ["/private", "/chain", "/result"]);
 });
 
 test("已受理任务轮询失败或返回失败终态时，不回传上游原文或触发队列重复提交", async context => {

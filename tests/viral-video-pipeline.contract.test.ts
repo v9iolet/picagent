@@ -314,6 +314,32 @@ for (const action of ["retry-script", "retry-failed", "retry", "regenerate"]) {
   });
 }
 
+test("批量重试先校验全部失败版本，后一个分辨率不兼容时不写入或提交前一个", async context => {
+  const setup = await fixture(2, true);
+  context.after(() => setup.app.dispose());
+  context.mock.method(setup.deps.videoProvider, "queryTask", async () => ({ status: "failed", errorCode: "OFFLINE_FAIL" }));
+  setup.settings.preferences.video!.modelId = "seedance";
+  const { suiteId } = data<{ suiteId: string }>(await setup.post({ resolution: "720p" }), 201);
+  await setup.until(suiteId, "failed");
+  const [first, second] = await setup.repo.listTasks(suiteId);
+  setup.settings.preferences.video!.modelId = "minimax-h3";
+  const url = `${path}/${suiteId}`;
+  assert.equal((await setup.app.request("POST", `${url}/tasks/${second.id}/retry`)).status, 202);
+  await setup.until(suiteId, "failed");
+  assert.equal((await setup.repo.listVersions(first.id)).at(-1)?.resolution, "720p");
+  assert.equal((await setup.repo.listVersions(second.id)).at(-1)?.resolution, "768P");
+
+  setup.settings.preferences.video!.modelId = "seedance";
+  const begin = context.mock.method(setup.repo, "beginNextVersion");
+  const response = await setup.app.request("POST", url + "/retry-failed");
+  assert.equal(response.status, 400);
+  assert.ok("error" in response.body && response.body.error.code === "VIDEO_OPTIONS_UNSUPPORTED");
+  assert.equal(begin.mock.callCount(), 0);
+  assert.equal(setup.submits.length, 3);
+  assert.equal((await setup.repo.listVersions(first.id)).length, 1);
+  assert.equal((await setup.repo.listVersions(second.id)).length, 2);
+});
+
 test("多分辨率模型不替历史版本猜选新档位", async context => {
   const setup = await fixture(1, true);
   context.after(() => setup.app.dispose());
