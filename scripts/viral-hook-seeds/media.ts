@@ -157,7 +157,11 @@ async function frame(path: string, time: number) {
 }
 
 async function contactSheet(dir: string, path: string, duration: number) {
-  const times = [0.2, 1.3, 2.5, 3.7, Number((duration - 0.2).toFixed(6))];
+  // Keep the diagnostic sheet for short clips without seeking beyond their last frame.
+  const lastSafeTime = Math.max(0.05, duration - 0.05);
+  const times = duration < 4
+    ? [1, 3, 5, 7, 9].map(step => Number((lastSafeTime * step / 10).toFixed(6)))
+    : [0.2, 1.3, 2.5, 3.7, Number((duration - 0.2).toFixed(6))];
   const images = [];
   for (const [i, time] of times.entries()) {
     // Keep the entire frame, including corners and edges where watermarks can appear.

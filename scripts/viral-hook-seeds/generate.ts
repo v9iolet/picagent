@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { defaultVideoOptions } from "@picagent/shared/model-settings";
+import { isSubmissionRejectionStatus } from "@picagent/core/providers/vibeapi-video-provider";
 import { buildVideoSubmitBody } from "@picagent/core/providers/video-protocol";
 import type { VideoChannel, VideoProvider } from "@picagent/core/types";
 import type { HookSample } from "@picagent/core/viral-video/hook-library-manifest";
@@ -13,14 +14,15 @@ import { budget, isH3, modelSlug, taskKey, type SeedState, type SeedTask } from 
 export { budget };
 
 function refused(task: SeedTask) {
-  return task.failed && !task.providerTaskId && task.failureReason?.startsWith("HTTP ");
+  return task.failed && !task.providerTaskId && task.confirmedUnaccepted === true;
 }
 
 function rejectedStatus(error: unknown) {
   if (!error || typeof error !== "object" || !("status" in error)) return;
   if (("providerTaskId" in error && error.providerTaskId) || ("hasTaskId" in error && error.hasTaskId)) return;
-  const { status } = error;
-  if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status < 500 && status !== 408) return status;
+  if ("confirmedUnaccepted" in error && error.confirmedUnaccepted === true && isSubmissionRejectionStatus(error.status)) {
+    return error.status;
+  }
 }
 
 function request(channel: VideoChannel, seed: HookSample, resolution: string, url: string) {
@@ -40,7 +42,7 @@ export function plan(state: SeedState, seeds: HookSample[], ownerUserId: string,
     audioToggle: options.supportsAudioToggle && !h3, watermarkToggle: !h3,
   };
   const blockers = state.tasks.filter(task => !task.providerTaskId && !task.failed)
-    .map(task => task.id + " 提交结果未知，请先对账并补录 providerTaskId");
+    .map(task => `${task.id} (${task.model}) 提交结果未知，请先对账并补录 providerTaskId`);
   if (!supports["5s"] || !supports["9:16"] || !supports.resolution) {
     blockers.push(`渠道不支持所需的 5s、9:16 或 ${resolution}`);
   }
@@ -104,6 +106,7 @@ export async function generate(state: SeedState, seeds: HookSample[], ownerUserI
       // A confirmed refusal can reuse the slot. Clear it durably before retrying the POST.
       delete task.failed;
       delete task.failureReason;
+      delete task.confirmedUnaccepted;
       task.resolution = resolution;
       task.stripAudio = stripAudio;
       await state.save();
@@ -116,11 +119,12 @@ export async function generate(state: SeedState, seeds: HookSample[], ownerUserI
         const status = rejectedStatus(error);
         if (!task.providerTaskId && status) {
           task.failed = true;
+          task.confirmedUnaccepted = true;
           task.failureReason = "HTTP " + status + " 未受理";
           await state.save();
           throw new Error(seed.id + " " + task.failureReason + "，可稍后重试");
         }
-        throw new Error(seed.id + " 提交结果未知，请先对账，勿重复提交");
+        throw new Error(`${seed.id} (${channel.model}) 提交结果未知，请先对账，勿重复提交`);
       }
     }
     if (task.qc || task.failed) continue;

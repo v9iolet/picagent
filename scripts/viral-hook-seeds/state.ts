@@ -42,6 +42,7 @@ export interface SeedTask {
   providerTaskId?: string;
   failed?: boolean;
   failureReason?: string;
+  confirmedUnaccepted?: true;
   resolution?: string;
   stripAudio?: boolean;
   original?: { mediaId: string; sha256: string };
@@ -115,7 +116,7 @@ export class SeedState {
       if (!image && !models.size) continue;
       lines.push(`## ${seed.code} ${seed.name}（${seed.id}）`, "");
       if (image) lines.push(`[商品定妆图](${seed.id}/product.png) · ${image.review?.status ?? "待审核"}`, "");
-      lines.push("台词 " + (seed.spokenLine ?? "无口播"), "", "音效 " + seed.soundCue, "");
+      lines.push(`计划切镜 ${seed.cutCount} 次`, "", "台词 " + (seed.spokenLine ?? "无口播"), "", "音效 " + seed.soundCue, "");
       for (const model of models) {
         const task = this.latest(seed, model)!;
         const { qc, review } = task;
@@ -156,14 +157,22 @@ async function load(dir: string) {
   const state = JSON.parse(raw);
   if (!state || (state.imageAttempts !== undefined && (!Array.isArray(state.imageAttempts) ||
     state.imageAttempts.some((a: ImageAttempt) => !a?.id || !["completed", "pending", "failed"].includes(a.status)))) ||
-    state?.version !== 1 || !Array.isArray(state.tasks) ||
-    state.tasks.some((task: SeedTask) => !task?.key || !task.id || !task.submitted) ||
+    state.version !== 1 || !Array.isArray(state.tasks) ||
+    (state.productImages !== undefined && (!state.productImages || typeof state.productImages !== "object" ||
+      Array.isArray(state.productImages))) ||
+    state.tasks.some((task: SeedTask) => !task?.key || !task.id || !task.submitted ||
+      typeof task.model !== "string" || !task.model.trim()) ||
     new Set(state.tasks.map((task: SeedTask) => task.key)).size !== state.tasks.length) {
     throw new Error("state.json 无效，请从备份恢复并对账");
   }
   // Older runs could pass without ffprobe. Recheck the saved file, keeping the paid task and its review.
   for (const task of state.tasks) {
     if (task.qc?.passed && !task.qc.ffprobe) delete task.qc;
+    // Old HTTP refusals were inferred from status alone and need reconciliation before retrying.
+    if (!task.providerTaskId && task.failed && task.failureReason?.startsWith("HTTP ") && task.confirmedUnaccepted !== true) {
+      delete task.failed;
+      delete task.failureReason;
+    }
   }
   return new SeedState(dir, state.tasks, state.productImages, state.imageAttempts);
 }

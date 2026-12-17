@@ -9,6 +9,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { afterEach, test, type TestContext } from "node:test";
 import { Agent } from "undici";
 import { createPublicUrlDispatcher } from "@picagent/core/providers/public-url-network";
+import { VideoProviderError } from "@picagent/core/providers/video-protocol";
 import { VibeApiVideoProvider } from "@picagent/core/providers/vibeapi-video-provider";
 
 const bytes = Buffer.alloc(40);
@@ -33,7 +34,10 @@ async function fixture(t: TestContext, handler: RequestListener, downloadTimeout
     if (options.all) cb(null, [{ address: "127.0.0.1", family: 4 }]); else cb(null, "127.0.0.1", 4);
   } } });
   t.after(async () => { await agent.destroy(); await new Promise<void>(resolve => server.close(() => resolve())); });
-  const fetcher: typeof fetch = (url, init) => fetch(url, { dispatcher: agent, ...init });
+  const fetcher: typeof fetch = (url, init) => {
+    const options = { dispatcher: agent, ...init };
+    return fetch(url, options);
+  };
   const baseUrl = `http://gateway.test:${port}`;
   const channel = { protocol: "openai-videos" as const, model: "MiniMax-H3", source: { baseUrl, channelId: "abc", channelName: "test" }, baseUrl, apiKey };
   return { provider: new VibeApiVideoProvider(fetcher, agent, async host => {
@@ -157,7 +161,7 @@ test("content maps blocked socket DNS to UNSAFE_VIDEO_URL with the default chann
   const { task } = await fixture(t, () => assert.fail("请求不应到达网关"));
   delete process.env.MODEL_ALLOW_PRIVATE_BASE_URL;
   t.after(() => { process.env.MODEL_ALLOW_PRIVATE_BASE_URL = "true"; });
-  const lookup = t.mock.method(dns.promises, "lookup", async (host, options) => {
+  const lookup = t.mock.method(dns.promises, "lookup", async (host: string, options: dns.LookupOptions) => {
     assert.equal(host, "gateway.test");
     assert.equal(options.all, true);
     return [{ address: "10.0.0.1", family: 4 }];
@@ -334,11 +338,11 @@ test("video download socket accepts a detected TUN mapping but rejects the DNS e
   const { task } = await fixture(t, (_req, res) => res.end(bytes));
   const connect = net.connect;
   // Route only accepted DNS answers to the loopback fixture.
-  t.mock.method(net, "connect", options => {
+  t.mock.method(net, "connect", (options: net.TcpNetConnectOpts) => {
     assert.equal(options.host, "gateway.test");
     return connect({ ...options, lookup(host, flags, callback) {
-      options.lookup(host, flags, error => {
-        if (error) return callback(error);
+      options.lookup!(host, flags, error => {
+        if (error) return callback(error, []);
         if (flags.all) callback(null, [{ address: "127.0.0.1", family: 4 }]);
         else callback(null, "127.0.0.1", 4);
       });
@@ -365,4 +369,33 @@ test("网关或成片下载 HTTP 错误保留状态码供轮询器判断重试",
     await assert.rejects(provider.queryTask(task), { code: "VIDEO_PROVIDER_FAILED", status });
     await assert.rejects(provider.downloadVideo(task), { code: "VIDEO_DOWNLOAD_FAILED", status });
   }
+});
+
+test("只有明确拒绝且能解析、无任务 ID 的 POST 响应允许释放占位", async t => {
+  let status = 400, text = "";
+  const { provider, channel, task } = await fixture(t, (_req, res) => res.writeHead(status).end(text));
+  const submit = () => provider.submitTask({ channel, prompt: "shot", durationSeconds: 5,
+    aspectRatio: "9:16", resolution: "768P", images: [], videos: [] });
+  const ambiguous = (error: unknown) => {
+    assert.ok(error instanceof VideoProviderError);
+    assert.equal(error.status, status);
+    assert.ok(!("confirmedUnaccepted" in error && error.confirmedUnaccepted));
+    assert.doesNotMatch(JSON.stringify(error) + error.message, /task-secret|private-gateway-credential|<html>/);
+    return true;
+  };
+  for (text of ["<html>400</html>", '{"id":"task-secret"', "null", "[]", "42", '"rejected"',
+    ...[{ id: "task-secret" }, { task_id: "task-secret" }, { taskId: "task-secret" },
+      { data: { id: "task-secret" } }, { error: { task_id: "task-secret" } },
+      { id: "task-secret", message: apiKey }].map(data => JSON.stringify(data))]) {
+    await assert.rejects(submit(), ambiguous);
+  }
+  status = 429;
+  text = "<html>429</html>";
+  await assert.rejects(submit(), ambiguous);
+  text = JSON.stringify({ error: { code: "input_format_unsupported" } });
+  for (status of [408, 409, 425, 499, 500]) await assert.rejects(submit(), ambiguous);
+  for (status of [400, 401, 403, 404, 405, 413, 415, 422, 429]) {
+    await assert.rejects(submit(), { status, code: "input_format_unsupported", confirmedUnaccepted: true });
+  }
+  await assert.rejects(provider.queryTask(task), ambiguous);
 });

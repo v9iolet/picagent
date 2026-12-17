@@ -7,6 +7,7 @@ import test, { type TestContext } from "node:test";
 import { Pool } from "pg";
 import sharp from "sharp";
 import { workspaceOwnerId } from "@picagent/core/auth/request-actor";
+import { VibeApiVideoProvider } from "@picagent/core/providers/vibeapi-video-provider";
 import { modelChannelNetwork } from "@picagent/core/providers/model-channel-network";
 import { buildVideoSubmitBody } from "@picagent/core/providers/video-protocol";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
@@ -217,6 +218,7 @@ test("CLI 用 admin 预演，审核商品图后双模型同题隔离，签名只
   assert.match(report, /magi-2\/video.mp4/);
   assert.match(report, /doubao-seedance-2-5-260628\/video.mp4/);
   assert.ok(report.includes(first.soundCue));
+  assert.ok(report.includes(`计划切镜 ${first.cutCount} 次`));
   args[3] = second.id;
   await run("prepare-ref", "--image-model", qwen, "--execute");
   await runSeedCommand(["review-ref", ...approve.map(arg => arg === first.id ? second.id : arg)], dir);
@@ -605,22 +607,26 @@ test("公网商品图不可达或内容变动时禁止提交视频", async t => 
   });
 });
 
-test("明确 400 和 429 无任务 ID 可重试，超时、5xx 和带 ID 的异常保留对账锁", async t => {
+test("明确 400 和 429 无任务 ID 可重试，缺少确认、非白名单或带 ID 时保留对账锁", async t => {
   const dir = await tempDir(t);
   const { provider, calls } = fakeProvider();
   const submit = provider.submitTask;
   const run = () => withState(dir, true, state => generate(state, [first], owner, channel, 1, provider, mockMedia));
   for (const status of [400, 429]) {
-    provider.submitTask = async () => { throw Object.assign(new Error(signedUrl), { status }); };
+    provider.submitTask = async () => { throw Object.assign(new Error(signedUrl), { status, confirmedUnaccepted: true }); };
     await assert.rejects(run(), /未受理/);
     const raw = await readFile(join(dir, "state.json"), "utf8");
     assert.doesNotMatch(raw, /Signature/);
     assert.equal(JSON.parse(raw).tasks[0].failed, true);
+    assert.equal(JSON.parse(raw).tasks[0].confirmedUnaccepted, true);
   }
   provider.submitTask = submit;
   await run();
   assert.equal(calls.length, 1);
-  for (const cause of [{ status: 408 }, { status: 502 }, { status: 400, providerTaskId: "pending" }]) {
+  const [accepted] = JSON.parse(await readFile(join(dir, "state.json"), "utf8")).tasks;
+  assert.equal(accepted.confirmedUnaccepted, undefined);
+  for (const cause of [{ status: 400 }, { status: 499, confirmedUnaccepted: true },
+    { status: 400, confirmedUnaccepted: true, providerTaskId: "pending" }]) {
     const folder = await tempDir(t);
     let attempts = 0;
     provider.submitTask = async () => { attempts++; throw cause; };
@@ -711,5 +717,87 @@ test("商品图拒绝低清图，退回后才重做，MinIO 上传失败可免�
     assert.equal(await readFile(join(dir, first.id, "product-url.secret"), "utf8"), signedUrl);
     assert.doesNotMatch(await readFile(join(dir, "state.json"), "utf8"), /Signature|secret=/);
     assert.equal(submit.mock.callCount(), 3);
+  });
+});
+
+test("真实视频协议遇到模糊拒绝时锁定预算，换模型也不能绕过对账", async t => {
+  const env = process.env;
+  process.env = { ...env, MODEL_ARCHIVE_MODE: "off" };
+  t.after(() => { process.env = env; });
+  const cases: [number, string][] = [
+    [400, '{"id":"pending"}'], [400, '{"task_id":"pending"}'], [400, '{"taskId":"pending"}'],
+    [400, '{"data":{"id":"pending"}}'], [400, '{"error":{"task_id":"pending"}}'],
+    [400, JSON.stringify({ id: "pending", message: channel.apiKey })], [400, "<html>"], [429, "<html>"],
+    [400, '{"id":"pending"'], [400, "[]"], [429, "null"],
+    ...[408, 409, 425, 499, 502].map((status): [number, string] => [status, '{"error":"failed"}']),
+  ];
+  for (const [status, text] of cases) {
+    const dir = await tempDir(t);
+    let attempts = 0;
+    const provider = new VibeApiVideoProvider(async (_url, init) => {
+      assert.equal(init?.method, "POST");
+      attempts++;
+      return new Response(text, { status });
+    }, undefined, async () => [{ address: "1.1.1.1", family: 4 }]);
+    const run = () => withState(dir, true, state => generate(state, [first], owner, channel, 1, provider, mockMedia));
+    await assert.rejects(run(), /对账/);
+    await withState(dir, false, async state => {
+      assert.equal(state.tasks.length, 1);
+      assert.equal(state.tasks[0].failed, undefined);
+      assert.equal(state.tasks[0].providerTaskId, undefined);
+      const preview = plan(state, [first], owner, { ...channel, model: "magi-2" }, 1);
+      assert.equal(preview.history, 1);
+      assert.ok(preview.blockers.some(b => b.includes(`${first.id} (${channel.model}) 提交结果未知`)));
+      assert.match(preview.blockers.join(), /预算/);
+    });
+    await assert.rejects(run(), /对账/);
+    assert.equal(attempts, 1);
+  }
+});
+
+test("状态读取拒绝非法 productImages 和空模型，兼容未记录商品图的旧状态", async t => {
+  const dir = await tempDir(t, false);
+  const file = join(dir, "state.json");
+  const base = { version: 1, tasks: [] };
+  await writeFile(file, JSON.stringify(base));
+  await withState(dir, false, async state => assert.deepEqual(state.productImages, {}));
+  for (const productImages of [null, [], 3, "bad", false]) {
+    await writeFile(file, JSON.stringify({ ...base, productImages }));
+    await assert.rejects(withState(dir, false, async () => {}), /state.json 无效/);
+  }
+  for (const model of [undefined, null, "", "  ", 42]) {
+    const tasks = [{ model, id: first.id, key: "key", submitted: "now" }];
+    await writeFile(file, JSON.stringify({ ...base, tasks }));
+    await assert.rejects(withState(dir, false, async () => {}), /state.json 无效/);
+  }
+});
+
+test("ffmpeg 3 秒短片仍能按时间顺序抽五帧并准确报告时长不合格", async t => {
+  if (spawnSync(ffmpeg, ["-version"]).error || spawnSync(ffprobe, ["-version"]).error) return t.skip("需要 ffmpeg 和 ffprobe");
+  const dir = await tempDir(t, false);
+  const file = join(dir, "video.mp4");
+  execFileSync(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "color=s=720x1280:r=12:d=3",
+    "-c:v", "libx264", "-preset", "ultrafast", file]);
+  const qc = await inspectAndCover(dir, sha256(await readFile(file)), 500);
+  assert.ok(!qc.passed);
+  assert.match(qc.reason, /时长 3s 不在 4.000–6.000s/);
+  assert.equal(qc.frames?.length, 5);
+  assert.ok(qc.frames?.every((time, i, times) => time > (times[i - 1] ?? 0) && time <= 2.95));
+  assert.equal((await sharp(join(dir, "contact-sheet.webp")).metadata()).width, 3600);
+});
+
+test("旧版仅凭 HTTP 状态码判为未受理的记录重新占用预算，不能自动重发", async t => {
+  const dir = await tempDir(t);
+  const file = join(dir, "state.json");
+  const saved = JSON.parse(await readFile(file, "utf8"));
+  saved.tasks.push({ id: first.id, model: channel.model, key: taskKey(first, channel.model, sha256(product)),
+    submitted: "now", ownerUserId: owner, channelId: channel.source.channelId, endpointHash: sha256(channel.baseUrl),
+    failed: true, failureReason: "HTTP 429 未受理" });
+  await writeFile(file, JSON.stringify(saved));
+  const { provider, calls } = fakeProvider();
+  await withState(dir, true, async state => {
+    assert.equal(plan(state, [first], owner, channel, 1).history, 1);
+    await assert.rejects(generate(state, [first], owner, channel, 1, provider, mockMedia), /对账/);
+    assert.equal(calls.length, 0);
   });
 });
