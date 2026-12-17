@@ -141,7 +141,9 @@ export class VibeApiVideoProvider implements VideoProvider {
     catch { if (response.ok) throw invalidResponse(); data = {}; }
     if (!response.ok) {
       const { errorCode, errorMessage } = upstreamError(data);
-      throw new VideoProviderError(errorCode, errorMessage, response.status);
+      const error = new VideoProviderError(errorCode, errorMessage, response.status);
+      if (body && (data.id || data.task_id)) throw Object.assign(error, { hasTaskId: true });
+      throw error;
     }
     return data;
   }

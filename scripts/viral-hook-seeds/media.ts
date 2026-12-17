@@ -35,17 +35,24 @@ export async function prepareVideo(dir: string, original: { mediaId: string; sha
   const target = join(dir, "video.mp4");
   const bytes = await readFile(source);
   if (sha256(bytes) !== original.sha256) throw new Error("原始下载 SHA-256 不符，请恢复原文件");
-  if (!stripAudio) {
+  const { streams } = await probe(source);
+  const video = streams.find((s: Stream) => s.codec_type === "video");
+  if (!video) throw new Error("原片缺少视频轨");
+  const videoTranscoded = video.codec_name !== "h264" || video.pix_fmt !== "yuv420p";
+  if (!videoTranscoded && !stripAudio) {
     await atomicWrite(target, bytes);
-    return original.sha256;
+    return { videoSha256: original.sha256, videoTranscoded };
   }
-  const tmp = join(dir, "silent.tmp.mp4");
+  const tmp = join(dir, "video.tmp.mp4");
   try {
     await run(ffmpeg(), [
-      "-nostdin", "-v", "error", "-y", "-i", source, "-map", "0:v", "-c:v", "copy", "-an", tmp,
-    ], { timeout: 60_000 }).catch(() => { throw new Error("ffmpeg 去音轨失败，已保留原片，可重跑继续处理"); });
+      "-nostdin", "-v", "error", "-y", "-i", source, "-map", "0:v:0",
+      ...(stripAudio ? ["-an"] : ["-map", "0:a:0?", "-c:a", "copy"]),
+      ...(videoTranscoded ? ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "medium"] : ["-c:v", "copy"]),
+      "-movflags", "+faststart", tmp,
+    ], { timeout: 180_000 }).catch(() => { throw new Error("ffmpeg 转码或去音轨失败，已保留原片，可重跑继续处理"); });
     await rename(tmp, target);
-    return sha256(await readFile(target));
+    return { videoSha256: sha256(await readFile(target)), videoTranscoded };
   } finally { await rm(tmp, { force: true }); }
 }
 
@@ -75,20 +82,37 @@ export function inspectVideo(bytes: Buffer) {
   return checkMetadata(metadata(bytes));
 }
 
-async function probe(path: string, meta: ReturnType<typeof inspectVideo>) {
+interface Stream {
+  codec_type: string;
+  codec_name: string;
+  pix_fmt?: string;
+  duration: string;
+  width: number;
+  height: number;
+  sample_aspect_ratio?: string;
+  tags?: { rotate?: string };
+  side_data_list?: { rotation?: number }[];
+}
+
+interface Probe {
+  format: { duration: string };
+  streams: Stream[];
+}
+
+async function probe(path: string): Promise<Probe> {
   const output = await run(ffprobe(), [
-    "-v", "error", "-select_streams", "v:0", "-show_format", "-show_streams", "-of", "json", path,
+    "-v", "error", "-show_format", "-show_streams", "-of", "json", path,
   ], { timeout: 30_000 }).catch(error => {
     // Let spawn failures escape inspectAndCover so a retry can reuse the download.
     if (error.syscall) throw error;
     throw new Error("ffprobe 无法读取视频");
   });
-  return inspectProbe(output.stdout, meta);
+  return JSON.parse(output.stdout);
 }
 
-export function inspectProbe(json: string, meta: { width: number; height: number }) {
-  const { format, streams: [video] } = JSON.parse(json);
-  if (video?.codec_name !== "h264") throw new Error("ffprobe 未检测到 H.264 视频轨");
+export function inspectProbe({ format, streams }: Probe, meta: { width: number; height: number }, requireAudio: boolean) {
+  const video = streams.find(s => s.codec_type === "video");
+  if (video?.codec_name !== "h264" || video.pix_fmt !== "yuv420p") throw new Error("ffprobe 未检测到 8-bit H.264 视频轨");
   const quarterTurn = (angle: unknown) => Math.abs(Number(angle)) % 180 === 90;
   const rotated = quarterTurn(video.tags?.rotate) ||
     video.side_data_list?.some((s: { rotation?: number }) => quarterTurn(s.rotation));
@@ -99,7 +123,25 @@ export function inspectProbe(json: string, meta: { width: number; height: number
   const durationSeconds = Number(format.duration), trackSeconds = Number(video.duration);
   checkDuration("ffprobe 容器", durationSeconds);
   checkDuration("ffprobe 视频轨", trackSeconds);
-  return { durationSeconds, trackSeconds };
+  const audio = streams.find(s => s.codec_type === "audio");
+  if (requireAudio) {
+    if (audio?.codec_name !== "aac") throw new Error("缺少 AAC 音轨");
+    if (!(Math.abs(Number(audio.duration) - trackSeconds) <= 0.25)) throw new Error("音视频轨时长差超过 0.25s");
+  }
+  return { durationSeconds, trackSeconds, audioSeconds: audio ? Number(audio.duration) : undefined };
+}
+
+async function detectVolume(path: string) {
+  const { stderr } = await run(ffmpeg(), [
+    "-nostdin", "-i", path, "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-",
+  ], { timeout: 30_000 }).catch(error => {
+    if (error.syscall) throw error;
+    throw new Error("无法分析音量");
+  });
+  const mean = Number(stderr.match(/mean_volume:\s*(-?[\d.]+) dB/)?.[1]);
+  const max = Number(stderr.match(/max_volume:\s*(-?[\d.]+) dB/)?.[1]);
+  if (!Number.isFinite(mean) || !Number.isFinite(max)) throw new Error("无法解析音量");
+  return { mean, max };
 }
 
 async function frame(path: string, time: number) {
@@ -115,7 +157,7 @@ async function frame(path: string, time: number) {
 }
 
 async function contactSheet(dir: string, path: string, duration: number) {
-  const times = [0.2, 1.5, 2.9, Number((duration - 0.2).toFixed(6))];
+  const times = [0.2, 1.3, 2.5, 3.7, Number((duration - 0.2).toFixed(6))];
   const images = [];
   for (const [i, time] of times.entries()) {
     // Keep the entire frame, including corners and edges where watermarks can appear.
@@ -123,29 +165,34 @@ async function contactSheet(dir: string, path: string, duration: number) {
     await atomicWrite(join(dir, `frame-${i + 1}.webp`), input);
     images.push({ input, left: i * 720, top: 0 });
   }
-  const sheet = await sharp({ create: { width: 2880, height: 1280, channels: 3, background: "black" } })
+  const sheet = await sharp({ create: { width: 3600, height: 1280, channels: 3, background: "black" } })
     .composite(images).webp({ lossless: true }).toBuffer();
   await atomicWrite(join(dir, "contact-sheet.webp"), sheet);
   return times;
 }
 
-export async function inspectAndCover(dir: string, videoHash: string, revealAtMs: number | null) {
+export async function inspectAndCover(dir: string, videoHash: string, revealAtMs: number | null, requireAudio = true) {
   const path = join(dir, "video.mp4");
   const bytes = await readFile(path);
   if (sha256(bytes) !== videoHash) throw new Error("本地视频 SHA-256 不符，请恢复原文件");
   let frames: number[] | undefined;
+  let volume: Awaited<ReturnType<typeof detectVolume>> | undefined;
   try {
     const meta = metadata(bytes);
     frames = await contactSheet(dir, path, Math.min(meta.durationSeconds, meta.trackSeconds));
     checkMetadata(meta);
-    const ffprobe = await probe(path, meta);
+    const ffprobe = inspectProbe(await probe(path), meta, requireAudio);
+    if (requireAudio) {
+      volume = await detectVolume(path);
+      if (volume.max < -42) throw new Error(`峰值音量 ${volume.max} dB 低于 -42 dB`);
+    }
     const frameSeconds = ((revealAtMs ?? 2000) + 250) / 1000;
     const cover = await sharp(await frame(path, frameSeconds)).resize({ height: 960 }).webp().toBuffer();
     await atomicWrite(join(dir, "cover.webp"), cover);
-    return { passed: true as const, ...meta, ffprobe, frames, frameSeconds, coverSha256: sha256(cover) };
+    return { passed: true as const, ...meta, ffprobe, volume, frames, frameSeconds, coverSha256: sha256(cover) };
   } catch (error) {
     if (!(error instanceof Error) || "syscall" in error) throw error;
-    return { passed: false as const, frames, reason: error.message };
+    return { passed: false as const, frames, volume, reason: error.message };
   }
 }
 
