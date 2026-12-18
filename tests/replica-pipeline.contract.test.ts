@@ -1215,7 +1215,8 @@ test("replica single-card final selection, archive soft-delete, ZIP export, and 
   assert.equal(card1.taskStatus, "generated");
   assert.equal(card2.taskStatus, "failed");
   assert.equal(card2.errorCode, "TASK_IMAGE_PROVIDER_FAILED");
-  assert.ok(typeof card2.errorMessage === "string" && card2.errorMessage.length > 0);
+  assert.equal(card2.errorMessage, "复刻图片生成失败");
+  assert.equal(partial.pipeline?.errorMessage, "复刻图片生成失败");
 
   // Mark card1 current version as final (save to library action)
   const finalRes = await f.app.request(

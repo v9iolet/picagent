@@ -215,7 +215,10 @@ export async function requestText(input: TextInput, apiKey: string, signal: Abor
   } catch (error) {
     if (error instanceof PrivateModelUrlError) throw error;
     if (signal.aborted || (error instanceof Error && error.name === "AbortError")) throw new Error(`${scope}_TIMEOUT`);
-    throw new TypeError("fetch failed");
+    const causeCode = (error as { cause?: { code?: unknown }; code?: unknown })?.cause?.code ?? (error as { code?: unknown })?.code;
+    const err = new TypeError("fetch failed");
+    if (typeof causeCode === "string" && /^[A-Z][A-Z0-9_]{1,40}$/.test(causeCode)) Object.assign(err, { code: causeCode });
+    throw err;
   }
   const httpStatus = response.status;
   if (!response.ok) {

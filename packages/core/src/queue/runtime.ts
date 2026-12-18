@@ -110,7 +110,7 @@ export function isTransientError(error: unknown): boolean {
   if (/\bOBJECT_READ_(FAILED|TIMEOUT)\b/.test([e.code, e.message].join(" "))) return true;
   const status = e.status ?? e.statusCode ?? e.httpStatus ?? Number(e.message?.match(/(?:^|HTTP[_ :]*|\s)([45]\d\d)\b/i)?.[1]);
   if (status) return status === 429 || status === 408 || (status >= 500 && status < 600);
-  return /^(?:EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|UND_ERR_.*TIMEOUT|UND_ERR_SOCKET)$/.test(e.code ?? "") ||
+  return /^(?:EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|UND_ERR_.*TIMEOUT|UND_ERR_SOCKET)$/.test(e.code ?? "") ||
     e.name === "TimeoutError" || e.name === "AbortError" || /timeout|timed out|fetch failed|socket hang up/i.test(e.message ?? "") ||
     (e.cause !== error && isTransientError(e.cause));
 }

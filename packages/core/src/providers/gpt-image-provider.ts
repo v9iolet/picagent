@@ -50,6 +50,27 @@ async function readErrorBody(response: Response, apiKey: string): Promise<string
 // The paid edit already succeeded. Repeating it cannot recover the original download.
 export class ImageUrlDownloadError extends Error {}
 
+const PRE_SEND_CONNECT_CODES = new Set([
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+]);
+
+function readTransportCode(error: unknown): string | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 3 && current && typeof current === "object"; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && /^[A-Z][A-Z0-9_]{1,40}$/.test(code)) return code;
+    const next = (current as { cause?: unknown }).cause;
+    if (next === current) break;
+    current = next;
+  }
+  return undefined;
+}
+
 const PROVIDER_NAMES = {
   "openai-images": "openai-compatible-image",
   "dashscope-images": "dashscope-image",
@@ -180,7 +201,14 @@ export class GptImageProvider implements ImageProvider {
         : error instanceof Error && ["INVALID_PROVIDER_RESPONSE", "IMAGE_SIZE_UNSUPPORTED", "IMAGE_MASK_UNSUPPORTED", "IMAGE_REFERENCE_LIMIT_EXCEEDED", "IMAGE_TOO_MANY_PENDING_TASKS"].includes(error.message)
           ? error
           : new Error("IMAGE_PROVIDER_FAILED");
-      const responseAttributes = { ...(httpStatus !== undefined && { http_status: httpStatus }), ...(responseFormatUsed && { responseFormatUsed }) };
+      const transportCode = httpStatus === undefined ? readTransportCode(error) : undefined;
+      if (transportCode && !responseSummary) responseSummary = { transportCode };
+      else if (transportCode && responseSummary && !("transportCode" in responseSummary)) responseSummary = { ...responseSummary, transportCode };
+      const responseAttributes = {
+        ...(httpStatus !== undefined && { http_status: httpStatus }),
+        ...(responseFormatUsed && { responseFormatUsed }),
+        ...(transportCode && { transport_code: transportCode }),
+      };
       const fallback = fallbackMetadata();
       await failModelArchive(archive, normalized, fallback ? { ...fallback, httpStatus, ...responseSummary } : responseSummary);
       failObservation(observation, normalized, { ...responseAttributes, ...fallback });
@@ -189,6 +217,10 @@ export class GptImageProvider implements ImageProvider {
       if (responseFormatUsed === "url") throw new ImageUrlDownloadError(normalized.message);
       // Keep upstream rejections classifiable for the queue without forwarding the response body.
       if (httpStatus !== undefined && httpStatus >= 400) Object.assign(normalized, { httpStatus });
+      // Only attach pre-send connect codes so the queue can retry safely without risking double billing.
+      if (httpStatus === undefined && responseFormatUsed === undefined && transportCode && PRE_SEND_CONNECT_CODES.has(transportCode)) {
+        Object.assign(normalized, { code: transportCode });
+      }
       throw normalized;
     } finally {
       clearTimeout(timeout);
