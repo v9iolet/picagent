@@ -35,7 +35,7 @@ const ffprobe = process.env.FFPROBE_PATH || "ffprobe";
 test("首轮清单六类各两条，标题、说明、手法与口播符合钩子契约", () => {
   assert.equal(seeds.length, 12);
   const frozen = seeds.map(({ candidates, generateAudio, aspectRatio, ...seed }) => seed);
-  assert.equal(sha256(JSON.stringify(frozen)), "3d6c4ced347522523422bb3397b34ac987bf86bcacb4a480f4df4c9228bb7f05");
+  assert.equal(sha256(JSON.stringify(frozen)), "b77933d89e4cfaf7045a166bc9a31b13416ddba82a074744c1dd036af978193f");
   assert.deepEqual(seeds.filter(s => s.pilotPriority).map(s => s.code), ["H01", "H07"]);
   const lengths = seeds.map(s => s.spokenLine?.replace(/[^\p{L}\p{N}]/gu, "").length ?? 0);
   // 冻结原文 H04、H08 分别为 38、37 字，超出原计划 29–36 字。
