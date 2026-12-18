@@ -9,7 +9,8 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { afterEach, test, type TestContext } from "node:test";
 import { Agent } from "undici";
 import { createPublicUrlDispatcher } from "@picagent/core/providers/public-url-network";
-import { VideoProviderError } from "@picagent/core/providers/video-protocol";
+import { buildVideoSubmitBody, renderVideoPromptPlaceholders, VideoProviderError } from "@picagent/core/providers/video-protocol";
+import { defaultVideoOptions } from "@picagent/shared/model-settings";
 import { VibeApiVideoProvider } from "@picagent/core/providers/vibeapi-video-provider";
 
 const bytes = Buffer.alloc(40);
@@ -63,6 +64,81 @@ test("预留视频协议不会向兼容网关发送请求", async t => {
   assert.equal(logs.mock.calls.filter(call => String(call.arguments[0]).includes("MODEL_PROTOCOL_NOT_AVAILABLE")).length, 6);
 });
 
+const wan = "wan3.0-video-1080p";
+const grok = "grok-imagine-video-1.5";
+const dataUri = "data:image/png;base64,YWJj";
+const imageUrl = "https://cdn.test/product.png";
+
+test("参考素材统一校验零基和一基索引，再按模型渲染", () => {
+  const description = "视频5秒，视频9:16，视频1080p";
+  assert.equal(renderVideoPromptPlaceholders(description, grok, 0, 0), description);
+  const prompt = "{{IMAGE_2}} <IMAGE_1> <Picture 2> @Image2 图2 <VIDEO_0> {{VIDEO_1}}";
+  for (const [model, image, video] of [
+    [wan, "图2", "视频1"], [grok, "<IMAGE_1>", "<VIDEO_0>"],
+    ["MiniMax-H3", "<Picture 2>", "<Video 1>"], ["magi-2", "@Image2", "@Video1"],
+  ]) {
+    assert.equal(renderVideoPromptPlaceholders(prompt, model, 2, 1), [image, image, image, image, image, video, video].join(" "));
+    for (const token of ["<IMAGE_-1>", "<IMAGE_2>", "<VIDEO_-1>", "<VIDEO_1>", "图0", "图3", "{{VIDEO_0}}"]) {
+      assert.throws(() => renderVideoPromptPlaceholders(token, model, 2, 1), { code: "INVALID_VIDEO_REFERENCE" });
+    }
+  }
+});
+
+test("Wan 3.0 仅发送参考图角色和字符串秒数，禁止内联图和视频", async t => {
+  const posts: unknown[] = [];
+  const { provider, channel } = await fixture(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    posts.push([req.method, req.url, JSON.parse(body)]);
+    res.end(JSON.stringify({ id: "wan-task" }));
+  });
+  const request = { channel: { ...channel, model: wan }, prompt: "使用{{IMAGE_1}}", images: [imageUrl], videos: [],
+    durationSeconds: 5, aspectRatio: "9:16", resolution: "1080p", generateAudio: false };
+  await assert.rejects(provider.submitTask({ ...request, images: [dataUri] }), { code: "PUBLIC_MEDIA_URL_REQUIRED" });
+  await assert.rejects(provider.submitTask({ ...request, videos: [imageUrl] }), { code: "VIDEO_REFERENCE_LIMIT_EXCEEDED" });
+  assert.equal((await provider.submitTask(request)).renderedPrompt, "使用图1");
+  assert.deepEqual(posts, [["POST", "/v1/videos", { model: wan, prompt: "使用图1", seconds: "5", aspect_ratio: "9:16",
+    reference_images: [{ url: imageUrl, role: "reference_image" }] }]]);
+});
+
+test("Grok 只在提交路径使用 generations，unknown 续查，参考图不锁首帧且最高 720p", async t => {
+  const calls: unknown[] = [];
+  const { provider, channel } = await fixture(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    calls.push([req.method, req.url, ...(body ? [JSON.parse(body)] : [])]);
+    if (req.url?.endsWith("/content")) res.end(bytes);
+    else res.end(JSON.stringify(body ? { id: "grok/id" } : { status: "unknown", progress: 0 }));
+  });
+  const request = { channel: { ...channel, model: grok }, prompt: "{{IMAGE_1}}", images: [dataUri], videos: [],
+    durationSeconds: 5, aspectRatio: "9:16", resolution: "720p", generateAudio: true };
+  await assert.rejects(provider.submitTask({ ...request, resolution: "1080p" }),
+    { code: "INVALID_VIDEO_OPTIONS", message: "当前视频模型使用参考图时分辨率最高支持 720p" });
+  await assert.rejects(provider.submitTask({ ...request, images: ["data:image/png;base64,!!!"] }), { code: "PUBLIC_MEDIA_URL_REQUIRED" });
+  const { providerTaskId, renderedPrompt } = await provider.submitTask(request);
+  assert.equal(renderedPrompt, "<IMAGE_0>");
+  const task = { channel: request.channel, providerTaskId };
+  assert.deepEqual(await provider.queryTask(task), { status: "pending", progress: 0 });
+  assert.deepEqual((await provider.downloadVideo(task)).bytes, bytes);
+  const body = { model: grok, prompt: "<IMAGE_0>", duration: 5, resolution: "720p", aspect_ratio: "9:16" };
+  assert.deepEqual(calls, [
+    ["POST", "/v1/videos/generations", { ...body, reference_images: [{ url: dataUri }] }],
+    ["GET", "/v1/videos/grok%2Fid"], ["GET", "/v1/videos/grok%2Fid/content"],
+  ]);
+  assert.deepEqual(buildVideoSubmitBody({ ...request, images: [], prompt: "shot", resolution: "1080p" }),
+    { ...body, prompt: "shot", resolution: "1080p" });
+  assert.deepEqual(buildVideoSubmitBody({ ...request, generateAudio: false, images: [imageUrl], resolution: "480p" }),
+    { ...body, resolution: "480p", reference_images: [{ url: imageUrl }], generate_audio: false });
+  assert.throws(() => buildVideoSubmitBody({ ...request, images: Array(8).fill(imageUrl) }), { code: "VIDEO_REFERENCE_LIMIT_EXCEEDED" });
+  assert.throws(() => buildVideoSubmitBody({ ...request, videos: [imageUrl] }), { code: "VIDEO_REFERENCE_LIMIT_EXCEEDED" });
+  assert.deepEqual(defaultVideoOptions("grok-imagine-video").resolutions, ["480p", "720p"]);
+  assert.deepEqual(defaultVideoOptions(grok), {
+    durations: Array.from({ length: 15 }, (_, i) => i + 1), resolutions: ["480p", "720p", "1080p"],
+    aspectRatios: ["9:16", "16:9", "1:1", "3:4", "4:3", "2:3", "3:2", "21:9"], maxReferenceImages: 7,
+    maxReferenceVideos: 0, supportsAudioToggle: true, requiresPublicMediaUrl: "videos_only",
+  });
+});
+
 test("submit and poll using the gateway wire protocol, normalize all states and failures", async t => {
   let response: unknown = { id: "task/id", status: "queued" };
   let count = 0;
@@ -112,7 +188,7 @@ test("submit and poll using the gateway wire protocol, normalize all states and 
     response = { status };
     assert.equal((await provider.queryTask(task)).status, "failed");
   }
-  response = { status: "unknown" };
+  response = { status: "invalid" };
   await assert.rejects(provider.queryTask(task), { code: "INVALID_VIDEO_RESPONSE" });
 });
 

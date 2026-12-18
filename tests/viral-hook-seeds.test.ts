@@ -9,7 +9,7 @@ import sharp from "sharp";
 import { workspaceOwnerId } from "@picagent/core/auth/request-actor";
 import { VibeApiVideoProvider } from "@picagent/core/providers/vibeapi-video-provider";
 import { modelChannelNetwork } from "@picagent/core/providers/model-channel-network";
-import { buildVideoSubmitBody } from "@picagent/core/providers/video-protocol";
+import { buildVideoSubmitBody, VideoProviderError } from "@picagent/core/providers/video-protocol";
 import { MemoryStorage } from "@picagent/core/storage/memory-storage";
 import type { VideoChannel, VideoProvider, VideoSubmitRequest } from "@picagent/core/types";
 import { hookLibraryManifest as seeds } from "@picagent/core/viral-video/hook-library-manifest";
@@ -29,6 +29,8 @@ const owner = "test-owner";
 const source = { baseUrl: "https://video.example.com/v1", channelId: "test-channel", channelName: "Vibe" };
 const channel: VideoChannel = { protocol: "openai-videos", source, model: "doubao-seedance-2-5-260628", apiKey: "test-key", baseUrl: source.baseUrl };
 const h3 = { ...channel, model: "MiniMax-H3" };
+const grok = { ...channel, model: "grok-imagine-video-1.5" };
+const wan = { ...channel, model: "wan3.0-video-1080p" };
 const ffmpeg = process.env.FFMPEG_PATH || "ffmpeg";
 const ffprobe = process.env.FFPROBE_PATH || "ffprobe";
 
@@ -71,6 +73,7 @@ test("首轮清单六类各两条，标题、说明、手法与口播符合钩�
 
 const signedUrl = "https://media.example.org/image.png?Expires=123&Signature=temp&secret=value";
 const product = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: "white" } }).png().toBuffer();
+const inlineProduct = "data:image/png;base64," + product.toString("base64");
 async function tempDir(t: TestContext, ready = true) {
   const dir = await mkdtemp(join(tmpdir(), "hook-seed-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -184,6 +187,15 @@ test("CLI 用 admin 预演，审核商品图后双模型同题隔离，签名只
   await assert.rejects(run("--execute"), /review-ref/);
   const approve = ["--id", first.id, "--status", "approved", "--reviewer", "A", "--reason", "露出清晰"];
   await runSeedCommand(["review-ref", ...approve], dir);
+  for (const [model, resolution] of [[grok.model, "720p"], [wan.model, "1080p"]]) {
+    await run("--dry-run", "--model", model, "--fail-fast");
+    const preview = JSON.parse(messages.at(-1)!);
+    assert.equal(preview.channelId, source.channelId);
+    assert.equal(preview.model, model);
+    assert.equal(preview.supports.resolution, resolution);
+    assert.equal(preview.failFast, true);
+    assert.deepEqual(preview.blockers, []);
+  }
   await writeFile(secret, "http://media.example.org/image.png");
   await assert.rejects(run("--execute"), /HTTPS/);
   await writeFile(secret, signedUrl);
@@ -228,6 +240,98 @@ test("CLI 用 admin 预演，审核商品图后双模型同题隔离，签名只
   await run("--resolution", "720p", "--execute");
   assert.equal(calls[2].resolution, "720p");
   assert.equal(calls[2].images[0], "https://static.example.org/hooks/" + second.id + "/product.png");
+});
+
+test("Grok 预演仅要求审核通过，提交前校验本地商品图，缺少直链也能内联", async t => {
+  const dir = await tempDir(t);
+  const { provider, calls } = fakeProvider();
+  const remote = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected HTTP"); });
+  await rm(join(dir, first.id, "product-url.secret"));
+  const path = join(dir, first.id, "product.png");
+  await writeFile(path, "tampered");
+  await withState(dir, true, async state => {
+    const image = state.productImages[first.id];
+    image.hasPublicUrl = false;
+    const preview = plan(state, [first], owner, grok);
+    assert.deepEqual(preview.blockers, []);
+    assert.deepEqual(preview.resolutions, ["480p", "720p"]);
+    assert.equal(preview.supports.resolution, "720p");
+    const invalid = plan(state, [first], owner, grok, 2, "1080p");
+    assert.equal(invalid.supports.resolution, null);
+    assert.match(invalid.blockers.join(), /1080p/);
+    for (const other of [wan, channel]) assert.match(plan(state, [first], owner, other).blockers.join(), /HTTPS/);
+    const review = image.review;
+    delete image.review;
+    await assert.rejects(generate(state, [first], owner, grok, 2, provider, mockMedia), /review-ref/);
+    image.review = review;
+    await assert.rejects(generate(state, [first], owner, grok, 2, provider, mockMedia), /SHA-256/);
+    assert.equal(calls.length, 0);
+    assert.equal(state.tasks.length, 0);
+    await writeFile(path, product);
+    await generate(state, [first], owner, grok, 2, provider, mockMedia);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].resolution, "720p");
+    assert.deepEqual(calls[0].images, [inlineProduct]);
+    assert.equal(remote.mock.callCount(), 0);
+  });
+  assert.doesNotMatch(await readFile(join(dir, "state.json"), "utf8"), /data:image/);
+});
+
+test("Grok 已受理任务即使缺少原图也可续查，不会重新提交", async t => {
+  const dir = await tempDir(t);
+  const { provider, calls, queries } = fakeProvider();
+  const query = provider.queryTask;
+  const run = () => withState(dir, true, state => generate(state, [first], owner, grok, 1, provider, mockMedia));
+  provider.queryTask = async () => { throw new Error("断网"); };
+  await assert.rejects(run(), /续查/);
+  await rm(join(dir, first.id, "product.png"));
+  provider.queryTask = query;
+  await run();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(queries, ["task-1"]);
+});
+
+test("Grok 显式参考图和 Wan 公网直链均须校验远端字节", async t => {
+  const dir = await tempDir(t);
+  const { provider, calls } = fakeProvider();
+  const remote = t.mock.method(globalThis, "fetch", async () => new Response(new Uint8Array(Buffer.concat([product, product]))));
+  await withState(dir, true, async state => {
+    await assert.rejects(generate(state, [{ ...first, referenceUrl: signedUrl }], owner, grok, 2, provider, mockMedia), /不可达或 SHA-256/);
+    await assert.rejects(generate(state, [first], owner, wan, 2, provider, mockMedia), /不可达或 SHA-256/);
+    assert.equal(remote.mock.callCount(), 2);
+    assert.equal(calls.length, 0);
+    remote.mock.restore();
+    await generate(state, [{ ...first, referenceUrl: signedUrl }], owner, grok, 2, provider, mockMedia);
+    await generate(state, [first], owner, wan, 2, provider, mockMedia);
+    assert.deepEqual(calls.map(r => r.images), [[signedUrl], [signedUrl]]);
+  });
+});
+
+test("--fail-fast 异步失败与明确未受理都停止批次，重跑不再提交，状态和报告只保留安全错误码", async t => {
+  for (const [code, reason] of [
+    ["input_download_failed", "上游失败: input_download_failed"], [signedUrl, "上游失败"], [channel.apiKey, "上游失败"],
+    ["model_not_found", "HTTP 404 未受理"],
+  ]) {
+    const dir = await tempDir(t);
+    const { provider } = fakeProvider();
+    const submit = provider.submitTask;
+    let attempts = 0;
+    provider.submitTask = async request => {
+      attempts++;
+      if (code === "model_not_found") throw Object.assign(new VideoProviderError(code, signedUrl, 404), { confirmedUnaccepted: true });
+      return submit(request);
+    };
+    provider.queryTask = async () => ({ status: "failed", errorCode: code, errorMessage: signedUrl + channel.apiKey });
+    const run = () => withState(dir, true, state => generate(state, [first, second], owner, grok, 2, provider, mockMedia, undefined, true));
+    await assert.rejects(run(), code === "model_not_found" ? /HTTP 404 未受理 \(model_not_found\)/ : new RegExp(reason));
+    await assert.rejects(run(), /禁止重复提交/);
+    assert.equal(attempts, 1);
+    const raw = await readFile(join(dir, "state.json"), "utf8");
+    const report = await readFile(join(dir, "qc-report.md"), "utf8");
+    assert.equal(JSON.parse(raw).tasks[0].failureReason, reason);
+    assert.ok(report.includes(reason));
+    assert.doesNotMatch(raw + report, /test-key|secret=|Signature=|data:image/);
+  }
 });
 
 test("预算累计跨版本、失败与历史任务，拒绝越界和并发写入", async t => {
@@ -388,7 +492,7 @@ test("H3 分两次 --only 各取六类一条，复用历史预算，审批需人
   assert.equal(calls.length, 12);
   for (const request of calls) {
     assert.equal(request.resolution, "768P");
-    assert.deepEqual(buildVideoSubmitBody(request), { model: h3.model, prompt: request.prompt.replaceAll("{{IMAGE_1}}", "<Picture 1>"), aspect_ratio: "9:16", seconds: "5", image_urls: [signedUrl] });
+    assert.deepEqual(buildVideoSubmitBody(request), { model: h3.model, prompt: request.prompt.replaceAll("{{IMAGE_1}}", "<Picture 1>"), aspect_ratio: "9:16", seconds: "5", image_urls: [inlineProduct] });
   }
   const review = ["review", "--id", first.id, "--status", "approved", "--reviewer", "A", "--reason", "画面干净"];
   await assert.rejects(runSeedCommand(review, dir), /confirm-no-watermark/);

@@ -2,6 +2,7 @@ import { modelChannelNetwork } from "./model-channel-network.js";
 import { lookup } from "node:dns/promises";
 import { randomUUID } from "node:crypto";
 import type { Dispatcher } from "undici";
+import { isGrokVideo } from "@picagent/shared/model-settings";
 import { providerBaseUrl } from "../model-settings.js";
 import { logObservation } from "../observability.js";
 import { failModelArchive, finishModelArchive, startModelArchive } from "../prompt-archive.js";
@@ -85,7 +86,7 @@ function taskEndpoint(request: VideoQueryRequest) {
 function parseStatus(data: Record<string, unknown>): VideoQueryResult {
   const status = String(data.status).toLowerCase();
   const progress = typeof data.progress === "number" && Number.isFinite(data.progress) ? { progress: data.progress } : {};
-  if (["queued", "pending", "waiting", "created", "initializing", "in_progress", "processing", "running", "submitted"].includes(status)) return { status: "pending", ...progress };
+  if (["unknown", "queued", "pending", "waiting", "created", "initializing", "in_progress", "processing", "running", "submitted"].includes(status)) return { status: "pending", ...progress };
   if (["failed", "cancelled", "canceled"].includes(status)) return { status: "failed", ...progress, ...upstreamError(data) };
   if (!["completed", "succeeded"].includes(status)) throw invalidResponse();
   const first = Array.isArray(data.data) ? object(data.data[0]) : {};
@@ -172,7 +173,7 @@ export class VibeApiVideoProvider implements VideoProvider {
       imageByteLengths: request.images.map(image => image.startsWith("data:") ?
         Buffer.byteLength(image.slice(image.indexOf(",") + 1), "base64") : Buffer.byteLength(image)) };
     return observe("submit", request.channel, input, async () => {
-      const endpoint = videosEndpoint(request.channel);
+      const endpoint = videosEndpoint(request.channel) + (isGrokVideo(request.channel.model) ? "/generations" : "");
       const body = buildVideoSubmitBody(request);
       // The gateway fetches these links from its own network. Reject private answers visible here as well.
       const hosts = new Set([...request.images, ...request.videos].filter(raw => !raw.startsWith("data:"))

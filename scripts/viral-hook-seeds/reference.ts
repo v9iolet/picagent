@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";
-import type { ImageProtocol } from "@picagent/shared/model-settings";
+import type { ImageProtocol, VideoOptions } from "@picagent/shared/model-settings";
 import { waitForImageTask } from "@picagent/core/providers/async-image-task";
 import { downloadImageUrl } from "@picagent/core/providers/download-image-url";
 import { buildImageRequest, imageEndpoint, readImageResult } from "@picagent/core/providers/image-protocol";
@@ -28,9 +28,11 @@ export function publicHttps(raw: string) {
   return url;
 }
 
-export function referenceUrl(state: SeedState, seed: HookSample) {
+// A missing URL here means the approved local image will be embedded at submission.
+export function referenceUrl(state: SeedState, seed: HookSample, policy: VideoOptions["requiresPublicMediaUrl"] = "all_media") {
   const image = state.productImages[seed.id];
   if (image?.review?.status !== "approved") throw new Error(seed.id + " 商品定妆图尚未通过 review-ref");
+  if (policy === "videos_only" && seed.referenceUrl === undefined) return;
   try {
     const url = publicHttps(seed.referenceUrl ?? readFileSync(join(state.dir, seed.id, "product-url.secret"), "utf8").trim());
     if (!seed.referenceUrl && (!image.hasPublicUrl || url.host !== image.publicUrlHost)) throw new Error();
@@ -44,6 +46,11 @@ async function localImage(state: SeedState, id: string) {
   const bytes = await readFile(join(state.dir, id, "product.png"));
   if (sha256(bytes) !== state.productImages[id].sha256) throw new Error(id + " 商品图 SHA-256 不符");
   return bytes;
+}
+
+export async function localImageDataUri(state: SeedState, id: string) {
+  const bytes = await localImage(state, id);
+  return "data:image/png;base64," + bytes.toString("base64");
 }
 
 export async function verifyReference(state: SeedState, id: string, url: string) {

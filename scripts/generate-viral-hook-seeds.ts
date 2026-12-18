@@ -2,7 +2,7 @@
  * pnpm exec tsx --conditions=development scripts/generate-viral-hook-seeds.ts <command> [options]
  * prepare-ref --owner <userId|email|username> [--only <ids>] [--image-model <model>] [--max-images 24] [--public-ref-base-url <https://...>] [--execute]
  * review-ref --id <id> --status approved|rejected --reviewer <name> --reason <text>
- * generate --owner <userId|email|username> [--only <ids>] [--model <model>] [--resolution 1080p] [--max-tasks 24] [--execute]
+ * generate --owner <userId|email|username> [--only <ids>] [--model <model>] [--resolution 1080p] [--max-tasks 24] [--fail-fast] [--execute]
  * review --id <id> [--model <model>] --status approved|rejected --reviewer <name> --reason <text> [--confirm-no-watermark]
  * Only expose <id>/product.png at the public base. Never serve this workspace. To refresh a MinIO
  * signature, repeat prepare-ref. Reconcile pending imageAttempts before marking them failed.
@@ -18,6 +18,7 @@
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
+import { resolveModelSpec } from "@picagent/shared/model-settings";
 import type { VideoProvider } from "@picagent/core/types";
 import { runWithOwnerUserId } from "@picagent/core/auth/request-actor";
 import { loadServerConfig } from "@picagent/core/config";
@@ -35,8 +36,12 @@ async function resolveChannel<C extends "image" | "video">(settings: ModelSettin
   const { channels, preferences } = await settings.read();
   const matches = channels.filter(c => c.hasApiKey && c.models.some(m => m.capability === capability && m.id === modelId));
   const channel = matches.find(c => c.id === preferences[capability]?.channelId) ?? matches[0];
-  if (!channel) return null;
-  return settings.resolve(capability, { channelId: channel.id, modelId });
+  if (channel) return settings.resolve(capability, { channelId: channel.id, modelId });
+  if (capability !== "video" || !modelId.trim()) return null;
+  // Use the preferred gateway for unlisted video IDs without changing the owner's settings.
+  const preferred = await settings.resolve(capability);
+  if (preferred?.protocol !== "openai-videos") return null;
+  return { ...preferred, model: modelId, ...resolveModelSpec(modelId, "video", "openai-videos") };
 }
 
 export async function runSeedCommand(args: string[], dir = workspacePath("var", "viral-hook-seeds"),
@@ -44,7 +49,7 @@ export async function runSeedCommand(args: string[], dir = workspacePath("var", 
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     owner: { type: "string" }, only: { type: "string" }, "max-tasks": { type: "string" },
     "max-images": { type: "string" }, "public-ref-base-url": { type: "string" }, "image-model": { type: "string" },
-    model: { type: "string" }, resolution: { type: "string" },
+    model: { type: "string" }, resolution: { type: "string" }, "fail-fast": { type: "boolean" },
     execute: { type: "boolean" }, "dry-run": { type: "boolean" },
     id: { type: "string" }, status: { type: "string" }, reason: { type: "string" }, reviewer: { type: "string" },
     "confirm-no-watermark": { type: "boolean" },
@@ -54,7 +59,7 @@ export async function runSeedCommand(args: string[], dir = workspacePath("var", 
   const common = ["owner", "only", "execute", "dry-run"];
   const review = ["id", "status", "reason", "reviewer"];
   const commands: Record<string, string[]> = {
-    generate: [...common, "max-tasks", "model", "resolution"],
+    generate: [...common, "max-tasks", "model", "resolution", "fail-fast"],
     "prepare-ref": [...common, "max-images", "image-model", "public-ref-base-url"],
     "review-ref": review,
     review: [...review, "confirm-no-watermark", "model"],
@@ -125,8 +130,8 @@ export async function runSeedCommand(args: string[], dir = workspacePath("var", 
       const channel = await resolveChannel(settings, "video", values.model);
       if (!channel) throw new Error("该账号没有匹配的视频模型，请检查渠道密钥和 --model");
       await withState(dir, execute, async state => {
-        summarize(channel, plan(state, seeds, owner.id, channel, max, values.resolution));
-        if (execute) await generate(state, seeds, owner.id, channel, max, provider, media, values.resolution);
+        summarize(channel, plan(state, seeds, owner.id, channel, max, values.resolution, values["fail-fast"]));
+        if (execute) await generate(state, seeds, owner.id, channel, max, provider, media, values.resolution, values["fail-fast"]);
       });
     });
   } finally { await pool.end(); }

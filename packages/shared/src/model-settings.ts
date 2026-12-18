@@ -140,6 +140,14 @@ function seconds(min: number, max: number) {
   return Array.from({ length: max - min + 1 }, (_, index) => min + index);
 }
 
+export function isGrokVideo(id: string) {
+  return /^grok-imagine-video\b/i.test(id);
+}
+
+export function isWan30(id: string) {
+  return /^wan3\.0\b/i.test(id);
+}
+
 /** 按系列匹配中转别名和版本后缀。每次解析都创建独立的规格，不共享可变数组。 */
 export const modelCatalog = {
   image: [
@@ -161,7 +169,12 @@ export const modelCatalog = {
     { matches: (id: string) => /^magi-2\b/i.test(id), options: () => videoOptions({
       durations: seconds(4, 30), resolutions: ["1080p"], maxReferenceImages: 10, maxReferenceVideos: 5,
     }) },
-    { matches: (id: string) => /^wan3\.0\b/i.test(id), options: (id: string) => videoOptions({
+    { matches: isGrokVideo, options: (id: string) => videoOptions({
+      durations: seconds(1, 15), resolutions: /-1\.5\b/i.test(id) ? ["480p", "720p", "1080p"] : ["480p", "720p"],
+      aspectRatios: ["9:16", "16:9", "1:1", "3:4", "4:3", "2:3", "3:2", "21:9"],
+      maxReferenceImages: 7, maxReferenceVideos: 0, supportsAudioToggle: true, requiresPublicMediaUrl: "videos_only",
+    }) },
+    { matches: isWan30, options: (id: string) => videoOptions({
       durations: seconds(2, 30), resolutions: [/-720p$/i.test(id) ? "720p" : "1080p"],
       aspectRatios: ["9:16", "16:9", "1:1", "3:4", "4:3"], maxReferenceImages: 10, maxReferenceVideos: 0,
       supportsAudioToggle: false,
