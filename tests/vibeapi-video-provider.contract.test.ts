@@ -9,6 +9,8 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { afterEach, test, type TestContext } from "node:test";
 import { Agent } from "undici";
 import { createPublicUrlDispatcher } from "@picagent/core/providers/public-url-network";
+import { buildVideoSubmitBody, renderVideoPromptPlaceholders, VideoProviderError } from "@picagent/core/providers/video-protocol";
+import { defaultVideoOptions } from "@picagent/shared/model-settings";
 import { VibeApiVideoProvider } from "@picagent/core/providers/vibeapi-video-provider";
 
 const bytes = Buffer.alloc(40);
@@ -33,7 +35,10 @@ async function fixture(t: TestContext, handler: RequestListener, downloadTimeout
     if (options.all) cb(null, [{ address: "127.0.0.1", family: 4 }]); else cb(null, "127.0.0.1", 4);
   } } });
   t.after(async () => { await agent.destroy(); await new Promise<void>(resolve => server.close(() => resolve())); });
-  const fetcher: typeof fetch = (url, init) => fetch(url, { dispatcher: agent, ...init });
+  const fetcher: typeof fetch = (url, init) => {
+    const options = { dispatcher: agent, ...init };
+    return fetch(url, options);
+  };
   const baseUrl = `http://gateway.test:${port}`;
   const channel = { protocol: "openai-videos" as const, model: "MiniMax-H3", source: { baseUrl, channelId: "abc", channelName: "test" }, baseUrl, apiKey };
   return { provider: new VibeApiVideoProvider(fetcher, agent, async host => {
@@ -57,6 +62,81 @@ test("预留视频协议不会向兼容网关发送请求", async t => {
     await assert.rejects(provider.downloadVideo(task), { code: "MODEL_PROTOCOL_NOT_AVAILABLE" });
   }
   assert.equal(logs.mock.calls.filter(call => String(call.arguments[0]).includes("MODEL_PROTOCOL_NOT_AVAILABLE")).length, 6);
+});
+
+const wan = "wan3.0-video-1080p";
+const grok = "grok-imagine-video-1.5";
+const dataUri = "data:image/png;base64,YWJj";
+const imageUrl = "https://cdn.test/product.png";
+
+test("参考素材统一校验零基和一基索引，再按模型渲染", () => {
+  const description = "视频5秒，视频9:16，视频1080p";
+  assert.equal(renderVideoPromptPlaceholders(description, grok, 0, 0), description);
+  const prompt = "{{IMAGE_2}} <IMAGE_1> <Picture 2> @Image2 图2 <VIDEO_0> {{VIDEO_1}}";
+  for (const [model, image, video] of [
+    [wan, "图2", "视频1"], [grok, "<IMAGE_1>", "<VIDEO_0>"],
+    ["MiniMax-H3", "<Picture 2>", "<Video 1>"], ["magi-2", "@Image2", "@Video1"],
+  ]) {
+    assert.equal(renderVideoPromptPlaceholders(prompt, model, 2, 1), [image, image, image, image, image, video, video].join(" "));
+    for (const token of ["<IMAGE_-1>", "<IMAGE_2>", "<VIDEO_-1>", "<VIDEO_1>", "图0", "图3", "{{VIDEO_0}}"]) {
+      assert.throws(() => renderVideoPromptPlaceholders(token, model, 2, 1), { code: "INVALID_VIDEO_REFERENCE" });
+    }
+  }
+});
+
+test("Wan 3.0 仅发送参考图角色和字符串秒数，禁止内联图和视频", async t => {
+  const posts: unknown[] = [];
+  const { provider, channel } = await fixture(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    posts.push([req.method, req.url, JSON.parse(body)]);
+    res.end(JSON.stringify({ id: "wan-task" }));
+  });
+  const request = { channel: { ...channel, model: wan }, prompt: "使用{{IMAGE_1}}", images: [imageUrl], videos: [],
+    durationSeconds: 5, aspectRatio: "9:16", resolution: "1080p", generateAudio: false };
+  await assert.rejects(provider.submitTask({ ...request, images: [dataUri] }), { code: "PUBLIC_MEDIA_URL_REQUIRED" });
+  await assert.rejects(provider.submitTask({ ...request, videos: [imageUrl] }), { code: "VIDEO_REFERENCE_LIMIT_EXCEEDED" });
+  assert.equal((await provider.submitTask(request)).renderedPrompt, "使用图1");
+  assert.deepEqual(posts, [["POST", "/v1/videos", { model: wan, prompt: "使用图1", seconds: "5", aspect_ratio: "9:16",
+    reference_images: [{ url: imageUrl, role: "reference_image" }] }]]);
+});
+
+test("Grok 只在提交路径使用 generations，unknown 续查，参考图不锁首帧且最高 720p", async t => {
+  const calls: unknown[] = [];
+  const { provider, channel } = await fixture(t, async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    calls.push([req.method, req.url, ...(body ? [JSON.parse(body)] : [])]);
+    if (req.url?.endsWith("/content")) res.end(bytes);
+    else res.end(JSON.stringify(body ? { id: "grok/id" } : { status: "unknown", progress: 0 }));
+  });
+  const request = { channel: { ...channel, model: grok }, prompt: "{{IMAGE_1}}", images: [dataUri], videos: [],
+    durationSeconds: 5, aspectRatio: "9:16", resolution: "720p", generateAudio: true };
+  await assert.rejects(provider.submitTask({ ...request, resolution: "1080p" }),
+    { code: "INVALID_VIDEO_OPTIONS", message: "当前视频模型使用参考图时分辨率最高支持 720p" });
+  await assert.rejects(provider.submitTask({ ...request, images: ["data:image/png;base64,!!!"] }), { code: "PUBLIC_MEDIA_URL_REQUIRED" });
+  const { providerTaskId, renderedPrompt } = await provider.submitTask(request);
+  assert.equal(renderedPrompt, "<IMAGE_0>");
+  const task = { channel: request.channel, providerTaskId };
+  assert.deepEqual(await provider.queryTask(task), { status: "pending", progress: 0 });
+  assert.deepEqual((await provider.downloadVideo(task)).bytes, bytes);
+  const body = { model: grok, prompt: "<IMAGE_0>", duration: 5, resolution: "720p", aspect_ratio: "9:16" };
+  assert.deepEqual(calls, [
+    ["POST", "/v1/videos/generations", { ...body, reference_images: [{ url: dataUri }] }],
+    ["GET", "/v1/videos/grok%2Fid"], ["GET", "/v1/videos/grok%2Fid/content"],
+  ]);
+  assert.deepEqual(buildVideoSubmitBody({ ...request, images: [], prompt: "shot", resolution: "1080p" }),
+    { ...body, prompt: "shot", resolution: "1080p" });
+  assert.deepEqual(buildVideoSubmitBody({ ...request, generateAudio: false, images: [imageUrl], resolution: "480p" }),
+    { ...body, resolution: "480p", reference_images: [{ url: imageUrl }], generate_audio: false });
+  assert.throws(() => buildVideoSubmitBody({ ...request, images: Array(8).fill(imageUrl) }), { code: "VIDEO_REFERENCE_LIMIT_EXCEEDED" });
+  assert.throws(() => buildVideoSubmitBody({ ...request, videos: [imageUrl] }), { code: "VIDEO_REFERENCE_LIMIT_EXCEEDED" });
+  assert.deepEqual(defaultVideoOptions("grok-imagine-video").resolutions, ["480p", "720p"]);
+  assert.deepEqual(defaultVideoOptions(grok), {
+    durations: Array.from({ length: 15 }, (_, i) => i + 1), resolutions: ["480p", "720p", "1080p"],
+    aspectRatios: ["9:16", "16:9", "1:1", "3:4", "4:3", "2:3", "3:2", "21:9"], maxReferenceImages: 7,
+    maxReferenceVideos: 0, supportsAudioToggle: true, requiresPublicMediaUrl: "videos_only",
+  });
 });
 
 test("submit and poll using the gateway wire protocol, normalize all states and failures", async t => {
@@ -108,7 +188,7 @@ test("submit and poll using the gateway wire protocol, normalize all states and 
     response = { status };
     assert.equal((await provider.queryTask(task)).status, "failed");
   }
-  response = { status: "unknown" };
+  response = { status: "invalid" };
   await assert.rejects(provider.queryTask(task), { code: "INVALID_VIDEO_RESPONSE" });
 });
 
@@ -157,7 +237,7 @@ test("content maps blocked socket DNS to UNSAFE_VIDEO_URL with the default chann
   const { task } = await fixture(t, () => assert.fail("请求不应到达网关"));
   delete process.env.MODEL_ALLOW_PRIVATE_BASE_URL;
   t.after(() => { process.env.MODEL_ALLOW_PRIVATE_BASE_URL = "true"; });
-  const lookup = t.mock.method(dns.promises, "lookup", async (host, options) => {
+  const lookup = t.mock.method(dns.promises, "lookup", async (host: string, options: dns.LookupOptions) => {
     assert.equal(host, "gateway.test");
     assert.equal(options.all, true);
     return [{ address: "10.0.0.1", family: 4 }];
@@ -334,11 +414,11 @@ test("video download socket accepts a detected TUN mapping but rejects the DNS e
   const { task } = await fixture(t, (_req, res) => res.end(bytes));
   const connect = net.connect;
   // Route only accepted DNS answers to the loopback fixture.
-  t.mock.method(net, "connect", options => {
+  t.mock.method(net, "connect", (options: net.TcpNetConnectOpts) => {
     assert.equal(options.host, "gateway.test");
     return connect({ ...options, lookup(host, flags, callback) {
-      options.lookup(host, flags, error => {
-        if (error) return callback(error);
+      options.lookup!(host, flags, error => {
+        if (error) return callback(error, []);
         if (flags.all) callback(null, [{ address: "127.0.0.1", family: 4 }]);
         else callback(null, "127.0.0.1", 4);
       });
@@ -365,4 +445,33 @@ test("网关或成片下载 HTTP 错误保留状态码供轮询器判断重试",
     await assert.rejects(provider.queryTask(task), { code: "VIDEO_PROVIDER_FAILED", status });
     await assert.rejects(provider.downloadVideo(task), { code: "VIDEO_DOWNLOAD_FAILED", status });
   }
+});
+
+test("只有明确拒绝且能解析、无任务 ID 的 POST 响应允许释放占位", async t => {
+  let status = 400, text = "";
+  const { provider, channel, task } = await fixture(t, (_req, res) => res.writeHead(status).end(text));
+  const submit = () => provider.submitTask({ channel, prompt: "shot", durationSeconds: 5,
+    aspectRatio: "9:16", resolution: "768P", images: [], videos: [] });
+  const ambiguous = (error: unknown) => {
+    assert.ok(error instanceof VideoProviderError);
+    assert.equal(error.status, status);
+    assert.ok(!("confirmedUnaccepted" in error && error.confirmedUnaccepted));
+    assert.doesNotMatch(JSON.stringify(error) + error.message, /task-secret|private-gateway-credential|<html>/);
+    return true;
+  };
+  for (text of ["<html>400</html>", '{"id":"task-secret"', "null", "[]", "42", '"rejected"',
+    ...[{ id: "task-secret" }, { task_id: "task-secret" }, { taskId: "task-secret" },
+      { data: { id: "task-secret" } }, { error: { task_id: "task-secret" } },
+      { id: "task-secret", message: apiKey }].map(data => JSON.stringify(data))]) {
+    await assert.rejects(submit(), ambiguous);
+  }
+  status = 429;
+  text = "<html>429</html>";
+  await assert.rejects(submit(), ambiguous);
+  text = JSON.stringify({ error: { code: "input_format_unsupported" } });
+  for (status of [408, 409, 425, 499, 500]) await assert.rejects(submit(), ambiguous);
+  for (status of [400, 401, 403, 404, 405, 413, 415, 422, 429]) {
+    await assert.rejects(submit(), { status, code: "input_format_unsupported", confirmedUnaccepted: true });
+  }
+  await assert.rejects(provider.queryTask(task), ambiguous);
 });

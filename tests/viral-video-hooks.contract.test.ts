@@ -194,7 +194,7 @@ function assertMetadata(hook: Record<string, unknown>, expected: Record<string, 
   for (const [key, value] of Object.entries(expected)) assert.deepEqual(hook[key], value, key);
 }
 
-test("内置钩子和旧版创建请求都有默认标注，编辑只改指定字段并允许清空", async t => {
+test("旧版创建请求使用默认标注，编辑只改指定字段并允许清空", async t => {
   const { app } = setup();
   t.after(() => app.dispose());
   const defaults = {
@@ -204,8 +204,6 @@ test("内置钩子和旧版创建请求都有默认标注，编辑只改指定�
   const legacy = await app.request("POST", path, { body: externalHook });
   assert.equal(legacy.status, 201);
   assertMetadata(legacy.body.data, defaults);
-  const list = (await app.request("GET", path)).body.data;
-  assertMetadata(list.items.find(h => h.isBuiltin), defaults);
 
   const created = await app.request("POST", path, { body: { ...externalHook, ...metadata } });
   assert.equal(created.status, 201);
@@ -391,12 +389,23 @@ test("种子分页、上传和 Range 与图片库隔离，软删除撤销预览"
     const seeds = (await app.request("GET", path + "?limit=24")).body.data.items;
     assert.equal(seeds.length, 18);
     assert.deepEqual(seeds.map(seed => seed.id), builtinHooks.map(seed => seed.id));
-    for (const seed of seeds) {
-      assert.equal(seed.videoSourceKind, "external_url");
-      assert.deepEqual([seed.width, seed.height], [720, 1280]);
-      assert.equal(seed.canPassVideoReference, true);
-      assert.match(seed.videoPreviewUrl, /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-720\.mp4$/);
-      assert.match(seed.coverPreviewUrl, /^https:\/\/assets\.mixkit\.co\/videos\/(\d+)\/\1-thumb-720-0\.jpg$/);
+    for (const [index, seed] of seeds.entries()) {
+      assertMetadata(seed, builtinHooks[index]);
+      assert.equal(seed.videoSourceKind, "upload");
+      assert.equal(seed.isBuiltin, true);
+      assert.equal(seed.externalVideoUrl, null);
+      assert.equal(seed.externalCoverUrl, null);
+      assert.ok([[720, 1280], [1080, 1920]].some(([w, h]) => seed.width === w && seed.height === h));
+      assert.ok(seed.durationSeconds >= 4 && seed.durationSeconds <= 6);
+      assert.equal(seed.canPassVideoReference, publicMedia);
+      assert.equal(seed.videoPreviewUrl, path + "/" + seed.id + "/video");
+      assert.equal(seed.coverPreviewUrl, path + "/" + seed.id + "/cover");
+      assert.ok(seed.techniques.length && seed.productCategories.length && seed.compatibleTypes.length);
+      assert.ok(seed.revealAtMs > 0 && seed.revealAtMs <= 3000);
+      await storage.put({ key: seed.videoObjectKey, contentType: "video/mp4", bytes: movie() });
+      const range = await app.request("GET", seed.videoPreviewUrl, { headers: { range: "bytes=4-7" } });
+      assert.equal(range.status, 206);
+      assert.equal((await buffer(range.stream!)).toString(), "ftyp");
     }
     const next = (await app.request("GET", path + "?limit=2&cursor=" + encodeURIComponent(first.nextCursor)))
       .body.data;

@@ -19,7 +19,11 @@ for (const model of ["MiniMax-H3-preview", "doubao-seedance-2-5", "doubao-seedan
     assert.deepEqual(buildVideoSubmitBody(req), { model, prompt: native, aspect_ratio: "9:16",
       image_urls: req.images, video_urls: req.videos,
       ...(h3 ? { seconds: "5" } : { duration: 5, generate_audio: true, watermark: false, resolution: "720p" }) });
-    if (!h3) assert.equal(buildVideoSubmitBody({ ...req, generateAudio: false }).generate_audio, false);
+    if (!h3) {
+      const muted = buildVideoSubmitBody({ ...req, generateAudio: false });
+      assert.ok("generate_audio" in muted);
+      assert.equal(muted.generate_audio, false);
+    }
   });
 }
 
@@ -28,6 +32,7 @@ test("MAGI-2 固定 1080p，默认带声音，支持 4 至 30 秒", () => {
   assert.throws(() => buildVideoSubmitBody(magi), { code: "INVALID_VIDEO_OPTIONS" });
   for (const durationSeconds of [4, 30]) {
     const body = buildVideoSubmitBody({ ...magi, durationSeconds, resolution: "1080p" });
+    assert.ok("generate_audio" in body && "duration" in body);
     assert.equal(body.generate_audio, true);
     assert.equal(body.duration, durationSeconds);
   }

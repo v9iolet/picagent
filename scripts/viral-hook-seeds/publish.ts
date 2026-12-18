@@ -4,13 +4,13 @@ import type { HookRecord } from "@picagent/shared/viral-video-hooks";
 import type { StorageAdapter } from "@picagent/core/types";
 import { hookLibraryManifest } from "@picagent/core/viral-video/hook-library-manifest";
 import { atomicWrite, sha256 } from "./media.js";
-import { isH3, taskKey, type SeedState } from "./state.js";
+import { isH3, modelSlug, type SeedState } from "./state.js";
 
 // Keep this baseline independent of hook-seeds.ts, which publish replaces.
 export const oldHookIds = Array.from({ length: 18 }, (_, i) =>
   "05700000-0000-4000-8000-" + String(i + 1).padStart(12, "0"));
 
-function artifacts(rows: HookRecord[]) {
+export function artifacts(rows: HookRecord[], removeIds = oldHookIds) {
   const ts = `import type { HookRecord } from "@picagent/shared/viral-video-hooks";
 
 export const builtinHooks: HookRecord[] = ${JSON.stringify(rows, null, 2)};
@@ -27,7 +27,7 @@ ON CONFLICT (id) DO NOTHING;
 
 DELETE FROM suite_workbench.viral_video_hooks
 WHERE is_builtin = true AND owner_user_id IS NULL AND id IN (
-  ${oldHookIds.map(id => "'" + id + "'").join(",\n  ")}
+  ${removeIds.map(id => "'" + id + "'").join(",\n  ")}
 );
 `;
   return { ts, sql };
@@ -35,10 +35,12 @@ WHERE is_builtin = true AND owner_user_id IS NULL AND id IN (
 
 export function approvedSeeds(state: SeedState) {
   return hookLibraryManifest.flatMap(seed => {
-    const task = state.latest(seed);
-    if (task?.review?.status !== "approved") return [];
+    const approved = state.tasks.filter(task => task.id === seed.id && task.review?.status === "approved");
+    if (approved.length > 1) throw new Error(seed.id + " 只能通过一个候选，请先退回其他模型");
+    const [task] = approved;
+    if (!task?.review) return [];
     if (isH3(task.model) && !task.review.noWatermark) throw new Error(seed.id + " 尚未人工确认无水印");
-    if (!task.qc?.passed || !task.downloaded || task.key !== taskKey(seed, task.model)) {
+    if (!task.qc?.passed || !task.downloaded || task !== state.latest(seed, task.model) || !state.matches(seed, task)) {
       throw new Error(seed.id + " 审核记录与当前版本不符");
     }
     return [{ seed, task, qc: task.qc, reviewedAt: task.review.at, ...task.downloaded }];
@@ -46,7 +48,7 @@ export function approvedSeeds(state: SeedState) {
 }
 
 type Storage = Pick<StorageAdapter, "put" | "get">;
-async function upload(storage: Storage, key: string, contentType: string, bytes: Buffer, hash: string) {
+export async function upload(storage: Storage, key: string, contentType: string, bytes: Buffer, hash: string) {
   await storage.put({ key, contentType, bytes });
   const remote = await storage.get(key);
   if (!remote || sha256(remote.bytes) !== hash) throw new Error(key + " 上传后 SHA-256 不符");
@@ -59,8 +61,8 @@ export async function publish(state: SeedState, storage: Storage, tsPath: string
     throw new Error("请指定 --seeds-out <文件.ts> 和 --sql-out <文件.sql>");
   }
   const rows: HookRecord[] = [];
-  for (const { seed, qc, reviewedAt, videoSha256, mediaId } of items) {
-    const dir = join(state.dir, seed.id);
+  for (const { seed, task, qc, reviewedAt, videoSha256, mediaId } of items) {
+    const dir = join(state.dir, seed.id, modelSlug(task.model));
     const video = await readFile(join(dir, "video.mp4"));
     const cover = await readFile(join(dir, "cover.webp"));
     if (sha256(video) !== videoSha256 || sha256(cover) !== qc.coverSha256) {
@@ -70,8 +72,10 @@ export async function publish(state: SeedState, storage: Storage, tsPath: string
     const coverObjectKey = `viral-hooks/${mediaId}/cover.webp`;
     await upload(storage, videoObjectKey, "video/mp4", video, videoSha256);
     await upload(storage, coverObjectKey, "image/webp", cover, qc.coverSha256);
-    const { version, prompt, candidates, generateAudio, referenceUrl, ...fields } = seed;
-    rows.push({ ...fields, videoObjectKey, coverObjectKey, videoSourceKind: "upload", isBuiltin: true,
+    const { id, name, categoryCode, intro, sortOrder, techniques, productCategories, requiredFeatures,
+      compatibleTypes, revealAtMs, markets, languages, speechMode, aspectRatio } = seed;
+    rows.push({ id, name, categoryCode, intro, sortOrder, techniques, productCategories, requiredFeatures,
+      compatibleTypes, revealAtMs, markets, languages, speechMode, aspectRatio, videoObjectKey, coverObjectKey, videoSourceKind: "upload", isBuiltin: true,
       externalVideoUrl: null, externalCoverUrl: null, width: qc.width, height: qc.height,
       durationSeconds: qc.durationSeconds, createdAt: reviewedAt });
   }

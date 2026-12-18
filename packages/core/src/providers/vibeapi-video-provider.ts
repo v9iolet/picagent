@@ -2,6 +2,7 @@ import { modelChannelNetwork } from "./model-channel-network.js";
 import { lookup } from "node:dns/promises";
 import { randomUUID } from "node:crypto";
 import type { Dispatcher } from "undici";
+import { isGrokVideo } from "@picagent/shared/model-settings";
 import { providerBaseUrl } from "../model-settings.js";
 import { logObservation } from "../observability.js";
 import { failModelArchive, finishModelArchive, startModelArchive } from "../prompt-archive.js";
@@ -54,6 +55,20 @@ function upstreamError(data: Record<string, unknown>) {
   return { errorCode, errorMessage: messages.get(errorCode.toLowerCase()) ?? "上游视频任务失败，请稍后重试" };
 }
 
+export function isSubmissionRejectionStatus(status: unknown): status is number {
+  return typeof status === "number" && [400, 401, 403, 404, 405, 413, 415, 422, 429].includes(status);
+}
+
+function containsTaskId(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  return Object.entries(value).some(([key, item]) => {
+    if (["id", "task_id", "taskId", "providerTaskId"].includes(key)) {
+      return typeof item === "string" ? !!item.trim() : item != null;
+    }
+    return containsTaskId(item);
+  });
+}
+
 function invalidResponse() {
   return new VideoProviderError("INVALID_VIDEO_RESPONSE", "上游返回的视频任务数据无效");
 }
@@ -71,7 +86,7 @@ function taskEndpoint(request: VideoQueryRequest) {
 function parseStatus(data: Record<string, unknown>): VideoQueryResult {
   const status = String(data.status).toLowerCase();
   const progress = typeof data.progress === "number" && Number.isFinite(data.progress) ? { progress: data.progress } : {};
-  if (["queued", "pending", "waiting", "created", "initializing", "in_progress", "processing", "running", "submitted"].includes(status)) return { status: "pending", ...progress };
+  if (["unknown", "queued", "pending", "waiting", "created", "initializing", "in_progress", "processing", "running", "submitted"].includes(status)) return { status: "pending", ...progress };
   if (["failed", "cancelled", "canceled"].includes(status)) return { status: "failed", ...progress, ...upstreamError(data) };
   if (!["completed", "succeeded"].includes(status)) throw invalidResponse();
   const first = Array.isArray(data.data) ? object(data.data[0]) : {};
@@ -136,12 +151,19 @@ export class VibeApiVideoProvider implements VideoProvider {
     const response = await modelChannelNetwork.fetch(url, { method: body ? "POST" : "GET", headers, body: JSON.stringify(body),
       redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout }, this.fetcher);
     const text = await response.text();
-    let data;
-    try { data = object(parseProviderJson(text, channel.apiKey, "INVALID_VIDEO_RESPONSE")); }
-    catch { if (response.ok) throw invalidResponse(); data = {}; }
+    let parsed: unknown;
+    try { parsed = parseProviderJson(text, channel.apiKey, "INVALID_VIDEO_RESPONSE"); }
+    catch { if (response.ok) throw invalidResponse(); }
+    const data = object(parsed);
     if (!response.ok) {
       const { errorCode, errorMessage } = upstreamError(data);
-      throw new VideoProviderError(errorCode, errorMessage, response.status);
+      const error = new VideoProviderError(errorCode, errorMessage, response.status);
+      // A malformed or credential-bearing reply may hide a paid task. Never attach its body to errors.
+      if (body && parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        if (containsTaskId(parsed)) throw Object.assign(error, { hasTaskId: true });
+        if (isSubmissionRejectionStatus(response.status)) throw Object.assign(error, { confirmedUnaccepted: true });
+      }
+      throw error;
     }
     return data;
   }
@@ -151,7 +173,7 @@ export class VibeApiVideoProvider implements VideoProvider {
       imageByteLengths: request.images.map(image => image.startsWith("data:") ?
         Buffer.byteLength(image.slice(image.indexOf(",") + 1), "base64") : Buffer.byteLength(image)) };
     return observe("submit", request.channel, input, async () => {
-      const endpoint = videosEndpoint(request.channel);
+      const endpoint = videosEndpoint(request.channel) + (isGrokVideo(request.channel.model) ? "/generations" : "");
       const body = buildVideoSubmitBody(request);
       // The gateway fetches these links from its own network. Reject private answers visible here as well.
       const hosts = new Set([...request.images, ...request.videos].filter(raw => !raw.startsWith("data:"))

@@ -400,7 +400,9 @@ A+ 结果卡使用图片编辑器的「商品还原」和「编辑文字」，�
 
 用于吸引前 3 秒注意力的可复用开场短视频及其镜头手法说明，维护在爆款视频右侧「开头钩子库」中。每次提交最多选中 1 条，由本批次全部视频共享，同时作为视觉参考视频与开场手法指令注入生成流程。
 
-内置库保留 18 条 Mixkit 钩子，视频和封面使用外链，来源记为 `external_url`。自产钩子待后续重新生成。个人上传允许 2–15 秒。标注包括手法标签（`techniques`）、适用品类（`productCategories`）、所需商品特征（`requiredFeatures`）、市场（`markets`）、语言（`languages`）、口播模式（`speechMode`）、画面比例（`aspectRatio`）、适用爆款类型（`compatibleTypes`）和揭晓时刻（`revealAtMs`，单位毫秒）。语言留空表示未标注，是否有口播看口播模式。
+迁移 `070` 将内置库换为 18 条 4–6 秒的 9:16 有声竖屏钩子，6 类各 3 条。其中 2 条由 Seedance 2.5 自产，16 条为美图过渡精选。视频和封面由 MinIO 自托管，来源记为 `upload`。本地可直接预览，作为生成参考时需要公网 HTTPS 直链。
+
+个人上传允许 2–15 秒。标注包括手法标签（`techniques`）、适用品类（`productCategories`）、所需商品特征（`requiredFeatures`）、市场（`markets`）、语言（`languages`）、口播模式（`speechMode`）、画面比例（`aspectRatio`）、适用爆款类型（`compatibleTypes`）和揭晓时刻（`revealAtMs`，单位毫秒）。语言留空表示未标注，是否有口播看口播模式。
 
 工作台的开头钩子库默认展示全部钩子，只按分类筛选。切换视频语言或选择纯音乐无口播时，列表和已引用的钩子保持不变。
 

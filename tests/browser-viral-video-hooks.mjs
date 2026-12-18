@@ -8,8 +8,7 @@ import { createSuiteStudioApp } from "@picagent/api/app";
 import { MemorySuiteRepository } from "@picagent/core/repositories/memory-suite-repository";
 import { randomUUID } from "node:crypto";
 import { MemoryViralVideoRepository } from "@picagent/core/repositories/memory-viral-video-repository";
-import { MemoryStorage } from "@picagent/core/storage/memory-storage";
-import { mockMixkitMedia } from "./viral-hook-media-fixture.mjs";
+import { hookMediaStorage } from "./viral-hook-media-fixture.mjs";
 
 test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) => {
   const viralVideoRepository = new MemoryViralVideoRepository();
@@ -36,7 +35,7 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
   const app = createSuiteStudioApp({
     viralVideoRepository,
     repository: new MemorySuiteRepository(),
-    storage: new MemoryStorage(),
+    storage: await hookMediaStorage(clip),
   });
   const vite = await createServer({
     configFile: false, resolve: { dedupe: ["@tanstack/react-query"] },
@@ -77,7 +76,6 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
     }
     return fulfillApi(app, route);
   });
-  await mockMixkitMedia(page, clip);
   await page.goto(origin);
   const btn = (name) => page.getByRole("button", { name, exact: true });
   const panel = page.getByRole("region", { name: "开头钩子库" });
@@ -103,10 +101,11 @@ test("分类、预览播放、引用、弹窗管理和清空槽位", async (t) =
     }
   }
   await btn("视觉冲击").click();
-  const nextName = "鲜榨果汁倾泻亮相";
+  const nextName = "太空俯冲穿云变焦，街拍达人递杯入镜";
   await panel.getByText(nextName, { exact: true }).waitFor();
   assert.equal(await panel.getByRole("article").count(), 3);
-  await btn("预览冰杯倾倒气泡冲击").click();
+  await panel.getByText("高空海岸穿云俯冲，落定阳光沙滩产品", { exact: true }).waitFor();
+  await btn("预览裸眼3D巨幕跨屏甩盒，街角真手一把接住").click();
   const dialog = page.getByRole("dialog");
   await page.waitForFunction(() => document.querySelector('[role="dialog"] video')?.readyState >= 2);
   await btn("下一条").click();

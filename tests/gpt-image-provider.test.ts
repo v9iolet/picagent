@@ -8,6 +8,7 @@ import { readdir, readFile } from "node:fs/promises";
 import test, { type TestContext } from "node:test";
 import { GptImageProvider } from "@picagent/core/providers/gpt-image-provider";
 import { createImageUrlDispatcher, downloadImageUrl } from "@picagent/core/providers/download-image-url";
+import { retryImageRequest } from "@picagent/core/queue/studio-jobs";
 import type { ImageEditRequest } from "@picagent/core/types";
 
 const request = (requestId: string): ImageEditRequest => ({ requestId, endpoint: "/v1/images/edits", image: Buffer.from("source"), imageMimeType: "image/png", imageFilename: "source.png", model: "gpt-image-2", prompt: "保留商品", size: "2048x3072", quality: "medium", n: 1, responseFormat: "b64_json" });
@@ -290,4 +291,42 @@ test("rejects failed, empty, mislabeled and oversized downloads, including strea
     fetcher.mock.restore();
   }
   assert.ok(cancelled, "stream must be cancelled as soon as it exceeds the budget");
+});
+
+test("preserves safe pre-send connect codes for queue retry and records transportCode without retrying post-send drops", async (t) => {
+  const logs = captureLogs(t);
+  for (const code of ["UND_ERR_CONNECT_TIMEOUT", "ECONNREFUSED", "EAI_AGAIN", "EHOSTUNREACH"] as const) {
+    const id = "pre-send-" + code + "-" + randomUUID();
+    const cause = Object.assign(new Error("connect failed to https://secret.example?token=leaked-token"), { code });
+    const fetchErr = new TypeError("fetch failed", { cause });
+    const fetcher = t.mock.method(globalThis, "fetch", async () => { throw fetchErr; });
+    await assert.rejects(provider().edit(request(id)), (error) => {
+      assert.ok(error instanceof Error && error.message === "IMAGE_PROVIDER_FAILED");
+      assert.equal((error as { code?: string }).code, code);
+      assert.equal(retryImageRequest(error, false), true);
+      return true;
+    });
+    fetcher.mock.restore();
+    const file = (await readdir("var/model-archives", { recursive: true })).find((entry) => entry.includes(id) && entry.endsWith("_response.json"));
+    assert.ok(file);
+    const archived = JSON.parse(await readFile("var/model-archives/" + file, "utf8"));
+    assert.equal(archived.response.transportCode, code);
+    assert.doesNotMatch(JSON.stringify(archived) + logs(), /secret\.example|leaked-token/);
+  }
+  for (const code of ["UND_ERR_SOCKET", "UND_ERR_HEADERS_TIMEOUT"] as const) {
+    const id = "ambiguous-" + code + "-" + randomUUID();
+    const cause = Object.assign(new Error("socket closed"), { code });
+    const fetchErr = new TypeError("fetch failed", { cause });
+    const fetcher = t.mock.method(globalThis, "fetch", async () => { throw fetchErr; });
+    await assert.rejects(provider().edit(request(id)), (error) => {
+      assert.ok(error instanceof Error && error.message === "IMAGE_PROVIDER_FAILED");
+      assert.equal(retryImageRequest(error, false), false);
+      return true;
+    });
+    fetcher.mock.restore();
+    const file = (await readdir("var/model-archives", { recursive: true })).find((entry) => entry.includes(id) && entry.endsWith("_response.json"));
+    assert.ok(file);
+    const archived = JSON.parse(await readFile("var/model-archives/" + file, "utf8"));
+    assert.equal(archived.response.transportCode, code);
+  }
 });

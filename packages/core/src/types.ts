@@ -184,7 +184,7 @@ export interface ImageEditRequest {
   size: string;
   quality: ImageQuality;
   n: 1;
-  responseFormat: "b64_json";
+  responseFormat: "b64_json" | "url";
   images?: Array<{ bytes: Buffer; mimeType: string; filename: string; role?: string }>;
   mask?: Buffer;
   maskMimeType?: string;

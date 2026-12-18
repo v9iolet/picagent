@@ -621,7 +621,10 @@ export function createTaskGeneration(deps: StudioDependencies, {
     } catch (error) {
       if (!generatedImage && retryImageRequest(error, last)) throw error;
       const code = classifyTaskImageError(error);
-      await deps.taskRepository.failAttempt(attempt.id, code, errorMessages[code], new Date().toISOString());
+      const message = code === "TASK_IMAGE_PROVIDER_FAILED" && task.originKind === "replica"
+        ? "复刻图片生成失败"
+        : errorMessages[code];
+      await deps.taskRepository.failAttempt(attempt.id, code, message, new Date().toISOString());
       throw new UnrecoverableError(code);
     }
   }, "image-gen");

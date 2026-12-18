@@ -6,6 +6,7 @@ import { createStore, useStore } from "zustand";
 import { useDraftScope } from "../context/DraftBoundary";
 import { useModelSettings } from "../context/AppConfigContext";
 import { canvasQuery } from "../features/canvas/canvas-query";
+import { resolveEditChildDisplay } from "../features/canvas/edit-child-params";
 import { queryKeys } from "../lib/query";
 import { Button, buttonVariants } from "../components/shadcn/button";
 import { Drawer } from "../components/ui/Drawer";
@@ -269,19 +270,20 @@ const nodeTypes = { boardCard: BoardCard };
 
 function imageEditChildTask(workbench: ApiWorkbench, child: NonNullable<ApiWorkbench["imageEditChildren"]>[number], index: number): ApiSuiteTask {
   const raw = child.task;
+  const inherited = resolveEditChildDisplay(workbench, child);
   return {
     id: String(raw.id),
     suiteId: workbench.suite.id,
     planSnapshotId: null,
     planItemId: null,
     ordinal: 10000 + index,
-    imageType: "detail",
+    imageType: inherited.imageType,
     title: `编辑子卡片 · ${String(raw.summary ?? "图片编辑")}`,
     purpose: "图片编辑结果",
     promptDraft: String(raw.summary ?? ""),
     promptRevision: 0,
     sourceInputImageId: null,
-    generationParams: {},
+    generationParams: inherited.generationParams,
     status: String(raw.status ?? "generating") as ApiSuiteTask["status"],
     archivedAt: null,
     createdAt: String(raw.createdAt ?? ""),
