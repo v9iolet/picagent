@@ -20,7 +20,10 @@ import { runSeedCommand } from "../scripts/generate-viral-hook-seeds.js";
 import { budget, generate, plan } from "../scripts/viral-hook-seeds/generate.js";
 import { inspectAndCover, inspectProbe, inspectVideo, prepareVideo, sha256 } from "../scripts/viral-hook-seeds/media.js";
 import { imagePlan, prepareReferences, reviewReference } from "../scripts/viral-hook-seeds/reference.js";
-import { oldHookIds, publish } from "../scripts/viral-hook-seeds/publish.js";
+import { builtinHooks } from "@picagent/core/viral-video/hook-seeds";
+import { retiredHooks } from "../scripts/viral-hook-seeds/retired-hooks.js";
+import { transitionalHooks } from "../scripts/viral-hook-seeds/transitional-hooks.js";
+import { artifacts, oldHookIds, publish } from "../scripts/viral-hook-seeds/publish.js";
 import { modelSlug, reviewTask, selectSeeds, taskKey, withState } from "../scripts/viral-hook-seeds/state.js";
 
 const uuid = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/;
@@ -33,6 +36,26 @@ const grok = { ...channel, model: "grok-imagine-video-1.5" };
 const wan = { ...channel, model: "wan3.0-video-1080p" };
 const ffmpeg = process.env.FFMPEG_PATH || "ffmpeg";
 const ffprobe = process.env.FFPROBE_PATH || "ffprobe";
+
+test("070 发布种子与两条自产、十六条过渡素材的标注及迁移一致", async () => {
+  const selected = [...seeds.filter(seed => ["H01", "H07"].includes(seed.code)), ...transitionalHooks]
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  assert.equal(selected.length, 18);
+  assert.deepEqual(builtinHooks.map(h => h.id), selected.map(h => h.id));
+  assert.equal(new Set(builtinHooks.map(h => h.videoObjectKey)).size, 18);
+  for (const [index, hook] of builtinHooks.entries()) {
+    const seed = selected[index];
+    assert.match(hook.id, uuid);
+    for (const key of ["name", "intro", "categoryCode", "sortOrder"] as const) assert.equal(hook[key], seed[key]);
+    assert.deepEqual(hookMetadataPatchSchema.parse(hook), hookMetadataPatchSchema.parse({ ...seed, aspectRatio: "9:16" }));
+    const mediaId = hook.videoObjectKey!.split("/")[1];
+    assert.match(mediaId, uuid);
+    assert.equal(hook.videoObjectKey, `viral-hooks/${mediaId}/video.mp4`);
+    assert.equal(hook.coverObjectKey, `viral-hooks/${mediaId}/cover.webp`);
+  }
+  const { sql } = artifacts(builtinHooks, [...oldHookIds, ...retiredHooks.keys()]);
+  assert.equal(await readFile("db/migrations/070_viral_video_hook_library_v2.sql", "utf8"), sql);
+});
 
 test("首轮清单六类各两条，标题、说明、手法与口播符合钩子契约", () => {
   assert.equal(seeds.length, 12);

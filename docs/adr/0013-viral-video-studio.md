@@ -38,3 +38,11 @@ ADR 0010 为后续生视频预留了商品信息卡字段与视频模型偏好�
 内置库保留 18 条 Mixkit 外链钩子，每个分类 3 条。视频和封面直接使用 Mixkit 的 HTTPS 链接，选择内置钩子无需配置 MinIO 公网地址。个人上传钩子仍需公网 HTTPS 直链才能作为生成参考。历史批次查看和重试继续读取提交时冻结的 `hookSnapshot`。
 
 保留离线生成、质检和发布脚本。自产钩子待后续重新生成并审核后再决定是否发布。
+
+## 2026-12-18 修订 · 内置钩子改用 MinIO 自托管
+
+迁移 `070` 用 18 条 4–6 秒的 9:16 有声竖屏短片替换 Mixkit 外链库，6 类各 3 条。H01 和 H07 采用 Seedance 2.5 自产成片，另外 16 条采用已筛除平台水印的美图过渡精选。全部使用 8-bit H.264 和 AAC，其中 4 条无口播、4 条画外音、10 条出镜口播。H01 沿用已审核的第一版成片，12 条自研提示词清单独立保留，后续重做使用清单中的版本。
+
+发布前设置 `FFMPEG_PATH` 和 `FFPROBE_PATH`，或将两个工具加入 PATH。在仓库根目录运行 `pnpm exec tsx --conditions=development scripts/publish-hybrid-hook-library-v2.ts`，默认在临时目录质检。加 `--execute` 后归档到 `var/viral-hook-seeds/<hookId>/<sourceSlug>/`，将视频与封面写入本机 MinIO 的 `picagent-suite-workbench/viral-hooks/<mediaId>/`，逐个回读核对 SHA-256，再生成内存种子和迁移 SQL。部署到其他环境需先同步这 36 个对象再应用迁移。
+
+内置钩子采用 `upload`，预览通过本地视频和封面接口读取，提交给视频模型时与个人上传共用公网 HTTPS 直链检查。迁移只清理指定的无归属旧公共内置项，重放保留新库的管理员编辑和软删除。历史批次仍按提交时的 `hookSnapshot` 展示和重试。

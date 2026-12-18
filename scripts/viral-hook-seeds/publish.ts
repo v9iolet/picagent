@@ -10,7 +10,7 @@ import { isH3, modelSlug, type SeedState } from "./state.js";
 export const oldHookIds = Array.from({ length: 18 }, (_, i) =>
   "05700000-0000-4000-8000-" + String(i + 1).padStart(12, "0"));
 
-function artifacts(rows: HookRecord[]) {
+export function artifacts(rows: HookRecord[], removeIds = oldHookIds) {
   const ts = `import type { HookRecord } from "@picagent/shared/viral-video-hooks";
 
 export const builtinHooks: HookRecord[] = ${JSON.stringify(rows, null, 2)};
@@ -27,7 +27,7 @@ ON CONFLICT (id) DO NOTHING;
 
 DELETE FROM suite_workbench.viral_video_hooks
 WHERE is_builtin = true AND owner_user_id IS NULL AND id IN (
-  ${oldHookIds.map(id => "'" + id + "'").join(",\n  ")}
+  ${removeIds.map(id => "'" + id + "'").join(",\n  ")}
 );
 `;
   return { ts, sql };
@@ -48,7 +48,7 @@ export function approvedSeeds(state: SeedState) {
 }
 
 type Storage = Pick<StorageAdapter, "put" | "get">;
-async function upload(storage: Storage, key: string, contentType: string, bytes: Buffer, hash: string) {
+export async function upload(storage: Storage, key: string, contentType: string, bytes: Buffer, hash: string) {
   await storage.put({ key, contentType, bytes });
   const remote = await storage.get(key);
   if (!remote || sha256(remote.bytes) !== hash) throw new Error(key + " 上传后 SHA-256 不符");

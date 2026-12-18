@@ -334,10 +334,9 @@ test("AUTH_TRUST_PROXY 控制限流 IP 和 Cookie Secure，HTTP 层单独限制�
 test("视频预览保留 Range 206 流、416 空响应以及缓存头", async t => {
   const storage = new MemoryStorage();
   const viralVideoRepository = new MemoryViralVideoRepository();
-  const id = randomUUID();
-  const key = "viral-hooks/" + id + "/video.mp4";
+  const { id, videoObjectKey: key } = builtinHooks[0];
+  assert.ok(key);
   await storage.put({ key, bytes: Buffer.from("0123456789"), contentType: "video/mp4" });
-  await viralVideoRepository.createHook({ ...builtinHooks[0], id, videoObjectKey: key });
   const app = host(t, { storage, viralVideoRepository });
   const url = "/api/viral-video/hooks/" + id + "/video";
   const part = await app.inject({ url, headers: { range: "bytes=2-5" } });

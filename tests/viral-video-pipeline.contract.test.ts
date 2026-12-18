@@ -163,12 +163,15 @@ test("未选钩子或钩子没有视频时原样提交，不补引用也不告�
   assert.equal(warn.mock.callCount(), 0);
 });
 
-test("并发幂等提交、已删内置钩子的批次查看与重试、改词重出、切换、Range 与 ZIP 导出", async t => {
+test("并发幂等提交、已删旧外链钩子的批次查看与重试、改词重出、切换、Range 与 ZIP 导出", async t => {
   const f = await fixture(3);
   t.after(() => f.app.dispose());
-  const [builtin] = builtinHooks;
+  const legacy = { ...builtinHooks[0], id: "05700000-0000-4000-8000-000000000001",
+    videoSourceKind: "external_url" as const, externalVideoUrl: "https://media.example.com/legacy.mp4",
+    videoObjectKey: null, coverObjectKey: null };
+  await f.repo.createHook(legacy);
   f.controls.failed = "2";
-  const send = () => f.post({hookId: builtin.id}, {"Idempotency-Key":"same"});
+  const send = () => f.post({hookId: legacy.id}, {"Idempotency-Key":"same"});
   const results = await Promise.all([send(), send()]);
   assert.deepEqual(results.map(r => r.status).sort(), [200,201]);
   const created = data<{suiteId:string;run:{currentPhase:string};productImages:{originalPreviewUrl:string}[]}>(results.find(r=>r.status===201)!,201);
@@ -182,13 +185,13 @@ test("并发幂等提交、已删内置钩子的批次查看与重试、改词�
   assert.equal(f.submits.length,3);
   for (const request of f.submits) {
     assert.ok(request.images[0].startsWith("data:image/png;base64,"));
-    assert.deepEqual(request.videos, [builtin.externalVideoUrl]);
+    assert.deepEqual(request.videos, [legacy.externalVideoUrl]);
     assert.match(request.prompt, /\{\{VIDEO_1\}\}/);
   }
   assert.equal((await f.app.request("GET",created.productImages[0].originalPreviewUrl)).status,200);
-  assert.ok(await f.repo.deleteHook(builtin.id));
-  assert.equal(await f.repo.getHook(builtin.id), null);
-  assert.deepEqual(data<{ hookSnapshot: typeof builtin }>(await f.app.request("GET", url), 200).hookSnapshot, builtin);
+  assert.ok(await f.repo.deleteHook(legacy.id));
+  assert.equal(await f.repo.getHook(legacy.id), null);
+  assert.deepEqual(data<{ hookSnapshot: typeof legacy }>(await f.app.request("GET", url), 200).hookSnapshot, legacy);
   assert.deepEqual([...new Set(f.deps.storage.keys().map(k => k.split("/")[1]))],[id]);
   const tasks = await f.repo.listTasks(id);
   const failed = tasks.find(t => !t.currentVersionId)!;
@@ -198,7 +201,7 @@ test("并发幂等提交、已删内置钩子的批次查看与重试、改词�
   assert.deepEqual(retries.map(r=>r.status).sort(),[202,409]);
   await f.until(id,"completed");
   const retried = await f.repo.listVersions(failed.id);
-  assert.deepEqual(f.submits.at(-1)?.videos, [builtin.externalVideoUrl]);
+  assert.deepEqual(f.submits.at(-1)?.videos, [legacy.externalVideoUrl]);
   assert.equal(retried[0].videoPrompt,retried[1].videoPrompt);
   const vid = taskUrl(good.id) + "/versions/" + good.currentVersionId + "/video";
   const range = await f.app.request("GET",vid+"?download=1",{headers:{range:"bytes=1-3"}});
@@ -236,6 +239,7 @@ test("未配置模型、不支持的选项与公网直链门禁在编剧前返�
     assert.equal(res.status,status); assert.ok("error" in res.body); assert.equal(res.body.error.code,code);
   }
   await check({durationSeconds:30},400,"VIDEO_OPTIONS_UNSUPPORTED");
+  await check({hookId:builtinHooks[0].id},400,"PUBLIC_MEDIA_URL_REQUIRED");
   await check({hookId:hook.id},400,"PUBLIC_MEDIA_URL_REQUIRED");
   f.settings.preferences.video!.modelId = "seedance";
   await check({resolution:"720p"},400,"PUBLIC_MEDIA_URL_REQUIRED");
